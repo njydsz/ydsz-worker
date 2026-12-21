@@ -44,7 +44,7 @@ describe("Login forgot-password hint", () => {
     const hint = screen.getByTestId("login-forgot-password");
     expect(dialog).toContainElement(hint);
     expect(hint.textContent).toMatch(
-      /ydsz-worker user passwd|"ydsz user passwd"/,
+      /ydsz worker user passwd|ydsz-worker user passwd|云顶数字工作台 user passwd/,
     );
     expect(hint.textContent).toMatch(/--password/);
     expect(hint.textContent).toMatch(/Users|用户/);

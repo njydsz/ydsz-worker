@@ -4070,6 +4070,7 @@
     "themeLight": "Light",
     "themeDark": "Dark",
     "palette": {
+      "ember": "Ember",
       "rose": "Rose",
       "tech": "Tech",
       "indigo": "Indigo",

@@ -94,7 +94,7 @@ const EXT_MAP: Record<string, IconSpec> = {
   jsonl: { Icon: Braces, color: "#a16207" },
   yaml: { Icon: FileCode, color: "#db2777" },
   yml: { Icon: FileCode, color: "#db2777" },
-  toml: { Icon: Settings, color: "#6b7280" },
+  toml: { Icon: Settings, color: "#7a8291" },
   xml: { Icon: FileCode, color: "#ea580c" },
   csv: { Icon: Table, color: "#16a34a" },
   tsv: { Icon: Table, color: "#16a34a" },

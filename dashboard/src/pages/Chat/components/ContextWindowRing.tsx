@@ -14,7 +14,7 @@ const DEFAULT_MAX = 128_000;
 const BREAKDOWN_CACHE_TTL_MS = 30_000;
 
 const SEGMENT_COLORS: Record<ContextUsageSegmentKey, string> = {
-  system_prompt: "#9ca3af",
+  system_prompt: "#9aa2b1",
   tool_definitions: "#c4b5fd",
   rules: "#86efac",
   skills: "#fbbf24",

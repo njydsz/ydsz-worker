@@ -592,7 +592,7 @@ export default function BrowserAiPanel({
           </Tooltip>
         </div>
         <div className={styles.emptyState}>
-          <Bot size={30} color="var(--fn-text-quaternary, #9ca3af)" />
+          <Bot size={30} color="var(--fn-text-quaternary, #9aa2b1)" />
           <div className={styles.emptyTitle}>
             {t("remoteBrowser.ai.noAgentTitle", "请选择一个 Agent")}
           </div>

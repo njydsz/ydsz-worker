@@ -32,15 +32,17 @@ function LocationProbe() {
 
 function renderSidebar(path: string) {
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <LocationProbe />
-      <Sidebar
-        selectedKey="chat"
-        collapsed={false}
-        onToggle={() => undefined}
-        isMobile={false}
-      />
-    </MemoryRouter>,
+    <LayoutModeProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <LocationProbe />
+        <Sidebar
+          selectedKey="chat"
+          collapsed={false}
+          onToggle={() => undefined}
+          isMobile={false}
+        />
+      </MemoryRouter>
+    </LayoutModeProvider>,
   );
 }
 
@@ -52,7 +54,9 @@ function toggleButton() {
 
 describe("classic chat rail toggle", () => {
   beforeEach(() => {
-    localStorage.removeItem(LAYOUT_MODE_KEY);
+    // The rail toggle only exists in classic layout; the context default is
+    // minimal, so pin classic for these cases.
+    localStorage.setItem(LAYOUT_MODE_KEY, "classic");
     const hook = renderHookOpen();
     act(() => hook.setOpen(false));
     hook.unmount();

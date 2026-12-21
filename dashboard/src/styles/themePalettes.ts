@@ -1,6 +1,7 @@
 /** Brand palettes — orthogonal to light/dark mode (`data-theme`). */
 
 export type ThemePalette =
+  | "ember"
   | "rose"
   | "tech"
   | "indigo"
@@ -13,6 +14,7 @@ export type ThemePalette =
   | "custom";
 
 export const VALID_PALETTES: ThemePalette[] = [
+  "ember",
   "yuanbao",
   "tech",
   "indigo",
@@ -27,7 +29,11 @@ export const VALID_PALETTES: ThemePalette[] = [
 /** Curated palettes only — "custom" is handled separately via a hex value. */
 export const CURATED_PALETTES: ThemePalette[] = [...VALID_PALETTES];
 
-export const DEFAULT_PALETTE: ThemePalette = "yuanbao";
+/**
+ * Default brand follows the Ydsz Receipt design system (`#E2472E` warm red,
+ * see docs/design/visual-design-standard.md).
+ */
+export const DEFAULT_PALETTE: ThemePalette = "ember";
 export const DEFAULT_CUSTOM_COLOR = "#4B74FA";
 
 /** True when the value is one of the curated palette keys (not "custom"/hex). */
@@ -46,6 +52,7 @@ export const PALETTE_STORAGE_KEY = LEGACY_PALETTE_STORAGE_KEY;
 
 /** Swatch color shown in the palette picker (light brand). */
 export const PALETTE_SWATCH: Record<ThemePalette, string> = {
+  ember: "#E2472E",
   rose: "#E85D75",
   tech: "#4B74FA",
   indigo: "#6366F1",
@@ -77,6 +84,29 @@ export const ANTD_BRAND_TOKENS: Record<
   Exclude<ThemePalette, "custom">,
   { light: AntdBrandTokens; dark: AntdBrandTokens }
 > = {
+  ember: {
+    light: {
+      // Receipt design-spec ramp: brand-500 primary, brand-600/700 for
+      // hover/active and body-level red text.
+      colorPrimary: "#E2472E",
+      colorPrimaryHover: "#C53A23",
+      colorPrimaryActive: "#A32F1C",
+      colorLink: "#C53A23",
+    },
+    dark: {
+      colorPrimary: "#E2472E",
+      colorPrimaryBg: "rgba(226, 71, 46, 0.14)",
+      colorPrimaryBgHover: "rgba(226, 71, 46, 0.2)",
+      colorPrimaryBorder: "rgba(226, 71, 46, 0.3)",
+      colorPrimaryBorderHover: "rgba(226, 71, 46, 0.4)",
+      colorPrimaryHover: "#C53A23",
+      colorPrimaryActive: "#A32F1C",
+      colorPrimaryText: "#F08A72",
+      colorPrimaryTextHover: "#F5A795",
+      colorPrimaryTextActive: "#E2472E",
+      colorLink: "#F08A72",
+    },
+  },
   rose: {
     light: {
       colorPrimary: "#E85D75",

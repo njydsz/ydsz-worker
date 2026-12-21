@@ -4070,6 +4070,7 @@
     "themeLight": "浅色",
     "themeDark": "深色",
     "palette": {
+      "ember": "暖红",
       "rose": "玫瑰",
       "tech": "科技",
       "indigo": "靛蓝",

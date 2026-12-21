@@ -5,7 +5,6 @@ import type { TFunction } from "i18next";
 import AvatarDropdown from "../components/AvatarDropdown";
 import AppVersionBadge from "../components/AppVersionBadge";
 import { ArrowRightLeft, ChevronDown, Settings, X } from "lucide-react";
-import { useTheme } from "../context/ThemeContext";
 import { useLayoutMode } from "../context/LayoutModeContext";
 import { useUserRole } from "../hooks/useUserRole";
 import { useCurrentUser, useSetCurrentUser } from "../hooks/useCurrentUser";
@@ -176,7 +175,7 @@ function NavItemButton({
         style={{
           color: active
             ? "var(--fn-sidebar-item-active-text)"
-            : "var(--fn-text-secondary)",
+            : "var(--fn-sidebar-text)",
           fontSize: typeSize(14, isMobile),
           fontWeight: active ? 500 : 400,
           paddingRight: showToggle ? 4 : 12,
@@ -189,7 +188,7 @@ function NavItemButton({
             alignItems: "center",
             color: active
               ? "var(--fn-sidebar-item-active-text)"
-              : "var(--fn-text-tertiary)",
+              : "var(--fn-sidebar-icon)",
           }}
         >
           {item.icon}
@@ -395,7 +394,6 @@ export default function Sidebar({
   const navigate = useNavigate();
   const location = useLocation();
   const { t } = useTranslation();
-  const { isDark } = useTheme();
   const role = useUserRole();
   const user = useCurrentUser();
   const setUser = useSetCurrentUser();
@@ -555,7 +553,7 @@ export default function Sidebar({
         style={{
           fontSize: isMobile ? 17 : 16,
           fontWeight: 700,
-          color: isDark ? "#fff" : "#1a1a1a",
+          color: "#ffffff",
           letterSpacing: "0.02em",
           lineHeight: 1.2,
           whiteSpace: "normal",
@@ -735,7 +733,7 @@ export default function Sidebar({
               border: "none",
               borderRadius: "var(--fn-radius-md)",
               background: "transparent",
-              color: "var(--fn-text-tertiary)",
+              color: "var(--fn-sidebar-icon)",
               cursor: "pointer",
               flexShrink: 0,
             }}

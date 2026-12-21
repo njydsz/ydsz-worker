@@ -10,7 +10,7 @@ const cardStyle: CSSProperties = {
   borderRadius: 10,
   border: "1px solid #d0d5dd",
   background: "#ffffff",
-  color: "#1f2937",
+  color: "#3c4453",
   maxWidth: 420,
   boxShadow: "0 1px 2px rgba(16, 24, 40, 0.06)",
 };

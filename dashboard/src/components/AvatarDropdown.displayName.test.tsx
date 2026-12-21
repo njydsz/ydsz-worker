@@ -63,7 +63,9 @@ async function openSettings() {
   const view = userEvent.setup();
   render(<AvatarDropdown user={user} placement="sidebar" />);
   await view.click(screen.getByRole("button", { name: /Ada/ }));
-  await view.click(screen.getByRole("button", { name: "account.settings" }));
+  await view.click(
+    screen.getByRole("button", { name: "account.systemSettings" }),
+  );
   return view;
 }
 
@@ -102,7 +104,9 @@ describe("AvatarDropdown personal settings", () => {
     render(<AvatarDropdown user={user} placement="sidebar" />);
 
     await view.click(screen.getByRole("button", { name: /Ada/ }));
-    await view.click(screen.getByRole("button", { name: "account.settings" }));
+    await view.click(
+      screen.getByRole("button", { name: "account.systemSettings" }),
+    );
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(document.querySelector(".ant-drawer-right")).toBeTruthy();
     expect(document.querySelector(".ant-modal")).toBeNull();

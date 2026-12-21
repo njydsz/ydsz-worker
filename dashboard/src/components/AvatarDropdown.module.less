@@ -150,7 +150,8 @@
   border-radius: var(--fn-radius-md);
   cursor: pointer;
   text-align: left;
-  color: var(--fn-text-primary);
+  /* Sidebar footer variant sits on the dark rail. */
+  color: var(--fn-sidebar-text, var(--fn-text-primary));
   transition: background var(--fn-transition-fast);
 }
 
@@ -166,7 +167,7 @@
 
 .triggerChevron {
   flex-shrink: 0;
-  color: var(--fn-text-tertiary);
+  color: var(--fn-sidebar-icon, var(--fn-text-tertiary));
 }
 
 .triggerCompact {

@@ -202,17 +202,22 @@ describe("TrajectoryInspector", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Preview" }));
 
-    await waitFor(() => {
-      expect(eventMock).toHaveBeenCalledWith("A1", "T1", "ctx-1");
-      const preview = screen.getByTestId("trajectory-preview");
-      expect(preview).toHaveTextContent("Prefer BackendWorkspace paths");
-      // Rendered markdown — not the raw ## / ** markers.
-      expect(preview.querySelector("h2")).toHaveTextContent("Rules");
-      expect(preview.querySelector("strong")).toHaveTextContent(
-        "BackendWorkspace",
-      );
-      expect(preview).not.toHaveTextContent("summary: meta");
-    });
+    // Preview renders through LazyMarkdown (React.lazy + Suspense), so the
+    // raw-text fallback is visible until the chunk resolves.
+    await waitFor(
+      () => {
+        expect(eventMock).toHaveBeenCalledWith("A1", "T1", "ctx-1");
+        const preview = screen.getByTestId("trajectory-preview");
+        expect(preview).toHaveTextContent("Prefer BackendWorkspace paths");
+        // Rendered markdown — not the raw ## / ** markers.
+        expect(preview.querySelector("h2")).toHaveTextContent("Rules");
+        expect(preview.querySelector("strong")).toHaveTextContent(
+          "BackendWorkspace",
+        );
+        expect(preview).not.toHaveTextContent("summary: meta");
+      },
+      { timeout: 5000 },
+    );
   });
 
   it("labels the middle tab Result for tool events", () => {

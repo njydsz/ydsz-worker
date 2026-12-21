@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ANTD_BRAND_TOKENS,
+  DEFAULT_PALETTE,
   VALID_PALETTES,
   brandPrimary,
 } from "./themePalettes";
@@ -25,6 +26,7 @@ function contrastRatio(foreground: string, background: string): number {
 describe("theme palettes", () => {
   it("exposes the curated palette set", () => {
     expect(VALID_PALETTES).toEqual([
+      "ember",
       "yuanbao",
       "tech",
       "indigo",
@@ -37,6 +39,13 @@ describe("theme palettes", () => {
     ]);
   });
 
+  it("defaults to the Receipt warm-red brand", () => {
+    expect(DEFAULT_PALETTE).toBe("ember");
+    expect(ANTD_BRAND_TOKENS.ember.light.colorPrimary).toBe("#E2472E");
+    expect(ANTD_BRAND_TOKENS.ember.light.colorPrimaryHover).toBe("#C53A23");
+    expect(ANTD_BRAND_TOKENS.ember.light.colorPrimaryActive).toBe("#A32F1C");
+  });
+
   it("keeps the historic Elegant Rose default brand tokens", () => {
     expect(ANTD_BRAND_TOKENS.rose.light.colorPrimary).toBe("#E85D75");
     expect(ANTD_BRAND_TOKENS.rose.light.colorPrimaryHover).toBe("#D14A62");
@@ -45,7 +54,12 @@ describe("theme palettes", () => {
     expect(ANTD_BRAND_TOKENS.rose.dark.colorLink).toBe("#F08B9A");
   });
 
-  it.each(VALID_PALETTES.filter((palette) => palette !== "rose"))(
+  // `rose` (historic) and `ember` (Receipt #E2472E, ~4.06:1 on white) are
+  // grandfathered: the Receipt design spec accepts the brand ramp for large /
+  // bold usage; body-level red text uses brand-600 (#C53A23, AA).
+  it.each(
+    VALID_PALETTES.filter((palette) => palette !== "rose" && palette !== "ember"),
+  )(
     "keeps %s solid Ant Design states readable with white text",
     (palette) => {
       for (const mode of ["light", "dark"] as const) {

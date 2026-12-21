@@ -32,9 +32,22 @@ function isPalette(value: unknown): value is ThemePalette {
   );
 }
 
+/**
+ * Renames applied on read. The retired Yuanbao Green default brand maps to
+ * the Receipt warm-red default; ``loadAppearanceOnBoot`` persists the resolved
+ * value so existing installs migrate once.
+ */
+const PALETTE_ALIASES: Partial<Record<ThemePalette, ThemePalette>> = {
+  yuanbao: "ember",
+};
+
+function resolvePalette(value: ThemePalette): ThemePalette {
+  return PALETTE_ALIASES[value] ?? value;
+}
+
 function readLegacyPalette(): ThemePalette {
   const stored = localStorage.getItem(LEGACY_PALETTE_STORAGE_KEY);
-  if (isPalette(stored)) return stored;
+  if (isPalette(stored)) return resolvePalette(stored);
   return DEFAULT_PALETTE;
 }
 
@@ -69,7 +82,7 @@ export function readStoredAppearance(): StoredAppearance {
         ? obj.preference
         : "system";
       const palette = isPalette(obj.palette)
-        ? obj.palette
+        ? resolvePalette(obj.palette)
         : readLegacyPalette();
       const customColor =
         normalizeHexColor(obj.customColor as string) ?? DEFAULT_CUSTOM_COLOR;

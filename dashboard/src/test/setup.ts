@@ -108,6 +108,54 @@ if (typeof window !== "undefined") {
     ).IntersectionObserver = _IntersectionObserver;
   }
 
+  // pdf.js constructs a DOMMatrix at module scope (SCALE_MATRIX) and uses it
+  // for canvas transforms; jsdom doesn't ship one, so importing
+  // react-pdf/PdfDocumentPreview crashes before any test runs.
+  if (typeof window.DOMMatrix === "undefined") {
+    class _DOMMatrix {
+      a = 1;
+      b = 0;
+      c = 0;
+      d = 1;
+      e = 0;
+      f = 0;
+      constructor(_init?: string | number[]) {}
+      multiplySelf() {
+        return this;
+      }
+      preMultiplySelf() {
+        return this;
+      }
+      translateSelf() {
+        return this;
+      }
+      translate() {
+        return this;
+      }
+      scaleSelf() {
+        return this;
+      }
+      scale() {
+        return this;
+      }
+      scaleNonUniform() {
+        return this;
+      }
+      invertSelf() {
+        return this;
+      }
+      rotateSelf() {
+        return this;
+      }
+      transformPoint(point?: { x: number; y: number }) {
+        return point ?? { x: 0, y: 0 };
+      }
+    }
+    (
+      window as unknown as { DOMMatrix: typeof _DOMMatrix }
+    ).DOMMatrix = _DOMMatrix;
+  }
+
   // jsdom doesn't implement ``getComputedStyle().transition`` properly,
   // so antd's wave / motion can throw — silence that one noisy console
   // warning without hiding real errors.

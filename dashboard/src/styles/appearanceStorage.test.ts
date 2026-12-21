@@ -103,6 +103,19 @@ describe("appearanceStorage", () => {
     });
   });
 
+  it("migrates the retired yuanbao brand to the receipt default", () => {
+    localStorage.setItem(
+      THEME_STORAGE_KEY,
+      JSON.stringify({ preference: "light", palette: "yuanbao" }),
+    );
+    expect(readStoredAppearance().palette).toBe(DEFAULT_PALETTE);
+
+    loadAppearanceOnBoot();
+    expect(JSON.parse(localStorage.getItem(THEME_STORAGE_KEY)!)).toMatchObject({
+      palette: DEFAULT_PALETTE,
+    });
+  });
+
   it("falls back safely on invalid JSON or unknown values", () => {
     localStorage.setItem(THEME_STORAGE_KEY, "{not-json");
     expect(readStoredAppearance().preference).toBe("system");

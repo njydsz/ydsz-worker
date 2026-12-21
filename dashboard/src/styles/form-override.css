@@ -47,10 +47,10 @@ span[class*="spark-required-mark"] {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: var(--fn-primary-bg, rgba(0, 128, 85, 0.1)) !important;
-  color: var(--fn-color-brand, #008055) !important;
+  background: var(--fn-primary-bg, rgba(226, 71, 46, 0.1)) !important;
+  color: var(--fn-color-brand, #e2472e) !important;
   border: 1px solid
-    color-mix(in srgb, var(--fn-color-brand, #008055) 22%, transparent);
+    color-mix(in srgb, var(--fn-color-brand, #e2472e) 22%, transparent);
   box-sizing: border-box;
 }
 
@@ -58,7 +58,7 @@ span[class*="spark-required-mark"] {
 .ant-form-item-has-success .ant-form-item-feedback-icon svg {
   width: 10px;
   height: 10px;
-  color: var(--fn-color-brand, #008055) !important;
+  color: var(--fn-color-brand, #e2472e) !important;
 }
 
 /* ---------- Error — pastel red pill ---------- */

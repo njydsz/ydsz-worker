@@ -50,10 +50,13 @@ describe("index.html boot theme", () => {
     );
   });
 
-  it("uses the white vertical mark in dark mode", () => {
-    expect(INDEX_HTML).toContain('src="/logo_vertical_white.svg"');
-    expect(INDEX_HTML).toContain(
-      'html[data-theme="dark"] .ydsz-boot-logo--dark',
+  it("keeps the splash ring brand-aware in dark mode", () => {
+    // Splash is a spinner ring (no logo mark); dark mode swaps both the
+    // track tint and the spinning arc to the brightened brand tokens.
+    expect(INDEX_HTML).toContain("#ydsz-boot-ring");
+    expect(INDEX_HTML).toContain('html[data-theme="dark"] #ydsz-boot-ring');
+    expect(INDEX_HTML).toMatch(
+      /html\[data-theme="dark"\] #ydsz-boot-ring\s*\{[^}]*border-top-color:\s*#f08a72/s,
     );
   });
 
