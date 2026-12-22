@@ -47,12 +47,14 @@ export interface RewindApply {
   blocked: string[];
 }
 
-function filesBase(agentId: string, threadId: string, messageId: string): string {
-  return `/agents/${encodeURIComponent(
-    agentId,
-  )}/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(
-    messageId,
-  )}/files`;
+function filesBase(
+  agentId: string,
+  threadId: string,
+  messageId: string,
+): string {
+  return `/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(
+    threadId,
+  )}/messages/${encodeURIComponent(messageId)}/files`;
 }
 
 export const fileCheckpointsApi = {
@@ -61,9 +63,9 @@ export const fileCheckpointsApi = {
     threadId: string,
   ): Promise<LatestCheckpoint> =>
     request<LatestCheckpoint>(
-      `/agents/${encodeURIComponent(
-        agentId,
-      )}/threads/${encodeURIComponent(threadId)}/files/latest-message`,
+      `/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(
+        threadId,
+      )}/files/latest-message`,
     ),
 
   turnSummary: (

@@ -25,6 +25,16 @@ export type DockTab =
   | { id: "browser"; kind: "browser" }
   | { id: "terminal"; kind: "terminal" }
   | { id: string; kind: "file"; path: string; agentId?: string }
+  | { id: "git"; kind: "git"; focusPath?: string; focusSeq?: number }
+  | {
+      id: string;
+      kind: "turnDiff";
+      agentId: string;
+      threadId: string;
+      messageId: string;
+      path: string;
+      displayPath: string;
+    }
   | {
       id: string;
       kind: "knowledge";
@@ -207,6 +217,70 @@ export function useChatDockPanel(isMobile: boolean, agentId?: string | null) {
     openDock();
   }, [openDock]);
 
+  const openGitTab = useCallback(
+    (focusPath?: string | null) => {
+      const focus = focusPath?.trim() || undefined;
+      setOpenTabs((prev) => {
+        const existing = prev.find(
+          (t): t is Extract<DockTab, { kind: "git" }> => t.kind === "git",
+        );
+        if (existing) {
+          if (!focus) return prev;
+          // Bump focusSeq so the panel re-selects the file even when the
+          // path repeats.
+          return prev.map((t) =>
+            t.id === "git"
+              ? {
+                  ...t,
+                  focusPath: focus,
+                  focusSeq: (existing.focusSeq ?? 0) + 1,
+                }
+              : t,
+          );
+        }
+        return [
+          ...prev,
+          { id: "git", kind: "git" as const, focusPath: focus, focusSeq: 1 },
+        ];
+      });
+      setActiveTabId("git");
+      openDock();
+    },
+    [openDock],
+  );
+
+  const openTurnDiffTab = useCallback(
+    (
+      agentId: string,
+      threadId: string,
+      messageId: string,
+      path: string,
+      displayPath?: string,
+    ) => {
+      const target = path.trim();
+      if (!target) return;
+      const id = `turndiff:${messageId}:${target}`;
+      setOpenTabs((prev) => {
+        if (prev.some((t) => t.id === id)) return prev;
+        return [
+          ...prev,
+          {
+            id,
+            kind: "turnDiff" as const,
+            agentId,
+            threadId,
+            messageId,
+            path: target,
+            displayPath: displayPath?.trim() || target,
+          },
+        ];
+      });
+      setActiveTabId(id);
+      openDock();
+    },
+    [openDock],
+  );
+
   const openBrowserTab = useCallback(() => {
     setOpenTabs((prev) => {
       if (prev.some((t) => t.id === "browser")) return prev;
@@ -368,6 +442,8 @@ export function useChatDockPanel(isMobile: boolean, agentId?: string | null) {
     openFileAt,
     openFileList,
     openKnowledgeCitation,
+    openGitTab,
+    openTurnDiffTab,
     openWorkspaceTab,
     toggleWorkspacePanel,
     openBrowserTab,

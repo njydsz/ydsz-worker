@@ -7,7 +7,6 @@ import {
   type PublicShareView,
 } from "../../api/modules/ydszThreads";
 import { isNotFoundApiError } from "../../utils/apiError";
-import { primeServerTimezone } from "../../hooks/useServerTimezone";
 import { VoiceOutputProvider } from "../../context/VoiceOutputContext";
 import { convertHistoryMessages } from "../Chat/hooks/useChat";
 import { groupConsecutiveAssistantMessages } from "../Chat/utils/messageGrouping";
@@ -22,18 +21,18 @@ type LoadState =
   | { kind: "error" }
   | { kind: "ready"; view: PublicShareView };
 
-function turnLabel(group: MessageGroup): string {
+function turnLabel(
+  group: MessageGroup,
+  speakerNameByTimestamp: Map<number, string>,
+): string {
   const first = group.messages[0];
   if (!first) return "";
-  if (first.role === "user") return first.author?.displayName?.trim() || "";
+  const stamped = speakerNameByTimestamp.get(first.timestamp);
+  if (stamped) return stamped;
   return (
     group.messages
-      .find((item) => item.speakerFace?.name)
-      ?.speakerFace?.name?.trim() ||
-    group.messages
       .find((item) => item.speakerAgentId)
-      ?.speakerAgentId?.trim() ||
-    ""
+      ?.speakerAgentId?.trim() || ""
   );
 }
 
@@ -74,53 +73,30 @@ export default function SharePage() {
   }, [title]);
 
   const groups = useMemo(() => {
-    if (state.kind !== "ready") return [];
-    primeServerTimezone(state.view.timezone);
-    const faces = state.view.messages
-      .filter((message) => message.role === "assistant")
-      .map((message) => ({
-        name: message.speaker_name || state.view.agent_name,
-        iconUrl: message.speaker_icon_url ?? null,
-        iconName: message.speaker_icon_name ?? null,
-        color: message.speaker_color ?? null,
-      }));
+    if (state.kind !== "ready") {
+      return { groups: [], speakerNameByTimestamp: new Map<number, string>() };
+    }
+    const speakerNameByTimestamp = new Map<number, string>();
+    for (const message of state.view.messages) {
+      if (!message.timestamp) continue;
+      const name =
+        message.role === "user"
+          ? message.author_name || t("chat.sharePage.user")
+          : message.speaker_name || state.view.agent_name;
+      speakerNameByTimestamp.set(message.timestamp, name);
+    }
     const converted = convertHistoryMessages(
       state.view.messages.map((message) => ({
         role: message.role,
         content: message.content,
         timestamp: message.timestamp,
         decision: message.decision,
-        author:
-          message.role === "user"
-            ? {
-                user_id: 1,
-                display_name: message.author_name || t("chat.sharePage.user"),
-                username: "",
-                avatar_icon: message.author_avatar_icon || null,
-                avatar_url: message.author_avatar_url || null,
-              }
-            : undefined,
       })),
     );
-    let faceIdx = 0;
-    let currentFace = faces[0] ?? {
-      name: state.view.agent_name,
-      iconUrl: null,
-      iconName: null,
-      color: null,
+    return {
+      groups: groupConsecutiveAssistantMessages(converted),
+      speakerNameByTimestamp,
     };
-    const messages = converted.map((message) => {
-      if (message.role === "assistant") {
-        currentFace = faces[faceIdx] ?? currentFace;
-        faceIdx += 1;
-        return { ...message, speakerFace: currentFace };
-      }
-      if (message.role === "tool") {
-        return { ...message, speakerFace: currentFace };
-      }
-      return message;
-    });
-    return groupConsecutiveAssistantMessages(messages);
   }, [state, t]);
 
   return (
@@ -159,20 +135,20 @@ export default function SharePage() {
             {state.view.truncated ? (
               <p className={styles.note}>{t("chat.sharePage.truncated")}</p>
             ) : null}
-            {groups.length === 0 ? (
+            {groups.groups.length === 0 ? (
               state.view.ready ? (
                 <p className={styles.state}>{t("chat.sharePage.empty")}</p>
               ) : null
             ) : (
               <div className={styles.transcript}>
-                {groups.map((group) => {
+                {groups.groups.map((group) => {
                   const first = group.messages[0];
                   if (!first) return null;
                   const assistant =
                     group.isGroup ||
                     first.role === "assistant" ||
                     first.role === "tool";
-                  const label = turnLabel(group);
+                  const label = turnLabel(group, groups.speakerNameByTimestamp);
                   return (
                     <section key={first.id} className={styles.turn}>
                       {label ? (
@@ -187,12 +163,9 @@ export default function SharePage() {
                         </div>
                       ) : null}
                       {assistant ? (
-                        <AssistantTurnView
-                          messages={group.messages}
-                          readAloud={false}
-                        />
+                        <AssistantTurnView messages={group.messages} />
                       ) : (
-                        <MessageBubble message={first} readAloud={false} />
+                        <MessageBubble message={first} />
                       )}
                     </section>
                   );

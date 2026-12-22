@@ -39,6 +39,7 @@ import {
   ChevronRight,
   FolderPlus,
   FilePlus,
+  GitBranch,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { request, requestBlob, requestUpload } from "../../../../api/request";
@@ -55,6 +56,7 @@ import { apiErrorMessage } from "../../../../utils/apiError";
 import { saveBlobAsFile } from "../../../../utils/saveBlobAsFile";
 import { isImeComposing } from "../../../../utils/ime";
 import AgentNotReadyScreen from "../../../Chat/components/AgentNotReadyScreen";
+import { useChatFilePreview } from "../../../Chat/ChatFilePreviewContext";
 import { fileTreeIcon } from "../../../../utils/fileTreeIcon";
 import { dedupeFileTreeInfos } from "../../../../utils/fileTreeNodes";
 import { workspaceEntryPath } from "../../../../utils/workspacePath";
@@ -260,6 +262,7 @@ export default function WorkspaceDrawer({
   const { agents } = useAgent();
   const activeAgent = agents.find((a) => a.agent_id === agentId) ?? null;
   const workspaceReady = isAgentChatReady(activeAgent?.state);
+  const filePreview = useChatFilePreview();
 
   const [treeData, setTreeData] = useState<TreeDataNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
@@ -1059,6 +1062,18 @@ export default function WorkspaceDrawer({
         </span>
       )}
       <Space size={isMobile ? 4 : 8} className={styles.drawerTitleActions}>
+        {filePreview?.openGitTab && (
+          <Tooltip title={t("git.title", "Git 变更")}>
+            <Button
+              size="small"
+              icon={<GitBranch size={13} />}
+              onClick={() => filePreview.openGitTab?.()}
+              aria-label={t("git.title", "Git 变更")}
+            >
+              {isMobile ? null : t("git.title", "Git 变更")}
+            </Button>
+          </Tooltip>
+        )}
         <Tooltip
           title={
             isMobile

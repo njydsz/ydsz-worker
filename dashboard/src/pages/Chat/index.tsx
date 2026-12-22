@@ -417,6 +417,8 @@ function ChatPageInner() {
     openFileList,
     openFileAt,
     openKnowledgeCitation,
+    openGitTab,
+    openTurnDiffTab,
     openWorkspaceTab,
     openBrowserTab,
     openTerminalTab,
@@ -499,6 +501,7 @@ function ChatPageInner() {
   const dockAddTab = useMemo((): ChatDockAddTabHandlers => {
     const handlers: ChatDockAddTabHandlers = {
       onOpenBrowser: handleOpenBrowserTab,
+      onOpenGit: openGitTab,
     };
     if (!sharedExpertViewer) {
       handlers.onOpenWorkspace = openWorkspaceTab;
@@ -515,6 +518,7 @@ function ChatPageInner() {
     canTerminal,
     handleOpenBrowserTab,
     openFileList,
+    openGitTab,
     openTerminalTab,
     openWorkspaceTab,
     sharedExpertViewer,
@@ -1362,6 +1366,10 @@ function ChatPageInner() {
     <ChatFilePreviewProvider
       openFilePreview={openFileAt}
       openKnowledgeCitation={openKnowledgeCitation}
+      openGitTab={openGitTab}
+      openGitChange={(path) => openGitTab(path)}
+      openTurnDiff={openTurnDiffTab}
+      threadId={activeThreadId}
     >
       <ChatToolDockProvider
         dockOpen={dockOpen}

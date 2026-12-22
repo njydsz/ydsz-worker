@@ -179,6 +179,7 @@ function renderMessageGroup(
             messages={[msg]}
             agentId={ctx.agentId}
             isTurnInProgress={isTurnInProgress}
+            isLatestTurn={groupIndex > ctx.lastUserGroupIndex}
             liveSpeakers={ctx.liveSpeakers}
             onRegenerate={ctx.onRegenerate}
             onDisableStreamUsage={ctx.onDisableStreamUsage}
@@ -235,6 +236,7 @@ function renderMessageGroup(
         messages={group.messages}
         agentId={ctx.agentId}
         isTurnInProgress={isTurnInProgress}
+        isLatestTurn={groupIndex > ctx.lastUserGroupIndex}
         liveSpeakers={ctx.liveSpeakers}
         onRegenerate={ctx.onRegenerate}
         onDisableStreamUsage={ctx.onDisableStreamUsage}

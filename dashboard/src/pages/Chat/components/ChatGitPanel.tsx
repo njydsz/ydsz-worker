@@ -239,7 +239,7 @@ export default function ChatGitPanel({
                 onClick={() => onOpenHistory?.()}
                 aria-label={t("git.tools.history", "History")}
                 data-testid="git-history-open"
-                icon={<History size={14} />
+                icon={<History size={14} />}
               />
             </Tooltip>
           ) : null}

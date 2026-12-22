@@ -15,6 +15,7 @@ import {
   Check,
   FilePen,
   FolderOpen,
+  GitBranch,
   Globe,
   Plus,
   Puzzle,
@@ -38,6 +39,8 @@ import styles from "../index.module.less";
 import WorkspaceDrawer from "../../Agent/Workspace/components/WorkspaceDrawer";
 import ChatDockFileList from "./ChatDockFileList";
 import FilePanelContent from "./FilePanelContent";
+import ChatGitPanel from "./ChatGitPanel";
+import TurnDiffPanelContent from "./TurnDiffPanelContent";
 import KnowledgeCitationPanelContent from "./KnowledgeCitationPanelContent";
 import ChatDockToolUiContent from "./ChatDockToolUiContent";
 
@@ -48,11 +51,12 @@ export type ChatDockAddTabHandlers = {
   onOpenBrowser?: () => void;
   onOpenTerminal?: () => void;
   onOpenFiles?: () => void;
+  onOpenGit?: () => void;
   workspaceDisabled?: boolean;
   workspaceDisabledHint?: string;
 };
 
-type AddTabKey = "workspace" | "files" | "browser" | "terminal";
+type AddTabKey = "workspace" | "files" | "browser" | "terminal" | "git";
 
 interface ChatDockPanelProps {
   mode: PanelMode;
@@ -136,6 +140,14 @@ const DockAddTabButton: React.FC<{
         extra: check("terminal"),
       });
     }
+    if (addTab.onOpenGit) {
+      next.push({
+        key: "git",
+        label: t("git.title", "Git 变更"),
+        icon: <GitBranch size={14} />,
+        extra: check("git"),
+      });
+    }
     return next;
   }, [addTab, openTabs, t]);
 
@@ -146,6 +158,7 @@ const DockAddTabButton: React.FC<{
         files: addTab.onOpenFiles,
         browser: addTab.onOpenBrowser,
         terminal: addTab.onOpenTerminal,
+        git: addTab.onOpenGit,
       };
       openers[key as AddTabKey]?.();
     },
@@ -384,6 +397,9 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
     : resolveBrowserProfile(currentUser?.id);
   const activeTab =
     openTabs.find((tab) => tab.id === activeTabId) ?? openTabs[0] ?? null;
+  const gitTab = openTabs.find(
+    (tab): tab is Extract<DockTab, { kind: "git" }> => tab.kind === "git",
+  );
   const terminalVisible = surfaceVisible && activeTab?.kind === "terminal";
 
   const tabBar = (
@@ -411,6 +427,16 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
               <>
                 <Terminal size={16} strokeWidth={2} aria-hidden />
                 <span>{t("chat.dockTerminalTitle", "终端")}</span>
+              </>
+            ) : tab.kind === "git" ? (
+              <>
+                <GitBranch size={16} strokeWidth={2} aria-hidden />
+                <span>{t("git.title", "Git 变更")}</span>
+              </>
+            ) : tab.kind === "turnDiff" ? (
+              <>
+                <GitBranch size={16} strokeWidth={2} aria-hidden />
+                <span title={tab.displayPath}>{tab.displayPath}</span>
               </>
             ) : tab.kind === "toolUi" ? (
               <>
@@ -563,6 +589,50 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
             </div>
           );
         })}
+
+        {openTabs
+          .filter(
+            (tab): tab is Extract<DockTab, { kind: "turnDiff" }> =>
+              tab.kind === "turnDiff",
+          )
+          .map((tab) => {
+            const isActive =
+              activeTab?.kind === "turnDiff" && activeTab.id === tab.id;
+            return (
+              <div
+                key={tab.id}
+                className={styles.dockTabBody}
+                hidden={!isActive}
+                style={{ display: isActive ? "flex" : "none" }}
+              >
+                <TurnDiffPanelContent
+                  agentId={tab.agentId}
+                  threadId={tab.threadId}
+                  messageId={tab.messageId}
+                  path={tab.path}
+                  displayPath={tab.displayPath}
+                />
+              </div>
+            );
+          })}
+
+        {gitTab && (
+          <div
+            className={styles.dockTabBody}
+            hidden={activeTab?.kind !== "git"}
+            style={{
+              display: activeTab?.kind === "git" ? "flex" : "none",
+            }}
+          >
+            <ChatGitPanel
+              agentId={agentId}
+              streaming={!!isStreamingTurn}
+              focusPath={gitTab.focusPath ?? null}
+              focusSeq={gitTab.focusSeq ?? 0}
+              onOpenFile={(path) => onOpenFile(path, agentId)}
+            />
+          </div>
+        )}
 
         {mountedKnowledgeTabs.map((tab) => {
           const isActive =
