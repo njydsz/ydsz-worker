@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
 import type {
   UsageCalendar,
   UsageCalendarDay,
@@ -11,6 +10,7 @@ import {
   monotoneCubicPath,
   niceMax,
 } from "../utils/chartMath";
+import { useUsageT } from "../i18nFallbacks";
 import styles from "../index.module.less";
 
 interface ActivityCalendarProps {
@@ -57,7 +57,7 @@ export function ActivityCalendar({
   locale,
   compact = false,
 }: ActivityCalendarProps) {
-  const { t } = useTranslation();
+  const t = useUsageT();
   const [mode, setMode] = useState<CalendarMode>("dots");
   const [hovered, setHovered] = useState<UsageCalendarDay | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);

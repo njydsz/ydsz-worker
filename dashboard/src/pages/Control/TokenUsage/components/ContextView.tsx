@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
 import { Empty } from "antd";
 import { Layers } from "lucide-react";
-import { useTranslation } from "react-i18next";
 import type { UsageContextResponse } from "../../../../api/types/usage";
 import { useServerTimezone } from "../../../../hooks/useServerTimezone";
-import { formatServerDateTimeSeconds } from "../../../../utils/formatMessageTime";
+import { formatServerDateTime } from "../../../../utils/formatMessageTime";
 import { formatCompactCount } from "../formatUsageCount";
+import { useUsageT } from "../i18nFallbacks";
 import { shortThreadTag } from "../utils/chartMath";
 import { ContextSparkline } from "./ContextSparkline";
 import { HealthScoreRing } from "./HealthScoreRing";
@@ -32,7 +32,7 @@ export function ContextView({
   isDark,
   locale,
 }: ContextViewProps) {
-  const { t } = useTranslation();
+  const t = useUsageT();
   const serverTimezone = useServerTimezone();
   const [selectedExpertId, setSelectedExpertId] = useState<string>("all");
 
@@ -396,10 +396,7 @@ export function ContextView({
                 <div className={styles.watermarkFoot}>
                   <span className={styles.monoMuted}>{sess.model}</span>
                   <span className={styles.monoMuted}>
-                    {formatServerDateTimeSeconds(
-                      sess.last_active * 1000,
-                      serverTimezone,
-                    )}
+                    {formatServerDateTime(sess.last_active, serverTimezone)}
                   </span>
                 </div>
               </div>

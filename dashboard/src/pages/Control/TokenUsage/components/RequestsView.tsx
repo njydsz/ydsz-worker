@@ -1,4 +1,3 @@
-import { useTranslation } from "react-i18next";
 import type {
   UsageLedgerResponse,
   UsageOverviewResponse,
@@ -11,6 +10,7 @@ import { LedgerTable } from "./LedgerTable";
 import { SourceScopeStrip } from "./SourceScopeStrip";
 import { SplitTrendChart } from "./SplitTrendChart";
 import { TokenAnatomyBar } from "./TokenAnatomyBar";
+import { useUsageT } from "../i18nFallbacks";
 import styles from "../index.module.less";
 
 interface RequestsViewProps {
@@ -50,7 +50,7 @@ export function RequestsView({
   onLedgerSearchChange,
   onLedgerPageChange,
 }: RequestsViewProps) {
-  const { t } = useTranslation();
+  const t = useUsageT();
   const { totals, sources, trend, calendar } = data;
 
   return (

@@ -1,9 +1,9 @@
-import { useTranslation } from "react-i18next";
 import type {
   UsageSourceCard,
   UsageSourceFilter,
 } from "../../../../api/types/usage";
 import { formatCompactCount } from "../formatUsageCount";
+import { useUsageT } from "../i18nFallbacks";
 import styles from "../index.module.less";
 
 interface SourceScopeStripProps {
@@ -27,7 +27,7 @@ export function SourceScopeStrip({
   onSelect,
   locale,
 }: SourceScopeStripProps) {
-  const { t } = useTranslation();
+  const t = useUsageT();
 
   return (
     <div className={styles.sourceStripGrid}>

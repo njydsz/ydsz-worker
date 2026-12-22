@@ -1,9 +1,9 @@
 import { useMemo } from "react";
-import { useTranslation } from "react-i18next";
 import type {
   UsageOverviewResponse,
   UsageSourceFilter,
 } from "../../../../api/types/usage";
+import { useUsageT } from "../i18nFallbacks";
 import { formatCompactCount, formatExactCount } from "../formatUsageCount";
 import {
   buildSeriesPalette,
@@ -32,7 +32,7 @@ export function OverviewView({
   isDark,
   locale,
 }: OverviewViewProps) {
-  const { t } = useTranslation();
+  const t = useUsageT();
   const { totals, sources, calendar, top_models: topModels, insights } = data;
   const palette = useMemo(
     () => buildSeriesPalette(brandColor, isDark),

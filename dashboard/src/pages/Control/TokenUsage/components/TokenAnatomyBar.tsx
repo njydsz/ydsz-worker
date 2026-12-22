@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import { useTranslation } from "react-i18next";
 import type { UsageTotals } from "../../../../api/types/usage";
 import { formatCompactCount, formatExactCount } from "../formatUsageCount";
+import { useUsageT } from "../i18nFallbacks";
 import styles from "../index.module.less";
 
 interface TokenAnatomyBarProps {
@@ -28,7 +28,7 @@ export function TokenAnatomyBar({
   locale,
   isDark,
 }: TokenAnatomyBarProps) {
-  const { t } = useTranslation();
+  const t = useUsageT();
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
   const segments = useMemo<AnatomySegment[]>(() => {

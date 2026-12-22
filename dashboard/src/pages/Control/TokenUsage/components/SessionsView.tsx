@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { Empty, Input, Pagination } from "antd";
 import { Search, Wrench } from "lucide-react";
-import { useTranslation } from "react-i18next";
 import type {
   UsageSessionItem,
   UsageSessionSort,
   UsageSessionsResponse,
 } from "../../../../api/types/usage";
 import { useServerTimezone } from "../../../../hooks/useServerTimezone";
-import { formatServerDateTimeSeconds } from "../../../../utils/formatMessageTime";
+import { formatServerDateTime } from "../../../../utils/formatMessageTime";
 import { useToolDisplayNames } from "../../../Chat/hooks/toolDisplayNames";
+import { useUsageT } from "../i18nFallbacks";
 import { formatCompactCount, formatExactCount } from "../formatUsageCount";
 import {
   buildSeriesPalette,
@@ -39,7 +39,7 @@ export function SessionsView({
   onSortChange,
   onSearchChange,
 }: SessionsViewProps) {
-  const { t } = useTranslation();
+  const t = useUsageT();
   const serverTimezone = useServerTimezone();
   const toolLabelOf = useToolDisplayNames();
   const [distTab, setDistTab] = useState<"expert" | "channel">("expert");
@@ -531,10 +531,7 @@ export function SessionsView({
                       {formatCompactCount(s.total_tokens, locale)}
                     </td>
                     <td className={styles.monoMuted}>
-                      {formatServerDateTimeSeconds(
-                        s.last_active * 1000,
-                        serverTimezone,
-                      )}
+                      {formatServerDateTime(s.last_active, serverTimezone)}
                     </td>
                   </tr>
                 ))}

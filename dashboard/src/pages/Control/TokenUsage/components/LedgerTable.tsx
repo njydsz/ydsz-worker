@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { Empty, Input, Pagination, Spin } from "antd";
 import { Search } from "lucide-react";
-import { useTranslation } from "react-i18next";
 import type { UsageLedgerResponse } from "../../../../api/types/usage";
 import { useServerTimezone } from "../../../../hooks/useServerTimezone";
-import { formatServerDateTimeSeconds } from "../../../../utils/formatMessageTime";
+import { formatServerDateTime } from "../../../../utils/formatMessageTime";
 import { formatCompactCount, formatExactCount } from "../formatUsageCount";
+import { useUsageT } from "../i18nFallbacks";
 import styles from "../index.module.less";
 
 interface LedgerTableProps {
@@ -38,7 +38,7 @@ export function LedgerTable({
   onSearchChange,
   onPageChange,
 }: LedgerTableProps) {
-  const { t } = useTranslation();
+  const t = useUsageT();
   const serverTimezone = useServerTimezone();
   const [draft, setDraft] = useState(searchQuery);
 
@@ -105,10 +105,7 @@ export function LedgerTable({
                 {items.map((row) => (
                   <tr key={row.id}>
                     <td className={styles.monoMuted}>
-                      {formatServerDateTimeSeconds(
-                        row.ts * 1000,
-                        serverTimezone,
-                      )}
+                      {formatServerDateTime(row.ts, serverTimezone)}
                     </td>
                     <td>
                       <span className={styles.cellFlex}>

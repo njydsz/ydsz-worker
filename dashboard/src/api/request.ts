@@ -465,18 +465,11 @@ async function handleResponse<T>(
   return (await response.json()) as T;
 }
 
-/**
- * Download a binary resource as a Blob.
- *
- * ``onProgress`` (when the server sends ``Content-Length``) streams the body
- * and reports ``(loaded, total)`` in bytes — used by the PDF preview's
- * download progress bar.
- */
-export async function requestBlob(
+/** Fetch an authenticated binary resource, applying the shared auth/setup/error checks. */
+async function fetchBlobResource(
   path: string,
-  options: RequestInit = {},
-  onProgress?: (loaded: number, total: number) => void,
-): Promise<Blob> {
+  options: RequestInit,
+): Promise<Response> {
   assertNotSetupLocked(path);
 
   const url = getApiUrl(path);
@@ -502,6 +495,23 @@ export async function requestBlob(
     );
   }
 
+  return response;
+}
+
+/**
+ * Download a binary resource as a Blob.
+ *
+ * ``onProgress`` (when the server sends ``Content-Length``) streams the body
+ * and reports ``(loaded, total)`` in bytes — used by the PDF preview's
+ * download progress bar.
+ */
+export async function requestBlob(
+  path: string,
+  options: RequestInit = {},
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<Blob> {
+  const response = await fetchBlobResource(path, options);
+
   const total = Number(response.headers.get("content-length")) || 0;
   if (onProgress && total > 0 && response.body) {
     const reader = response.body.getReader();
@@ -520,6 +530,18 @@ export async function requestBlob(
   }
 
   return response.blob();
+}
+
+/**
+ * Like `requestBlob`, but also returns the response headers — used by exports
+ * that carry row-count / truncation metadata in ``X-Ydsz-Export-*`` headers.
+ */
+export async function requestBlobWithHeaders(
+  path: string,
+  options: RequestInit = {},
+): Promise<{ blob: Blob; headers: Headers }> {
+  const response = await fetchBlobResource(path, options);
+  return { blob: await response.blob(), headers: response.headers };
 }
 
 /**

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Empty } from "antd";
 import { BarChart3, TrendingUp } from "lucide-react";
-import { useTranslation } from "react-i18next";
 import type {
   UsageSplitBy,
   UsageTrendMetric,
@@ -18,6 +17,7 @@ import {
   sampleAxisTickIndices,
   shortDayLabel,
 } from "../utils/chartMath";
+import { useUsageT } from "../i18nFallbacks";
 import styles from "../index.module.less";
 
 interface SplitTrendChartProps {
@@ -62,7 +62,7 @@ export function SplitTrendChart({
   isDark,
   locale,
 }: SplitTrendChartProps) {
-  const { t } = useTranslation();
+  const t = useUsageT();
   const [chartMode, setChartMode] = useState<ChartStyleMode>("bar");
   const [metric, setMetric] = useState<UsageTrendMetric>("tokens");
   const [isolatedKey, setIsolatedKey] = useState<string | null>(null);
