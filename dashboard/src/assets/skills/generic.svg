@@ -1,10 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="skillGenericBg" x1="10" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#6366F1"/>
-      <stop offset="1" stop-color="#8B5CF6"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="14" fill="url(#skillGenericBg)"/>
-  <path d="M32 12.5 35.4 28.6 51.5 32 35.4 35.4 32 51.5 28.6 35.4 12.5 32 28.6 28.6Z" fill="#fff"/>
+  <rect width="64" height="64" rx="16" fill="#E2472E"/>
+  <path d="M32 13.5c1.2 0 2.2.8 2.6 1.9l3.9 11.9 11.9 3.9c1.1.4 1.9 1.4 1.9 2.6s-.8 2.2-1.9 2.6l-11.9 3.9-3.9 11.9c-.4 1.1-1.4 1.9-2.6 1.9s-2.2-.8-2.6-1.9l-3.9-11.9-11.9-3.9c-1.1-.4-1.9-1.4-1.9-2.6s.8-2.2 1.9-2.6l11.9-3.9 3.9-11.9c.4-1.1 1.4-1.9 2.6-1.9z" fill="#fff"/>
+  <circle cx="32" cy="32" r="3.2" fill="#F5C0B4"/>
 </svg>

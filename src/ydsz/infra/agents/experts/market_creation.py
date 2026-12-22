@@ -60,6 +60,7 @@ class SkillHubMarketAgentCreateOptions:
     temperature: float | None = None
     top_p: float | None = None
     max_tokens: int | None = None
+    turn_resume_max_attempts: int | None = None
     enable_trajectory: bool = True
     conversation_mode: str | None = None
     workspace_patch: Any = None
@@ -324,6 +325,7 @@ async def create_agent_from_skillhub_skillset(
                 "temperature": options.temperature,
                 "top_p": options.top_p,
                 "max_tokens": options.max_tokens,
+                "turn_resume_max_attempts": options.turn_resume_max_attempts,
             }.items()
             if value is not None
         },

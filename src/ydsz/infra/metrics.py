@@ -39,6 +39,7 @@ class Metrics:
     # ── Cron / scheduling ───────────────────────────────────────────────
     cron_runs_total: int = 0
     cron_errors_total: int = 0
+    usage_record_failed: int = 0
 
     # ── Channel / gateway ───────────────────────────────────────────────
     channel_messages_total: int = 0

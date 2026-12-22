@@ -173,6 +173,9 @@ async def dashboard_chat_ws(
                             "thread_id": thread_id,
                         },
                     )
+                mark = getattr(getattr(gateway, "processor", None), "mark_turn_stopped", None)
+                if callable(mark):
+                    mark(thread_id)
                 server.app_runtime.agent_registry.cancel_stream(agent_id, thread_id)
                 continue
 

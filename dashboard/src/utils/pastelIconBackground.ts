@@ -1,13 +1,16 @@
-/** Built-in expert quick-card chip colors (keep market icons on the same look). */
+/**
+ * Built-in expert quick-card chip colors (keep market icons on the same look).
+ * Warm-first ramp anchored on the brand blush (#fdece8), then neutral pastels.
+ */
 export const QUICK_CARD_PASTEL_COLORS = [
-  "#e8f4ff",
-  "#dcfce7",
+  "#fdece8",
+  "#fff1e8",
   "#fef3c7",
   "#fce7f3",
-  "#f1f5f9",
-  "#eef2ff",
-  "#ecfeff",
-  "#fff1f2",
+  "#f1f0ee",
+  "#e9f5ec",
+  "#edf3fb",
+  "#f4edfb",
 ] as const;
 
 function isSoftPastel(color: string): boolean {

@@ -17,6 +17,7 @@ from ydsz.infra.db.repos.users import UserRepo
 from ydsz.infra.knowledge import jobs
 from ydsz.infra.knowledge.files import write_document
 from ydsz.infra.knowledge.index import KnowledgeIndex
+from ydsz.infra.knowledge.service import KnowledgeService
 
 
 def test_enqueue_index_document_limits_concurrency(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,14 +41,9 @@ def test_enqueue_index_document_limits_concurrency(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(jobs, "process_document", blocking)
 
-    # Explicitly pin concurrency to 1 to verify strict serial behavior.
-    services = SimpleNamespace(
-        config=SimpleNamespace(knowledge=SimpleNamespace(index_concurrency=1))
-    )
-
     async def run() -> None:
-        first = jobs.enqueue_index_document(services, "kb", "d1")
-        second = jobs.enqueue_index_document(services, "kb", "d2")
+        first = jobs.enqueue_index_document(object(), "kb", "d1")
+        second = jobs.enqueue_index_document(object(), "kb", "d2")
         for _ in range(100):
             if entered.is_set():
                 break
@@ -61,54 +57,132 @@ def test_enqueue_index_document_limits_concurrency(monkeypatch: pytest.MonkeyPat
     assert peak == 1
 
 
-def test_enqueue_index_document_default_concurrency(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The default concurrency is now 2 (was 1) via YDSZConfig.knowledge.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_first", [False, True])
+async def test_same_document_waits_without_blocking_another_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_first: bool
+) -> None:
+    monkeypatch.setenv("YDSZ_HOME", str(tmp_path))
+    monkeypatch.setattr(jobs, "INDEX_CONCURRENCY", 2)
+    jobs.reset_index_semaphore_for_tests()
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    started_newer = threading.Event()
 
-    The semaphore allows 2 jobs through concurrently. Since our mock has no
-    async yield point, effective parallelism within a single branch is
-    synchronous — this test pins concurrency=2 via config and verifies the
-    semaphore accepts two concurrent holders without blocking.
-    """
+    def process(text: str, kb: str, doc: str) -> None:
+        if text == "older":
+            entered.set()
+            assert release.wait(10)
+        elif text == "newer":
+            started_newer.set()
+        KnowledgeIndex(kb).replace_doc_chunks(doc, [text], [[1.0, 0.0]])
+        if text == "older":
+            finished.set()
+
+    monkeypatch.setattr(jobs, "process_document", process)
+    monkeypatch.setattr(jobs, "mark_document_reindexed", lambda *_: False)
+    first = jobs.enqueue_index_document("older", "kb", "doc")
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        if cancel_first:
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        second = jobs.enqueue_index_document("newer", "kb", "doc")
+        other = jobs.enqueue_index_document("other", "another-kb", "doc")
+        # The duplicate must not consume the spare slot while waiting.
+        await asyncio.wait_for(other, 3)
+        overlapped = started_newer.is_set()
+    finally:
+        release.set()
+    if not cancel_first:
+        await first
+    await asyncio.wait_for(second, 3)
+    assert await asyncio.to_thread(finished.wait, 3)
+    assert KnowledgeIndex("kb").list_doc_chunks("doc") == [(0, "newer")]
+    assert not overlapped
+
+
+@pytest.mark.asyncio
+async def test_cancelled_indexer_keeps_global_slot_until_thread_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs.reset_index_semaphore_for_tests()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def process(*_: object) -> None:
+        entered.set()
+        assert release.wait(10)
+
+    monkeypatch.setattr(jobs, "process_document", process)
+    monkeypatch.setattr(jobs, "mark_document_reindexed", lambda *_: False)
+    first = jobs.enqueue_index_document(None, "kb", "doc")
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert jobs.index_slot().locked()
+    finally:
+        release.set()
+    await asyncio.wait_for(jobs.enqueue_index_document(None, "kb", "other"), 3)
+
+
+@pytest.mark.asyncio
+async def test_failed_indexer_releases_document_and_slot_for_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     jobs.reset_index_semaphore_for_tests()
 
-    acquired = threading.Event()
-    release = threading.Event()
-    concurrent_holders = 0
-    peak_holders = 0
-    lock = threading.Lock()
+    def process(fail: bool, _kb: str, _doc: str) -> None:
+        if fail:
+            raise RuntimeError("embedding failed")
 
-    def blocking(_services: object, _kb: str, _doc: str) -> None:
-        nonlocal concurrent_holders, peak_holders
-        with lock:
-            concurrent_holders += 1
-            peak_holders = max(peak_holders, concurrent_holders)
-        acquired.set()
-        assert release.wait(timeout=3)
-        with lock:
-            concurrent_holders -= 1
+    monkeypatch.setattr(jobs, "process_document", process)
+    monkeypatch.setattr(jobs, "mark_document_reindexed", lambda *_: False)
+    first = jobs.enqueue_index_document(True, "kb", "doc")
+    retry = jobs.enqueue_index_document(False, "kb", "doc")
+    with pytest.raises(RuntimeError, match="embedding failed"):
+        await first
+    await asyncio.wait_for(retry, 3)
 
-    monkeypatch.setattr(jobs, "process_document", blocking)
 
-    # Pin concurrency to 2 explicitly.
-    services = SimpleNamespace(
-        config=SimpleNamespace(knowledge=SimpleNamespace(index_concurrency=2))
-    )
+@pytest.mark.asyncio
+async def test_cancelled_waiters_do_not_block_the_next_index_job() -> None:
+    jobs.reset_index_semaphore_for_tests()
 
-    async def run() -> None:
-        t1 = jobs.enqueue_index_document(services, "kb", "d1")
-        t2 = jobs.enqueue_index_document(services, "kb", "d2")
-        # Wait for both holders to register in the lock body.
-        for _ in range(100):
-            with lock:
-                if concurrent_holders == 2:
-                    break
-            await asyncio.sleep(0.01)
-        with lock:
-            assert peak_holders == 2, "semaphore should admit 2 parallel holders"
-        release.set()
-        await asyncio.gather(t1, t2)
+    def queue() -> asyncio.Task[str]:
+        return asyncio.create_task(jobs.run_index_job("kb", "doc", lambda: "done"))
 
-    asyncio.run(run())
+    async with jobs.index_slot():
+        slot_waiter, lock_waiter, retry = queue(), queue(), queue()
+        await asyncio.sleep(0)  # First task waits for the slot, others for its document.
+        for waiter in (lock_waiter, slot_waiter):
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+    assert await asyncio.wait_for(retry, 3) == "done"
+
+
+@pytest.mark.asyncio
+async def test_index_submit_failure_releases_slot_and_idle_locks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs.reset_index_semaphore_for_tests()
+
+    def reject(*_: object) -> None:
+        raise RuntimeError("executor closed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio.get_running_loop(), "run_in_executor", reject)
+        with pytest.raises(RuntimeError, match="executor closed"):
+            await jobs.run_index_job("kb", "0", lambda: None)
+
+    work = (jobs.run_index_job("kb", str(i), lambda: None) for i in range(30))
+    await asyncio.wait_for(asyncio.gather(*work), 5)
+    assert not jobs._document_locks
 
 
 def test_process_document_marks_empty_extract_as_failed(
@@ -169,6 +243,69 @@ def test_process_document_indexes_chunks_and_marks_ready(
     assert updated.status == "ready"
     assert updated.chunk_count == 1
     assert KnowledgeIndex(kb.id).search([1.0, 0.0], 1)[0].doc_id == doc.id
+
+
+def test_process_document_fails_on_non_finite_embedding_and_keeps_previous_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YDSZ_HOME", str(tmp_path / "home"))
+    pool = SqlitePool(tmp_path / "ydsz.db")
+    run_migrations(pool)
+    repo = KnowledgeRepo(pool)
+    owner_id = UserRepo(pool).create(username="owner", password_hash="h", role="user")
+    kb = repo.create_base(owner_user_id=owner_id, name="Docs", embedding_model="model")
+    doc = repo.create_document(
+        kb_id=kb.id, filename="notes.md", content_type="text/markdown", byte_size=5
+    )
+    write_document(kb.id, doc.id, doc.filename, b"hello")
+    KnowledgeIndex(kb.id).replace_doc_chunks(doc.id, ["previous"], [[1.0, 0.0]])
+    services = SimpleNamespace(knowledge_repo=repo, settings_repo=SettingsRepo(pool))
+    monkeypatch.setattr(jobs, "assert_knowledge_usable", lambda *_args: None)
+    monkeypatch.setattr(
+        jobs, "embed_knowledge_texts", lambda _services, texts: [[float("nan"), 0.0] for _ in texts]
+    )
+
+    with pytest.raises(ValueError, match="finite"):
+        jobs.process_document(services, kb.id, doc.id)
+
+    failed = repo.get_document(doc.id)
+    assert failed is not None
+    assert failed.status == "failed"
+    assert KnowledgeIndex(kb.id).list_doc_chunks(doc.id) == [(0, "previous")]
+
+    monkeypatch.setattr(
+        jobs, "embed_knowledge_texts", lambda _services, texts: [[1.0, 0.0] for _ in texts]
+    )
+    jobs.process_document(services, kb.id, doc.id)
+
+    retried = repo.get_document(doc.id)
+    assert retried is not None
+    assert retried.status == "ready"
+    assert KnowledgeIndex(kb.id).list_doc_chunks(doc.id) == [(0, "hello")]
+
+
+def test_process_document_skips_a_document_moved_to_another_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YDSZ_HOME", str(tmp_path / "home"))
+    pool = SqlitePool(tmp_path / "ydsz.db")
+    run_migrations(pool)
+    repo = KnowledgeRepo(pool)
+    owner_id = UserRepo(pool).create(username="owner", password_hash="h", role="user")
+    old = repo.create_base(owner_user_id=owner_id, name="Old")
+    new = repo.create_base(owner_user_id=owner_id, name="New")
+    doc = repo.create_document(
+        kb_id=old.id, filename="notes.md", content_type="text/markdown", byte_size=5
+    )
+    repo.move_to_base(doc, target_kb_id=new.id, target_folder="", max_documents=0)
+    services = SimpleNamespace(knowledge_repo=repo, settings_repo=SettingsRepo(pool))
+    monkeypatch.setattr(jobs, "assert_knowledge_usable", lambda *_args: None)
+
+    jobs.process_document(services, old.id, doc.id)
+
+    moved = repo.get_document(doc.id)
+    assert moved is not None
+    assert (moved.kb_id, moved.status) == (new.id, "pending")
 
 
 def test_process_document_indexes_ocr_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,45 +386,81 @@ def test_resume_pending_index_jobs_resets_processing_and_enqueues(
     assert enqueued == [(kb.id, doc.id)]
 
 
-def test_enqueue_index_document_serializes_same_document(
+def test_indexing_refreshes_an_existing_graph_after_the_index_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     jobs.reset_index_semaphore_for_tests()
-    lock = threading.Lock()
-    active = 0
-    peak = 0
-    entered = threading.Event()
-    release = threading.Event()
-    calls = 0
-
-    def blocking(_services: object, _kb: str, _doc: str) -> None:
-        nonlocal active, peak, calls
-        with lock:
-            active += 1
-            calls += 1
-            peak = max(peak, active)
-        entered.set()
-        assert release.wait(timeout=2)
-        with lock:
-            active -= 1
-
-    monkeypatch.setattr(jobs, "process_document", blocking)
-    services = SimpleNamespace(
-        config=SimpleNamespace(knowledge=SimpleNamespace(index_concurrency=2))
+    events: list[str] = []
+    monkeypatch.setattr(jobs, "process_document", lambda *_args: events.append("indexed"))
+    monkeypatch.setattr(
+        jobs, "mark_document_reindexed", lambda _services, _kb, doc_id: doc_id == "with-graph"
+    )
+    monkeypatch.setattr(
+        jobs,
+        "enqueue_document_graph",
+        lambda _services, _kb, doc_id: events.append(f"graph:{doc_id}"),
     )
 
     async def run() -> None:
-        first = jobs.enqueue_index_document(services, "kb", "same")
-        second = jobs.enqueue_index_document(services, "kb", "same")
-        for _ in range(100):
-            if entered.is_set():
-                break
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.05)
-        assert peak == 1
-        release.set()
-        await asyncio.gather(first, second)
+        await jobs.enqueue_index_document(object(), "kb", "with-graph")
+        await jobs.enqueue_index_document(object(), "kb", "without-graph")
 
     asyncio.run(run())
-    assert calls == 2
-    assert peak == 1
+
+    assert events == ["indexed", "graph:with-graph", "indexed"]
+
+
+def test_indexing_succeeds_when_the_graph_cannot_be_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs.reset_index_semaphore_for_tests()
+
+    def boom(*_args: object) -> bool:
+        raise RuntimeError("graph storage is unavailable")
+
+    monkeypatch.setattr(jobs, "process_document", lambda *_args: None)
+    monkeypatch.setattr(jobs, "mark_document_reindexed", boom)
+    monkeypatch.setattr(
+        jobs, "enqueue_document_graph", lambda *_args: pytest.fail("must not be queued")
+    )
+
+    async def run() -> None:
+        await jobs.enqueue_index_document(object(), "kb", "doc")
+
+    asyncio.run(run())
+
+
+def test_index_search_and_preview_share_parents_without_embedding_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YDSZ_HOME", str(tmp_path / "home"))
+    pool = SqlitePool(tmp_path / "ydsz.db")
+    run_migrations(pool)
+    repo = KnowledgeRepo(pool)
+    owner = UserRepo(pool).create(username="owner", password_hash="h", role="user")
+    kb = repo.create_base(owner_user_id=owner, name="Docs", embedding_model="m")
+    body = "1. 打开[通道](https://a.org)。添加[定时任务](https://b.org)。\n2. 完成。"
+    doc = repo.create_document(
+        kb_id=kb.id, filename="tasks.md", content_type="text/markdown", byte_size=len(body.encode())
+    )
+    write_document(kb.id, doc.id, doc.filename, body.encode())
+    services = SimpleNamespace(knowledge_repo=repo, settings_repo=SettingsRepo(pool))
+    monkeypatch.setattr(jobs, "assert_knowledge_usable", lambda *_: None)
+    calls = []
+
+    def embed(_services: object, texts: list[str]) -> list[list[float]]:
+        calls.append(texts)
+        return [[1.0, 0.0] if "任务" in t else [0.0, 1.0] for t in texts]
+
+    monkeypatch.setattr(jobs, "embed_knowledge_texts", embed)
+    jobs.process_document(services, kb.id, doc.id)
+    index = KnowledgeIndex(kb.id)
+    best = index.search([1, 0], 1)[0]
+    assert best.ordinal == 1 and best.text == body.splitlines()[0]
+    assert index.graph_passages(doc.id).chunks == [(0, best.text), (2, "2. 完成。")]
+    preview = KnowledgeService(services).list_document_chunks(kb.id, doc.id, actor_user_id=owner)
+    assert preview["groups"] == [
+        {"ordinal": 0, "text": best.text, "members": [0, 1], "reason": "document", "section": None},
+        {"ordinal": 2, "text": "2. 完成。", "members": [2], "reason": "item", "section": None},
+    ]
+    assert calls == [["1. 打开通道。", "添加定时任务。", "2. 完成。"]]

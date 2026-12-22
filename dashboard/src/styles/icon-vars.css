@@ -1,0 +1,42 @@
+/* ===================================================================
+   Ydsz Brand Icon System — 品牌图标设计规范（tokens）
+   --------------------------------------------------------------------
+   设计语言：与萌宠形象一致的「圆润饱满」风格
+     · 网格：功能图标 24×24；tile 图标 64×64
+     · 笔画：功能图标 2.4（lucide 默认 2 → 更饱满）；tile 图形 4~4.5
+     · 端点/转角：一律 round
+     · 圆角：tile 底板 rx=16（约 25%，萌宠式大圆角）
+     · 色彩：主色 #E2472E（ember），辅以暖色阶
+         - 深  #C53A23
+         - 浅  #F08A72
+         - 腮红白 #F5C0B4
+         - 极浅底 #FDECE8
+       功能图标用 currentColor（继承文字色，激活态自动取 --fn-color-brand），
+       因此明暗主题与多调色板天然适配。
+   =================================================================== */
+
+:root {
+  /* 功能图标（lucide）笔画粗细 */
+  --yd-icon-stroke-width: 2.4;
+  /* tile 底板圆角 */
+  --yd-tile-radius: 16px;
+
+  /* 品牌暖色阶 */
+  --yd-brand-deep: #c53a23;
+  --yd-brand: #e2472e;
+  --yd-brand-light: #f08a72;
+  --yd-brand-blush: #f5c0b4;
+  --yd-brand-bg: #fdecec;
+
+  /* tile 图形标准笔画（64 网格） */
+  --yd-tile-stroke: 4;
+}
+
+/* 全局统一 lucide 线性图标风格：更粗、更圆润。
+   presentation attribute（lucide 写在 svg 上的 stroke-width=2）
+   优先级低于 CSS 规则，因此这里统一覆盖到全部图标。 */
+svg.lucide {
+  stroke-width: var(--yd-icon-stroke-width);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

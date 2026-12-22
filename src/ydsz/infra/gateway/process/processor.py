@@ -1029,19 +1029,26 @@ class GlobalProcessor:
             turn.result["resume_of_turn_id"] = resume
         self._chat_turns[thread_id] = turn
         try:
-            await self._turn_progress(turn)
+            await self._turn_progress(turn, emit=bool(resume))
         except BaseException:
             self._chat_turns.pop(thread_id, None)
             raise
         return turn
 
-    async def _turn_progress(self, turn: ChatTurn) -> None:
+    async def _turn_progress(self, turn: ChatTurn, *, emit: bool = True) -> None:
         save = getattr(self._thread_registry, "save_turn", None)
         if callable(save):
             data = turn.encode()
             if not await asyncio.to_thread(save, turn.thread_id, turn.id, data, turn.expected):
                 raise ValueError("Thread changed while processing turn")
             turn.expected = data
+        if not emit:
+            return
+        self._observe_trajectory(
+            agent_id=turn.agent_id,
+            thread_id=turn.thread_id,
+            chunk=turn.event(),
+        )
 
     def mark_turn_stopped(self, thread_id: str) -> None:
         turn = self._chat_turns.get(thread_id)
@@ -1083,6 +1090,21 @@ class GlobalProcessor:
                     outcome=turn.result,
                     expected_turn=turn.expected,
                 )
+                self._observe_trajectory(
+                    agent_id=turn.agent_id,
+                    thread_id=thread_id,
+                    chunk=turn.event(),
+                )
+            else:
+                await self._turn_progress(turn)
+                if turn.usage.usage:
+                    await asyncio.to_thread(
+                        self._record_turn_usage,
+                        agent_id=turn.agent_id,
+                        user_id=turn.user_id,
+                        thread_id=thread_id,
+                        usage=turn.usage.usage,
+                    )
         return turn.result
 
     # -- Raw harness-chunk stream (Dashboard WS, etc.) -------------------------
