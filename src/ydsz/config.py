@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,8 @@ DEFAULT_MAX_UPLOAD_MB = 100
 MIN_MAX_UPLOAD_MB = 1
 MAX_MAX_UPLOAD_MB = 1024
 DEFAULT_BROWSER_IDLE_TIMEOUT_MINUTES = 30
+DEFAULT_THEME = "default"
+_THEME_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 _VALID_DRIVERS = frozenset({"sqlite", "postgresql"})
 
@@ -29,6 +32,20 @@ _DATABASE_ENV_KEYS = (
     "YDSZ_DATABASE_USER",
     "YDSZ_DATABASE_PASSWORD",
 )
+
+
+def normalize_theme_id(value: object) -> str:
+    """Return a validated theme id, defaulting empty/None to ``default``."""
+    if value is None:
+        return DEFAULT_THEME
+    if not isinstance(value, str):
+        raise ValueError("theme must be a string")
+    text = value.strip()
+    if not text:
+        return DEFAULT_THEME
+    if not _THEME_ID_RE.match(text):
+        raise ValueError("theme must be 1-64 characters of letters, digits, '.', '_', or '-'")
+    return text
 
 
 def database_env_configured() -> bool:
@@ -156,6 +173,7 @@ class YdszConfig:
     knowledge: KnowledgeConfig = field(default_factory=KnowledgeConfig)
     max_upload_mb: int = DEFAULT_MAX_UPLOAD_MB
     browser_idle_timeout_minutes: int = DEFAULT_BROWSER_IDLE_TIMEOUT_MINUTES
+    theme: str = DEFAULT_THEME
 
     @property
     def max_upload_bytes(self) -> int:
@@ -671,4 +689,5 @@ def load_config(path: Path) -> YdszConfig:
                 )
             ),
         ),
+        theme=normalize_theme_id(merged.get("theme", DEFAULT_THEME)),
     )

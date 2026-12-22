@@ -25,6 +25,11 @@ from ydsz_harness.plugins import (
     unload_plugin,
 )
 
+from ydsz.infra.agents.plugins.apps import (
+    PluginAppDef,
+    parse_plugin_apps,
+    plugin_app_to_dict,
+)
 from ydsz.infra.agents.plugins.legacy_imports import ensure_legacy_harness_agent_alias
 from ydsz.infra.errors import ErrorCode, YdszError, corrupt_config_error
 from ydsz.infra.utils.json_file import (
@@ -508,6 +513,9 @@ class PluginManager:
                 continue
             loaded = PluginRegistry().get(manifest.id)
             ui_meta = parse_plugin_ui_meta(plugin_dir)
+            apps_meta = [
+                plugin_app_to_dict(app) for app in parse_plugin_apps(plugin_dir, manifest.id)
+            ]
             if loaded is not None:
                 tools_meta = [
                     {
@@ -541,10 +549,34 @@ class PluginManager:
                     "registration_error": self._channel_registration_error(manifest.id),
                     "enabled": enabled_map.get(manifest.id, True),
                     "ui": ui_meta,
+                    "apps": apps_meta,
                     "tools": tools_meta,
                 },
             )
         return out
+
+    def list_enabled_apps(self) -> list[PluginAppDef]:
+        """Return all valid frontend apps declared by globally enabled plugins."""
+        self._ensure_plugin_cache()
+        enabled_map = self.global_enabled_map()
+        out: list[PluginAppDef] = []
+        for plugin_dir in discover_plugin_dirs(self._plugins_dir):
+            try:
+                manifest = PluginManifest.load(plugin_dir / "plugin.yaml")
+            except Exception:
+                continue
+            if enabled_map.get(manifest.id, True) is False:
+                continue
+            out.extend(parse_plugin_apps(plugin_dir, manifest.id))
+        out.sort(key=lambda a: (a.order, a.plugin_id, a.app_id))
+        return out
+
+    def get_enabled_app(self, plugin_id: str, app_id: str) -> PluginAppDef | None:
+        """Return one enabled plugin app by ``(plugin_id, app_id)``, or ``None``."""
+        for app in self.list_enabled_apps():
+            if app.plugin_id == plugin_id and app.app_id == app_id:
+                return app
+        return None
 
     def set_enabled(self, plugin_id: str, enabled: bool) -> dict[str, Any]:
         """Toggle global plugin enablement in ``config.json`` and load/unload registry."""

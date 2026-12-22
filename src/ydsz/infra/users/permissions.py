@@ -176,6 +176,15 @@ PERMISSIONS: dict[str, PermissionDef] = {
         page_zh="插件",
         page_en="Plugins",
     ),
+    "themes": _p(
+        "themes",
+        "admin",
+        "已安装主题",
+        "Installed themes",
+        page="plugins",
+        page_zh="插件与主题",
+        page_en="Plugins & Themes",
+    ),
     "security": _p(
         "security",
         "admin",

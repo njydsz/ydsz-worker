@@ -7,6 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def is_single_path_segment(name: str) -> bool:
+    """True when *name* cannot escape a parent directory on any platform."""
+    if not name or name in {".", ".."}:
+        return False
+    return "/" not in name and "\\" not in name and "\x00" not in name
+
+
 @dataclass(frozen=True)
 class PathLayout:
     root: Path
@@ -22,6 +29,15 @@ class PathLayout:
     @property
     def db(self) -> Path:
         return self.root / "ydsz.db"
+
+    @property
+    def themes_dir(self) -> Path:
+        return self.root / "themes"
+
+    def ensure_themes_dir(self) -> Path:
+        out = self.themes_dir
+        out.mkdir(parents=True, exist_ok=True)
+        return out
 
     @property
     def logs_dir(self) -> Path:

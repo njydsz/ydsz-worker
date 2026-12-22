@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from ydsz.api.common.agent import assert_agent_owner as _assert_agent_owner
 from ydsz.api.deps import current_user, get_server, require_permission
+from ydsz.infra.agents.plugins.apps import plugin_app_to_dict
 from ydsz.infra.agents.plugins.manager import PluginManager
 from ydsz.infra.agents.plugins.plugin_tool_defaults import (
     agent_plugin_enabled,
@@ -102,6 +103,16 @@ async def list_plugins(
     _user: Any = Depends(current_user),
 ) -> list[dict[str, Any]]:
     return _plugin_manager(server).list_installed()
+
+
+@router.get("/apps", summary="List frontend apps contributed by enabled plugins")
+async def list_plugin_apps(
+    server: YdszServer = Depends(get_server),
+    _user: Any = Depends(require_permission("plugins")),
+) -> dict[str, list[dict[str, Any]]]:
+    """Return every enabled plugin app declaration for the sidebar host."""
+    apps = [plugin_app_to_dict(app) for app in _plugin_manager(server).list_enabled_apps()]
+    return {"apps": apps}
 
 
 @router.post("/reload", summary="Reload plugins from disk (admin)")

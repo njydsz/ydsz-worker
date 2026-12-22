@@ -16,8 +16,16 @@ from scalar_fastapi import get_scalar_api_reference
 from ydsz.api.middleware.jwt_auth import install as install_jwt_auth
 from ydsz.api.middleware.setup_lockdown import install as install_setup_lockdown
 from ydsz.api.openapi_meta import API_DESCRIPTION, OPENAPI_TAGS, configure_openapi
+from ydsz.config import DEFAULT_THEME
 from ydsz.infra.errors import ErrorCode, YdszError
 from ydsz.infra.server import YdszServer
+from ydsz.infra.themes import (
+    SERVICE_WORKER_RESET_JS,
+    active_theme_env_override,
+    read_persisted_theme,
+    render_theme_error_html,
+    resolve_active_theme,
+)
 from ydsz.infra.utils.locale import resolve_request_locale
 
 logger = logging.getLogger(__name__)
@@ -115,6 +123,7 @@ def build_app(server: YdszServer) -> FastAPI:
     )
     configure_openapi(app)
     app.state.ydsz_server = server
+    app.state.active_theme = cfg.theme if cfg else DEFAULT_THEME
     _install_exception_handlers(app)
 
     if cfg and cfg.cors_origins:
@@ -177,6 +186,7 @@ def build_app(server: YdszServer) -> FastAPI:
         desktop,
         envs,
         experts,
+        file_checkpoints,
         health,
         i18n,
         internal_mcp,
@@ -204,6 +214,7 @@ def build_app(server: YdszServer) -> FastAPI:
         subagents,
         teams,
         terminal,
+        themes,
         update,
         uploads,
         usage,
@@ -212,7 +223,6 @@ def build_app(server: YdszServer) -> FastAPI:
         voice,
         workspace,
         workspace_git,
-        file_checkpoints,
     )
     from ydsz.api.routers.decision import router as decision_router
     from ydsz.api.routers.filesystem import router as filesystem_router
@@ -299,6 +309,7 @@ def build_app(server: YdszServer) -> FastAPI:
             _RouterMount(onnx_models.router, "/api", ["onnx"]),
             _RouterMount(plugins.router, "/api", ["plugins"]),
             _RouterMount(market.router, "/api/market", ["market"]),
+            _RouterMount(themes.router, "/api", ["admin"]),
         ],
     )
 
@@ -320,28 +331,88 @@ def build_app(server: YdszServer) -> FastAPI:
             )
 
     if enable_dashboard:
-        dashboard_dir = Path(__file__).parent.parent / "dashboard"
-        index_file = dashboard_dir / "index.html"
-        if index_file.exists():
+        builtin_dashboard_dir = Path(__file__).parent.parent / "dashboard"
+        config_mtime_cache: list[int | None] = [None]
 
-            @app.get("/{full_path:path}", include_in_schema=False)
-            async def spa_fallback(full_path: str) -> FileResponse:
-                if full_path.startswith(("api/", "ws/")):
-                    raise HTTPException(status_code=404, detail="Not Found")
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def spa_fallback(request: Request, full_path: str) -> FileResponse:
+            if full_path.startswith(("api/", "ws/")):
+                raise HTTPException(status_code=404, detail="Not Found")
 
-                if full_path:
-                    raw_path = Path(full_path)
-                    # Reject absolute paths and parent-dir references before
-                    # joining, so user input never drives a path expression.
-                    if raw_path.is_absolute() or ".." in raw_path.parts:
-                        return _dashboard_fallback(index_file, full_path)
-                    candidate = (dashboard_dir / Path(*raw_path.parts)).resolve()
+            env_theme = active_theme_env_override()
+            if env_theme is not None:
+                active_theme = env_theme
+            else:
+                cluster_theme = getattr(server, "cluster_active_theme", None)
+                if isinstance(cluster_theme, str) and cluster_theme:
+                    active_theme = cluster_theme
+                else:
                     try:
-                        candidate.relative_to(dashboard_dir.resolve())
-                    except ValueError:
-                        return _dashboard_fallback(index_file, full_path)
-                    if candidate.is_file():
-                        return _dashboard_response(candidate, full_path)
-                return _dashboard_fallback(index_file, full_path)
+                        mtime = server.paths.config.stat().st_mtime_ns
+                    except OSError:
+                        mtime = None
+                    if mtime != config_mtime_cache[0]:
+                        config_mtime_cache[0] = mtime
+                        request.app.state.active_theme = read_persisted_theme(
+                            server.paths.config,
+                            fallback=getattr(request.app.state, "active_theme", DEFAULT_THEME)
+                            or DEFAULT_THEME,
+                        )
+                    active_theme = (
+                        getattr(request.app.state, "active_theme", DEFAULT_THEME) or DEFAULT_THEME
+                    )
+            resolution = resolve_active_theme(
+                active_theme,
+                server.paths.themes_dir,
+                builtin_dashboard_dir,
+            )
+            if not resolution.valid or resolution.dashboard_dir is None:
+                if full_path == "sw.js" and active_theme != DEFAULT_THEME:
+                    return PlainTextResponse(
+                        SERVICE_WORKER_RESET_JS,
+                        media_type="application/javascript",
+                        headers={"Cache-Control": "no-store", "Service-Worker-Allowed": "/"},
+                    )
+                if (
+                    active_theme == DEFAULT_THEME
+                    and not (builtin_dashboard_dir / "index.html").is_file()
+                ):
+                    raise HTTPException(status_code=404, detail="Not Found")
+                return HTMLResponse(
+                    render_theme_error_html(
+                        active_theme,
+                        resolution.error or "Configured theme could not be loaded",
+                        server.paths.config,
+                    ),
+                    status_code=503,
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            dashboard_dir = resolution.dashboard_dir
+            index_file = dashboard_dir / "index.html"
+            if (
+                full_path == "sw.js"
+                and active_theme != DEFAULT_THEME
+                and not (dashboard_dir / "sw.js").is_file()
+            ):
+                return PlainTextResponse(
+                    SERVICE_WORKER_RESET_JS,
+                    media_type="application/javascript",
+                    headers={"Cache-Control": "no-store", "Service-Worker-Allowed": "/"},
+                )
+            if full_path:
+                raw_path = Path(full_path)
+                # Reject absolute paths and parent-dir references before
+                # joining, so user input never drives a path expression.
+                if raw_path.is_absolute() or ".." in raw_path.parts:
+                    return _dashboard_fallback(index_file, full_path)
+                candidate = (dashboard_dir / Path(*raw_path.parts)).resolve()
+                try:
+                    candidate.relative_to(dashboard_dir.resolve())
+                except ValueError:
+                    return _dashboard_fallback(index_file, full_path)
+                if candidate.is_file():
+                    return _dashboard_response(candidate, full_path)
+            return _dashboard_fallback(index_file, full_path)
 
     return app

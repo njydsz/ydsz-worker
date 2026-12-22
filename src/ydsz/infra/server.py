@@ -292,6 +292,7 @@ class AppRuntime:
     trajectory_service: TrajectoryService | None = None
     history_archive: Any | None = None
     bridge_manager: Any | None = None
+    cluster_active_theme: str | None = None
 
     def replace_services(self, services: SharedServices, config: YdszConfig) -> None:
         """Retarget all runtime singletons onto a new SharedServices / config.

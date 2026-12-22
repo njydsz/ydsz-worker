@@ -13,6 +13,7 @@ from ydsz.infra.db.repos.bridge_connections import BridgeConnectionRepo
 from ydsz.infra.db.repos.care_push import CarePushRepo
 from ydsz.infra.db.repos.channels import ChannelRepo
 from ydsz.infra.db.repos.connectors import ConnectorRepo
+from ydsz.infra.db.repos.control_files import ControlFileRepo
 from ydsz.infra.db.repos.cron import CronJobRepo
 from ydsz.infra.db.repos.invites import InviteRepo
 from ydsz.infra.db.repos.knowledge import KnowledgeRepo
@@ -65,6 +66,7 @@ class RepoBundle:
     care_push_repo: CarePushRepo
     proactive_care_config_repo: ProactiveCareConfigRepo
     sso_repo: SsoRepo
+    control_file_repo: ControlFileRepo
 
     @classmethod
     def from_pool(cls, db: DatabasePool) -> RepoBundle:
@@ -96,6 +98,7 @@ class RepoBundle:
             care_push_repo=CarePushRepo(db),
             proactive_care_config_repo=ProactiveCareConfigRepo(db),
             sso_repo=SsoRepo(db),
+            control_file_repo=ControlFileRepo(db),
         )
 
 
