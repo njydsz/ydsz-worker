@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <mask id="silhouette" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect x="24" y="40" width="80" height="68" rx="26" fill="#FFFFFF"/>
+      <rect x="44" y="62" width="10" height="24" rx="5" fill="#000000"/>
+      <rect x="68" y="62" width="10" height="24" rx="5" fill="#000000"/>
+    </mask>
+  </defs>
+  <rect width="128" height="128" fill="#000000" mask="url(#silhouette)"/>
+</svg>

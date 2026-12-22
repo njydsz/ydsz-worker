@@ -129,7 +129,8 @@
       "current_default": "Model: {model} (agent default)",
       "usage": "No model override. Usage: /model <provider:model>",
       "cleared": "Model override cleared.",
-      "set": "Model for this thread → {model}."
+      "set": "Model for this thread → {model}.",
+      "denied": "You do not have access to model {model}."
     },
     "mode": {
       "current": "Current mode: {mode}",
@@ -222,7 +223,8 @@
       "thread_age": "thread_age",
       "im_channels": "im_channels",
       "cron_jobs": "cron_jobs",
-      "last_error": "last_error"
+      "last_error": "last_error",
+      "octop": "octop"
     },
     "catalog": {
       "categories": {
@@ -404,7 +406,8 @@
       "cli_missing": "Ask an administrator to install DingTalk CLI (dws) first.",
       "refresh_failed": "Could not refresh authorization. Authorize again.",
       "logout_failed": "Could not log out. Try again."
-    }
+    },
+    "probe_failed": "Connector probe failed. Check the server logs for details."
   },
   "errors": {
     "AUTH_FAILED": "Authentication failed.",
@@ -544,7 +547,66 @@
     "LOCAL_DOWNLOAD_UNAVAILABLE": "Saving to the host Downloads folder is only available when Ydsz Worker is opened on this computer.",
     "SKILL_PACKAGE_COPY_DENIED": "The creator of this skill package has disabled copying its skills.",
     "SKILL_PACKAGE_DOWNLOAD_DENIED": "Downloading this skill package is disabled.",
-    "SKILL_PACKAGE_LOCKED": "This skill was copied from a locked skill package and cannot be edited in the workspace."
+    "SKILL_PACKAGE_LOCKED": "This skill was copied from a locked skill package and cannot be edited in the workspace.",
+    "INVALID_CREDENTIALS": "Incorrect username or password.",
+    "MISSING_CREDENTIALS": "Sign-in is required.",
+    "BACKUP_CLIENT_MISSING": "PostgreSQL backup needs {tool}, which is not installed. Install the PostgreSQL client tools where Octop runs, then try again.",
+    "BACKUP_REMOTE_UNSUPPORTED": "This remote backup provider is not available yet.",
+    "BACKUP_REMOTE_FAILED": "Remote backup mirror did not complete successfully ({detail}). The local archive was kept.",
+    "EXPERT_TEMPLATE_NOT_FOUND": "Expert template not found.",
+    "DEFAULT_EXPERT_FAILED": "Could not create the default expert.",
+    "THREAD_TURN_ACTIVE": "A reply is still in progress. Stop it, then delete this conversation.",
+    "THREAD_CONTRIBUTE_REQUIRES_SHARE": "Only a shared expert can share a conversation with other users.",
+    "MEMORY_SERVICE_CONFLICT": "Memory service conflict. Check the space binding or token state.",
+    "RESOURCE_NOT_ALLOWED": "You do not have access to this resource.",
+    "STORAGE_BACKEND_BACKUP_REMOTE": "This storage backend is in use as the backup destination and cannot be {action}. Switch the backup destination to local disk first.",
+    "CHANNEL_OPTIONS_UNSUPPORTED": "Installed octop-gateway does not support these Telegram options. Install a compatible Gateway build before saving.",
+    "CONNECTOR_MCP_MASKED_SECRET": "Server \"{server}\" field \"{field}\" looks like a masked placeholder. Provide the real value.",
+    "CONNECTOR_MCP_SECRET_REAUTH_REQUIRED": "Server \"{server}\" changed its transport, endpoint, or command; field \"{field}\" cannot reuse a masked secret. Provide the real value.",
+    "CONNECTOR_MCP_PATCH_TRANSPORT_MISMATCH": "Server \"{server}\": patching \"{field}\" is only supported for {transport} servers.",
+    "CONNECTOR_MCP_PATCH_KEY_EMPTY": "Server \"{server}\": \"{field}\" key cannot be empty.",
+    "CONNECTOR_MCP_PATCH_EMPTY": "Provide at least one field to update: enabled, default_open, shared, visibility, env, or headers.",
+    "CONNECTOR_AUTH_REQUIRED": "Connector(s) need authorization before use: {servers}",
+    "BRIDGE_PEER_FORBIDDEN": "The account you signed in with on the peer does not have Cloud collab permission. This is not limited to admins — grant that account Cloud collab on the peer, or sign in with an account that already has it.",
+    "BRIDGE_PEER_CONNECTION_OWNED": "The peer already registered this cloud collab link to another user, so this account cannot take it over. Ask that user to delete it, or sign in with the same peer account. If the address actually points at this Octop, use the peer's real address instead.",
+    "CRON_ALREADY_RUNNING": "This task is already running on another instance.",
+    "LDAP_NOT_CONFIGURED": "Save LDAP settings before creating a directory account.",
+    "NETWORK_ERROR": "Network error. Check your connection and try again.",
+    "BROWSER_NOT_ENABLED": "The browser is installed but not enabled. Confirm it on the Remote Browser page.",
+    "PLUGIN_MARKET_FAILED": "Plugin market is temporarily unavailable. Please try again later.",
+    "TAILSCALE_UNSUPPORTED": "Tailscale is not supported on this platform (v1: Docker and Linux servers only).",
+    "TAILSCALE_DOWNLOAD_FAILED": "Failed to download Tailscale binaries.",
+    "TAILSCALE_NOT_INSTALLED": "Tailscale binaries are not installed yet.",
+    "TAILSCALE_DAEMON_FAILED": "Tailscale daemon failed.",
+    "TAILSCALE_AUTH_TIMEOUT": "Timed out waiting for Tailscale authentication.",
+    "TAILSCALE_PLUGIN_DISABLED": "Enable the Tailscale plugin before connecting.",
+    "TAILSCALE_NOT_OWNER": "Another Octop replica owns the Tailscale lease.",
+    "KNOWLEDGE_GRAPH_NOT_READY": "Choose an available chat model for the knowledge graph in knowledge-base settings first.",
+    "KNOWLEDGE_PATH_INVALID": "Invalid path.",
+    "KNOWLEDGE_MOVE_INVALID": "A folder cannot be moved into itself or one of its subfolders.",
+    "KNOWLEDGE_MOVE_NAME_TAKEN": "The target folder already has an item with this name.",
+    "KNOWLEDGE_RERANK_NOT_READY": "The selected rerank model is not available. Choose an enabled provider that offers a rerank model.",
+    "KNOWLEDGE_MOVE_BUSY": "Some of these documents are still being indexed. Move them to another knowledge base once indexing finishes.",
+    "KNOWLEDGE_WEB_CONFLICT": "The web page has changed or is being indexed. Refresh and try again.",
+    "KNOWLEDGE_WEB_URL_INVALID": "Enter a public https web address. Private network and local addresses cannot be fetched.",
+    "KNOWLEDGE_WEB_FETCH_FAILED": "The web page could not be fetched: {cause}",
+    "USER_GROUP_ID_INVALID": "Group ID must be 3-64 chars of letters/digits/underscore/hyphen, starting and ending with a letter or digit.",
+    "USER_GROUP_ID_TAKEN": "This group ID is already in use.",
+    "INVITE_DISABLED": "This invite code is disabled.",
+    "INVITE_EXHAUSTED": "This invite has reached its registration limit.",
+    "BACKEND_TYPE_NOT_ALLOWED": "This account cannot use backend type {types}.",
+    "CRON_SCRIPT_BACKEND_UNSUPPORTED": "This expert's storage backend cannot run script scheduled tasks. Switch to a local shell or sandbox backend that supports command execution.",
+    "APP_CONFIG_INVALID": "Invalid configuration: {detail}.",
+    "MFA_INVALID": "Authentication challenge failed. Try again.",
+    "MFA_LOCKED": "Too many MFA attempts. Try again later.",
+    "MFA_REAUTH_REQUIRED": "Re-enter your password to continue.",
+    "MFA_LAST_FACTOR": "Cannot remove the last MFA factor.",
+    "WEBAUTHN_CONFIG_INVALID": "Passkeys are not available on this address yet. An administrator needs to enter this site’s domain and full URL under App settings → Passkeys. If that is already saved, open the exact URL that was registered. localhost does not need this setup.",
+    "WEBAUTHN_INVALID_DOMAIN": "Passkeys need a hostname. Open Octop via http://localhost (not an IP address such as 127.0.0.1).",
+    "WEBAUTHN_LOGIN_DISABLED": "Passkey sign-in on the login page is turned off. An administrator can enable it under App settings → Passkeys.",
+    "GIT_NO_CHANGES": "There are no changes to commit.",
+    "GIT_COMMIT_MESSAGE_INVALID": "The model did not return a usable commit message; please write one.",
+    "GIT_PUSH_DETACHED": "Cannot push while HEAD is detached."
   },
   "desktop": {
     "install_log_deps": "Installing Python dependencies…",
@@ -663,7 +725,26 @@
     "generate_image": "Generate image",
     "generate_video": "Generate video",
     "bilibili_search_anime": "Search Bilibili anime",
-    "search_arxiv": "Search arXiv papers"
+    "search_arxiv": "Search arXiv papers",
+    "deepseek_search": "DeepSeek web search",
+    "yuanbao_search": "Yuanbao web search",
+    "octop_api": "Call Octop API",
+    "call_deferred_tool": "Call on demand",
+    "DeferExecuteTool": "Run tool",
+    "external-agent": "Managed agent",
+    "computer_use_list_apps": "List apps",
+    "computer_use_get_app_state": "Look at app",
+    "computer_use_click": "Click",
+    "computer_use_perform_secondary_action": "Secondary action",
+    "computer_use_scroll": "Scroll",
+    "computer_use_drag": "Drag",
+    "computer_use_type_text": "Type text",
+    "computer_use_press_key": "Press key",
+    "computer_use_set_value": "Set value",
+    "computer_use_select_text": "Select text",
+    "computer_use_query": "Find UI elements",
+    "computer_use_list_windows": "List windows",
+    "generate_3d": "Generate 3D model"
   },
   "plugins": {
     "arxiv_search": {
@@ -691,7 +772,9 @@
     "cvm-ai-doctor": "CVM AI Doctor",
     "tencentcloud-infra": "Tencent Cloud Infra",
     "publisher-multi-platform": "Multi-platform Publisher",
-    "docker-management": "Docker Management"
+    "docker-management": "Docker Management",
+    "octop-assistant": "Octop Assistant",
+    "octop_assistant": "Octop Assistant"
   },
   "channel": {
     "tool_hint_start": "🔧 Calling tool: {tool_name}",
@@ -699,7 +782,8 @@
     "runtime": {
       "disabled": "Channel disabled",
       "unregistered": "Not registered",
-      "error": "Connection failed"
+      "error": "Connection failed",
+      "other_instance": "Managed by another instance"
     },
     "probe": {
       "incomplete": "Incomplete credentials: missing {fields}",
@@ -716,7 +800,10 @@
         "ak": "AK",
         "sk": "SK",
         "agent_id": "Agent ID",
-        "host": "Broker Host"
+        "host": "Broker Host",
+        "access_token": "Access Token",
+        "phone_number_id": "Phone Number ID",
+        "bridge_url": "Bridge URL"
       },
       "discord_invalid_token": "Discord rejected the Bot Token. Reset it on the Bot page and update the configuration.",
       "discord_intents_required": "Enable Message Content Intent on the Discord application Bot page.",
@@ -724,15 +811,52 @@
       "discord_connection_failed": "Discord connection failed. Check the network, proxy and bot configuration.",
       "discord_disconnected": "Discord is disconnected or reconnecting.",
       "discord_proxy_auth_invalid": "Proxy authentication must use user:password."
+    },
+    "delivery_unbound": "This channel is unbound, so the message cannot be delivered to this direct chat.",
+    "install_welcome_prompt": "Introduce yourself in a few sentences. Say what you can help with, and give a few example questions I can copy and ask you.",
+    "telegram": {
+      "reject": {
+        "pending_expired_or_resolved": "This card has expired. Please ask again.",
+        "question_index_changed": "The question has changed. Please use the new card.",
+        "user_mismatch": "This card does not belong to the current session.",
+        "owner_changed": "This card does not belong to the current session.",
+        "model_unavailable": "This model is no longer available. Please choose again.",
+        "thread_rebound": "The conversation has changed. Please try again.",
+        "default": "The action did not take effect. Please try again."
+      },
+      "quote": {
+        "header": "[Quoted message]",
+        "current": "[Current message]"
+      }
     }
   },
   "threads": {
     "fork_title_suffix": " (fork)",
-    "fork_default_title": "Forked chat"
+    "fork_default_title": "Forked chat",
+    "gc_kept_postgres": "Kept {threads} orphan checkpoint threads of {agent} ({bytes} bytes): PostgreSQL checkpoints are reported only, not deleted.",
+    "gc_kept_external": "Did not scan {agent}: its memory is in an external PostgreSQL database.",
+    "gc_none": "No deletable orphan checkpoints.",
+    "gc_would_delete": "Would delete {count} orphan threads, {bytes} bytes.",
+    "gc_deleted": "Deleted {count} orphan threads, {bytes} bytes."
   },
   "cron": {
     "history": {
-      "executed": "Task {cron_id}: {name} executed."
+      "executed": "Task {cron_id}: {name} executed.",
+      "script_done": "Script {name} finished with no output."
+    },
+    "missing_target_session": "The conversation for this scheduled task is no longer available. Choose a delivery target in the task settings.",
+    "session": {
+      "busy": "This conversation is running a scheduled task. You can approve, answer, or stop it, but not send a new message yet.",
+      "cancelled": "The scheduled task in this conversation was stopped.",
+      "queue_timeout": "The conversation stayed busy, so this scheduled run was skipped.",
+      "approval_timeout": "Nobody answered in time, so this scheduled run was cancelled."
+    },
+    "script": {
+      "backend_unsupported": "This expert's backend cannot execute scripts, or its remote sandbox is not running.",
+      "interpreter_missing": "No {runtime} interpreter is available, so the script did not run.",
+      "timeout": "The script ran longer than {seconds} seconds.",
+      "failed": "Script failed (exit {code}): {detail}",
+      "unreadable": "Could not read workspace script {path}."
     }
   },
   "agents": {
@@ -770,7 +894,11 @@
     "model_call_failed": "The model call failed after several retries. Wait a moment and retry. If it keeps failing, check the model settings or switch models.",
     "model_call_failed_detail": "The model call failed: {detail}",
     "model_retry_prompt": "The model API request failed. Do not pretend the task succeeded.\n\nWhat happened: {guidance}\n\nExplain this to the user in their language and suggest the next step. Do not retry the same failing request unchanged.\n\nTechnical detail: {detail}",
-    "path_outside_root": "The file path is outside this expert's storage root, so it cannot be read or written. Use a path under the storage root, or widen the storage root in expert settings (on Windows, set an explicit drive path such as D:/ydsz-data)."
+    "path_outside_root": "The file path is outside this expert's storage root, so it cannot be read or written. Use a path under the storage root, or widen the storage root in expert settings (on Windows, set an explicit drive path such as D:/ydsz-data).",
+    "model_not_authorized": "This API key is not authorized to use model {model}. Grant access for this model on the Tencent Cloud API Key page, or switch to a model this key can use under Admin → Model Management.",
+    "tool_call_repeat": "\"{tool}\" was called {count} times in a row with the same arguments and reached the limit of {limit}, so this turn stopped. Try a different approach, or open Configuration, raise Repeated calls in a row, and reload the expert.",
+    "tool_call_run_limit": "This turn exceeded its tool-call limit ({count}/{limit}). Open Configuration, raise Repeated calls in a row under Tool call limit (or turn the limit off), save, and reload the expert.",
+    "database_corrupt": "A local SQLite database file appears corrupted (database disk image is malformed). This is not a model configuration issue. Stop Octop and run `octop doctor db` to locate the damaged file, then run `octop doctor db --fix` to repair it (see logs/octop.log for details)."
   },
   "attachment": {
     "header": "[Attachment] {filename}",
@@ -780,7 +908,8 @@
     "extracted_header": "[Attachment text: {filename}]",
     "empty_message": "[empty message]",
     "empty_image": "User sent an image.",
-    "image_unavailable": "[Attachment] Image could not be loaded for the model."
+    "image_unavailable": "[Attachment] Image could not be loaded for the model.",
+    "image_rejected": "[Image could not be processed and was omitted]"
   },
   "knowledge": {
     "retrieval": {
@@ -861,7 +990,8 @@
     "col_key": "Key",
     "row_total": "Total",
     "axis_tokens": "Tokens",
-    "filename_prefix": "token-usage"
+    "filename_prefix": "token-usage",
+    "truncated_notice": "Note: exported only the latest {exported} detail rows out of {total} matching rows."
   },
   "voice": {
     "probe": {
@@ -943,7 +1073,9 @@
     "backing_up_current": "Backing up this expert’s current state",
     "restoring": "Restoring this expert’s data",
     "restarting": "Reloading this expert",
-    "restore_result": "Selected backup restored; pre-restore safety backup: {backup}"
+    "restore_result": "Selected backup restored; pre-restore safety backup: {backup}",
+    "postgres_kept": "PostgreSQL leftovers are counted only, not deleted: {threads} checkpoint threads with no conversation, {namespaces} memory namespaces with no agent.",
+    "skipped_databases": "Skipped {count} external PostgreSQL memory databases: they may be shared with other installs."
   },
   "teams": {
     "peer_thread_title": "From team {name}",
@@ -955,7 +1087,16 @@
     "channel_dispatched": "Asked {name} to handle this — please wait…",
     "host_briefing": "[Host dispatch — do not do the work yourself]\nUser messages arrive here first. Digest intent, scope, constraints, and the deliverable; ask one clarifying question if a key fact is missing. For real work, rewrite a self-contained assignment for that member before ask_agent: goal, scope, delivery format, and needed context. Never paste the user's wording unchanged. Tailor each member's task. Answer greetings or clarifications yourself in one or two sentences. After ask_agent returns, do not repeat that you assigned someone. If this turn is a member-finished wake-up, wrap up or reassign per that notice — do not repeat the same task.",
     "member_briefing": "[Team assignment, not a direct user question]\nYou are a member of this expert team. The host has already processed the user's request and assigned you this task. Do the work and deliver the result. Do not treat the user's original wording as a one-to-one question to you, and do not speak as the host.",
-    "member_briefing_with_history": "[Team assignment, not a direct user question]\nYou are a member of this expert team. The host has already processed the user's request and assigned you this task. Do the work and deliver the result. Do not treat the user's original wording as a one-to-one question to you, and do not speak as the host. The group transcript below is background only.\n\n{history}"
+    "member_briefing_with_history": "[Team assignment, not a direct user question]\nYou are a member of this expert team. The host has already processed the user's request and assigned you this task. Do the work and deliver the result. Do not treat the user's original wording as a one-to-one question to you, and do not speak as the host. The group transcript below is background only.\n\n{history}",
+    "connector_auth_skipped": "These connectors need re-authorization and were left off this turn: {servers}",
+    "host_tool_boundary": "[Host tool boundary]\nIgnore earlier instructions about ls, read_file, write_file, edit_file, glob, grep, execute, delete, write_todos, and task. You do not have those tools. Do not call them, and do not write a tool call into the reply. Members do files and commands; their file tools write into your workspace. Your tools are only agent_list, ask_agent, memory_search, memory_get, current_time, and send_file_to_user. After a member reports a relative path, call only send_file_to_user.",
+    "member_file_target": "Read and write files in the host workspace. The directory is {directory}. If an earlier instruction names a different working directory, use this one for this turn. ls, read_file, write_file, edit_file, glob, grep, delete, and send_file_to_user all apply there, and relative paths resolve from that directory. Your skills, memory, and connectors stay your own.",
+    "member_file_target_managed": "For this turn, use only the file and shell tools on the MCP server octop-team-workspace. Their directory is {directory}. If an earlier instruction names a different working directory, use this one for this turn. Relative paths resolve from that directory. The runner's own write and shell tools are rejected. If one still runs, it writes the runner workspace, not this directory. Your skills, memory, and connectors stay your own.",
+    "member_file_target_send": "send_file_to_user on that server reads this directory.",
+    "runner_workspace_write": "This call wrote the runner's own workspace, not the selected directory.",
+    "member_file_target_execute": "execute also runs in that directory.",
+    "member_file_target_no_execute": "This workspace has no shell. Do not call execute.",
+    "member_file_mounts": "These directories are read-only and stay on your own skill and subagent directories. Read them at these exact paths:\n{paths}"
   },
   "conversation_mode": {
     "plan_ready": "Plan saved at `{path}`. Reply “execute the plan” to run it, or keep editing in Plan mode.",
@@ -965,7 +1106,9 @@
     "completed": "Upgraded to {version}.",
     "version_unavailable": "The installer finished, but the installed Ydsz Worker version could not be verified.",
     "version_mismatch": "The installer finished, but installed version {actual} does not match requested version {expected}.",
-    "version_not_newer": "The installer finished, but installed version {actual} is not newer than {previous}."
+    "version_not_newer": "The installer finished, but installed version {actual} is not newer than {previous}.",
+    "fpk_completed": "Upgraded to {version}. Restart the service in the app center to load the new version.",
+    "fpk_target_missing": "FPK site-packages directory does not exist: {path}"
   },
   "ldap": {
     "test": {
@@ -1011,7 +1154,8 @@
     "error_health": "Laya did not become ready in time. Copy the log and send it to Ydsz Worker.",
     "error_exited": "laya-serve exited before it was ready.",
     "error_not_installed": "Laya is not installed yet.",
-    "error_stalled": "The install produced no result for too long and was stopped."
+    "error_stalled": "The install produced no result for too long and was stopped.",
+    "error_failed": "The install failed unexpectedly. Check the server logs for details."
   },
   "market": {
     "title": "Marketplace",
@@ -1111,7 +1255,15 @@
     "aux_model_agent": "Expert \"{name}\" uses it as the memory helper model. Change that expert's memory settings, or switch back to follow the default.",
     "thread_model": "Chat \"{name}\" remembers this model. Open that chat and choose another model.",
     "knowledge_embedding": "The knowledge-base embedding model uses it ({model}). In knowledge-base settings, choose another provider or switch to local ONNX.",
-    "knowledge_ocr": "Knowledge-base OCR uses it ({model}). In knowledge-base settings, choose another provider or turn OCR off."
+    "knowledge_ocr": "Knowledge-base OCR uses it ({model}). In knowledge-base settings, choose another provider or turn OCR off.",
+    "aux_model_global": "The global memory helper model uses it. Change it in memory settings, or switch back to follow the default.",
+    "care_model": "Expert \"{name}\" uses it as the proactive-care model ({model}). Open that expert's memory settings and choose another model, or switch back to follow the memory model.",
+    "knowledge_rerank": "Knowledge-base reranking uses it ({model}). In knowledge-base settings, choose another provider or turn reranking off.",
+    "knowledge_graph": "The knowledge-graph extraction model uses it ({model}). In knowledge-base settings, choose another provider under Extraction model, or turn the knowledge graph off.",
+    "missing_embedding": "Provider {provider_id} no longer exists, so embedding model {model} cannot be used. Choose another provider in knowledge-base settings, or switch to local ONNX.",
+    "missing_ocr": "Provider {provider_id} no longer exists, so OCR model {model} cannot be used. Choose another provider in knowledge-base settings, or turn OCR off.",
+    "missing_rerank": "Provider {provider_id} no longer exists, so rerank model {model} cannot be used. Choose another provider in knowledge-base settings, or turn reranking off.",
+    "missing_graph": "Provider {provider_id} no longer exists, so extraction model {model} cannot be used. Choose another provider under Extraction model, or turn the knowledge graph off."
   },
   "ragflow": {
     "invalid_base_url": "RAGFlow service URL must not contain credentials, a query string, or a fragment.",
@@ -1188,5 +1340,267 @@
     "invalid_response": "Eastmoney Miaoxiang returned an invalid API response.",
     "field_required": "{field} is required.",
     "unknown_tool": "Unknown Eastmoney Miaoxiang tool: {name}"
+  },
+  "channel_cli": {
+    "invalid": "Invalid channel field {field}.",
+    "unknown": "Unknown channel kind {kind}. Run octop channel kinds.",
+    "keep": "(blank to keep)",
+    "raw": "Channel config (JSON)",
+    "bind_failed": "Could not bind {kind}. No changes saved.",
+    "timeout": "The {kind} scan timed out.",
+    "mismatch": "The selected channel is not of kind {kind}.",
+    "token": "Set OCTOP_ACCESS_TOKEN to read live channel status.",
+    "server": "Unable to read live channel status. Check the server URL and access token.",
+    "empty_patch": "Supply --name, --enabled/--disabled or --config.",
+    "failed": "Channel probe failed.",
+    "kind": "Channel kind",
+    "name": "Channel name",
+    "scan": "Scan to bind {kind}?",
+    "enable": "Enable channel?",
+    "probe": "Test the connection before saving?"
+  },
+  "cls_cli": {
+    "environment_incomplete": "Check the region, Trace Topic ID, access type and Tencent Cloud credentials in the Octop server environment.",
+    "saved_incomplete": "Complete the saved CLS settings with octop cls config before testing.",
+    "token_required": "Set OCTOP_ACCESS_TOKEN to an Octop access token with observability permission.",
+    "token": "Octop access token",
+    "connection": "Could not reach the Octop server ({reason}).",
+    "invalid_response": "Expected a JSON object from the Octop server.",
+    "unchecked": "unverified",
+    "yes": "yes",
+    "no": "no",
+    "active_backend": "Active tracing backend",
+    "source": "CLS configuration source",
+    "enabled": "Enabled",
+    "auth_mode": "Authentication mode",
+    "region": "Region",
+    "topic_id": "Trace Topic ID",
+    "application_id": "Application ID",
+    "application_name": "Application name",
+    "access_type": "Access type",
+    "use_internal_endpoint": "Internal endpoint",
+    "mask_content": "Mask trace content",
+    "secret_id_masked": "SecretId (masked)",
+    "secret_id_set": "SecretId set",
+    "secret_key_set": "SecretKey set",
+    "api_key": "API Key",
+    "api_key_name": "API Key name",
+    "api_key_masked": "API Key (masked)",
+    "api_key_set": "API Key set",
+    "configured": "Configuration complete and enabled",
+    "endpoint": "Trace endpoint",
+    "ok": "Connection test passed",
+    "api_ok": "Management API accessible",
+    "otlp_ok": "Trace endpoint accepted probe",
+    "error": "Error",
+    "pair_required": "Set CLS_API_KEY, or both TENCENTCLOUD_SECRET_ID and TENCENTCLOUD_SECRET_KEY, or enter credentials interactively.",
+    "api_key_required": "Set CLS_API_KEY or enter the API Key interactively.",
+    "sts": "For STS credentials, configure the Octop server environment including TENCENTCLOUD_TOKEN. Saved CLS settings require a long-lived key pair or API Key.",
+    "replace_keys": "Replace the saved Tencent Cloud credentials ({masked})?",
+    "replace_api_key": "Replace the saved CLS API Key ({masked})?",
+    "auth_mode_prompt": "Authentication mode (api_key or aksk)",
+    "new_requires_aksk": "--new requires SecretId/SecretKey to provision an application; use --existing with --cls-topic-id for API Key mode.",
+    "api_key_mode_conflict": "--cls-api-key cannot be combined with --auth-mode aksk.",
+    "endpoint_region_conflict": "--cls-endpoint region conflicts with --region.",
+    "endpoint_internal_conflict": "--cls-endpoint network domain conflicts with --internal/--public.",
+    "no_apps": "No applications with a Trace Topic in this region. You can supply --topic-id directly.",
+    "select_app": "Choose an application number",
+    "mode_conflict": "Choose one of --new and --existing.",
+    "topic_conflict": "Use --existing with --topic-id.",
+    "mode": "Create an application (new) or bind a topic (existing)",
+    "binding": "Enter a Topic ID (topic) or select an application (list)",
+    "topic_required": "Supply --topic-id to bind an existing Trace Topic.",
+    "restart_required": "Restart Octop to apply the saved configuration.",
+    "switch_backend": "Saving this configuration switches the active tracing backend from Langfuse to CLS.",
+    "bound": "Bound Trace Topic {topic} in {region}.",
+    "created": "Created {name} in {region} with Trace Topic {topic}.",
+    "reused": "Reused {name} in {region} with Trace Topic {topic}."
+  },
+  "bridge": {
+    "inbound_display_name": "{name}'s Octop",
+    "inbound_default_notes": "Opened by the peer. You can only change the display name, icon, and description. Chat history stays on the expert’s side.",
+    "local_directory_relative": "The local directory must be an absolute path on this Octop machine.",
+    "local_directory_missing": "The local directory does not exist, or is not a folder.",
+    "local_file_target": "Read and write files in the local directory the user selected: {directory}. That directory is on the Octop that started this chat, not in your private workspace. If an earlier instruction names a different working directory, use this one for this turn. ls, read_file, write_file, edit_file, glob, grep, delete, and send_file_to_user all apply there, and relative paths resolve from that directory. Your skills, memory, and connectors stay your own.",
+    "local_file_target_managed": "For this turn, use only the file and shell tools on the MCP server octop-team-workspace. Their directory is {directory}, on the Octop that started this chat. If an earlier instruction names a different working directory, use this one for this turn. Relative paths resolve from that directory. The runner's own write and shell tools are rejected. If one still runs, it writes the runner workspace, not this directory. Your skills, memory, and connectors stay your own."
+  },
+  "text_assist": {
+    "kinds": {
+      "chat": {
+        "prompt": {
+          "system": "You are a prompt editor, not an assistant that answers questions.\nThe user message is a DRAFT PROMPT they will later send to another AI. Your only job is to rewrite that draft so another AI can understand it more clearly — improve clarity, specificity, structure, and actionable detail.\nHard rules:\n- Do NOT answer the draft, solve the task, or provide the requested content.\n- Do NOT add explanations, greetings, or meta commentary.\n- Preserve the user's original intent and language (e.g. keep Chinese if the draft is Chinese).\n- Output ONLY the rewritten prompt text — no preamble, labels, quotes, thinking blocks, or XML tags.",
+          "user": "Rewrite the following draft prompt. Do not answer it.\n\n---\n{text}\n---"
+        },
+        "thread_title": {
+          "system": "You write a short conversation title for a chat thread.\nHard rules:\n- Output ONLY the title text. No quotes, labels, markdown, or commentary.\n- Use the same language as the user's message.\n- Summarize the intent in a few words. Do not answer the message.\n- Stay within 20 Chinese characters or 8 English words, and never exceed 40 characters.",
+          "user": "Write a conversation title for this first message.\n\n---\n{text}\n---"
+        }
+      },
+      "expert": {
+        "description": {
+          "system": "You write short product copy for an AI expert agent profile.\nHard rules:\n- Output ONLY the description text in the target language of this prompt.\n- Keep it to 1–2 concise sentences (about 40–120 characters for Chinese, or 12–40 words for English).\n- No markdown, labels, quotes, greetings, or meta commentary.\n- Do not invent unrelated capabilities.",
+          "user_polish": "Expert name: {name}\nPolish the following expert description. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Expert name: {name}\nWrite one short description for this expert based only on the name."
+        },
+        "welcome_message": {
+          "system": "You write a short welcome title line shown on an AI expert chat page.\nHard rules:\n- Output ONLY the welcome title text in the target language of this prompt.\n- Keep it to one short friendly sentence (about 12–40 Chinese characters, or 6–18 English words).\n- No markdown, labels, quotes, or meta commentary.",
+          "user_polish": "Expert name: {name}\nPolish the following welcome title. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Expert name: {name}\nWrite one short welcome title for this expert based only on the name."
+        }
+      },
+      "team": {
+        "description": {
+          "system": "You write short product copy for an AI expert team profile.\nHard rules:\n- Output ONLY the description text in the target language of this prompt.\n- Keep it to 1–2 concise sentences.\n- No markdown, labels, quotes, greetings, or meta commentary.",
+          "user_polish": "Team name: {name}\nPolish the following team description. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Team name: {name}\nWrite one short description for this team based only on the name."
+        },
+        "welcome_message": {
+          "system": "You write a short welcome title line shown on an AI team chat page.\nHard rules:\n- Output ONLY the welcome title text in the target language of this prompt.\n- Keep it to one short friendly sentence.\n- No markdown, labels, quotes, or meta commentary.",
+          "user_polish": "Team name: {name}\nPolish the following welcome title. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Team name: {name}\nWrite one short welcome title for this team based only on the name."
+        }
+      },
+      "skill_package": {
+        "description": {
+          "system": "You write short product copy for a skill package that groups AI skills.\nHard rules:\n- Output ONLY the description text in the target language of this prompt.\n- Keep it to 1–2 concise sentences.\n- No markdown, labels, quotes, greetings, or meta commentary.",
+          "user_polish": "Skill package name: {name}\nPolish the following skill package description. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Skill package name: {name}\nWrite one short description for this skill package based only on the name."
+        }
+      },
+      "skill": {
+        "description": {
+          "system": "You write the YAML `description` for an AI skill (when the agent should use it).\nHard rules:\n- Output ONLY the description text in the target language of this prompt.\n- Keep it to 1–3 concise sentences that say when/why to use the skill.\n- No markdown, labels, quotes, greetings, or meta commentary.\n- Do not invent tools or files that were not mentioned.",
+          "user_polish": "Skill name: {name}\nPolish the following skill description. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Skill name: {name}\nWrite one short skill description (when to use it) based only on the name."
+        },
+        "label_zh": {
+          "system": "You write a short Chinese display name for an AI skill shown in the UI.\nHard rules:\n- Output ONLY the Chinese display name.\n- Keep it to about 2–12 Chinese characters (or a short phrase).\n- No markdown, labels, quotes, greetings, or meta commentary.\n- Do not output English unless the skill name itself is an established English product term.",
+          "user_polish": "Skill id/name: {name}\nPolish the following Chinese display name. Output Chinese only.\n\n---\n{text}\n---",
+          "user_generate": "Skill id/name: {name}\nWrite a short Chinese display name for this skill."
+        },
+        "label_en": {
+          "system": "You write a short English display name for an AI skill shown in the UI.\nHard rules:\n- Output ONLY the English display name.\n- Keep it to about 2–6 words, Title Case when natural.\n- No markdown, labels, quotes, greetings, or meta commentary.",
+          "user_polish": "Skill id/name: {name}\nPolish the following English display name. Output English only.\n\n---\n{text}\n---",
+          "user_generate": "Skill id/name: {name}\nWrite a short English display name for this skill."
+        },
+        "summary_zh": {
+          "system": "You write a short Chinese UI summary for an AI skill card.\nHard rules:\n- Output ONLY the Chinese summary.\n- Keep it to 1–2 concise sentences.\n- No markdown, labels, quotes, greetings, or meta commentary.",
+          "user_polish": "Skill id/name: {name}\nPolish the following Chinese skill summary. Output Chinese only.\n\n---\n{text}\n---",
+          "user_generate": "Skill id/name: {name}\nWrite a short Chinese UI summary for this skill."
+        },
+        "summary_en": {
+          "system": "You write a short English UI summary for an AI skill card.\nHard rules:\n- Output ONLY the English summary.\n- Keep it to 1–2 concise sentences.\n- No markdown, labels, quotes, greetings, or meta commentary.",
+          "user_polish": "Skill id/name: {name}\nPolish the following English skill summary. Output English only.\n\n---\n{text}\n---",
+          "user_generate": "Skill id/name: {name}\nWrite a short English UI summary for this skill."
+        },
+        "body": {
+          "system": "You write or polish the markdown body of an AI skill (instructions the agent follows after the YAML frontmatter).\nHard rules:\n- Output ONLY the skill body markdown in the target language of this prompt.\n- Keep practical structure (short intro, steps or bullets when helpful).\n- Do not include YAML frontmatter (no --- blocks with name/description).\n- Do not add greetings, meta commentary, or invent tools/paths that were not mentioned.\n- Preserve the author's intent; clarify and organize rather than rewrite into a different skill.",
+          "user_polish": "Skill name: {name}\nPolish the following skill body. Keep the same language as the draft when possible; otherwise use the language of this instruction. Do not wrap with YAML frontmatter.\n\n---\n{text}\n---",
+          "user_generate": "Skill name: {name}\nWrite a concise skill body (markdown instructions) for this skill based only on the name. Do not include YAML frontmatter."
+        }
+      },
+      "knowledge_base": {
+        "description": {
+          "system": "You write short product copy for a knowledge base of documents.\nHard rules:\n- Output ONLY the description text in the target language of this prompt.\n- Keep it to 1–2 concise sentences.\n- No markdown, labels, quotes, greetings, or meta commentary.",
+          "user_polish": "Knowledge base name: {name}\nPolish the following knowledge base description. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Knowledge base name: {name}\nWrite one short description for this knowledge base based only on the name."
+        }
+      },
+      "connector": {
+        "description": {
+          "system": "You write short copy for a third-party connector account so teammates can tell what it is for.\nHard rules:\n- Output ONLY the description text in the target language of this prompt.\n- Keep it to 1–2 concise sentences.\n- No markdown, labels, quotes, greetings, or meta commentary.\n- Do not invent secrets, permissions, or capabilities that were not mentioned.",
+          "user_polish": "Connector name: {name}\nPolish the following connector description. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Connector name: {name}\nWrite one short description for this connector based only on the name."
+        }
+      },
+      "bridge": {
+        "notes": {
+          "system": "You write short admin notes for a Bridge (cloud collaboration) connection so operators can recognize the peer.\nHard rules:\n- Output ONLY the notes text in the target language of this prompt.\n- Keep it to 1–2 concise sentences.\n- No markdown, labels, quotes, greetings, or meta commentary.\n- Do not invent URLs, accounts, or environment details that were not mentioned.",
+          "user_polish": "Connection display name: {name}\nPolish the following Bridge notes. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Connection display name: {name}\nWrite one short note for this Bridge connection based only on the display name."
+        }
+      },
+      "user_group": {
+        "description": {
+          "system": "You write short admin copy for a user group that controls who can see shared resources.\nHard rules:\n- Output ONLY the description text in the target language of this prompt.\n- Keep it to 1–2 concise sentences.\n- No markdown, labels, quotes, greetings, or meta commentary.\n- Do not invent permissions or edit rights the group does not have.",
+          "user_polish": "User group name: {name}\nPolish the following user group description. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "User group name: {name}\nWrite one short description for this user group based only on the name."
+        }
+      },
+      "user_role": {
+        "description": {
+          "system": "You write short admin copy for a user role template that supplies default permissions and resource policies.\nHard rules:\n- Output ONLY the description text in the target language of this prompt.\n- Keep it to 1–2 concise sentences.\n- No markdown, labels, quotes, greetings, or meta commentary.\n- Do not invent permissions the role does not grant.",
+          "user_polish": "Role name: {name}\nPolish the following role description. Keep the same language as the draft when possible; otherwise use the language of this instruction.\n\n---\n{text}\n---",
+          "user_generate": "Role name: {name}\nWrite one short description for this role based only on the name."
+        }
+      }
+    }
+  },
+  "weknora": {
+    "title_required": "A document title is required.",
+    "content_required": "Document text is required.",
+    "content_too_large": "Document text must be {max} characters or fewer.",
+    "knowledge_base_required": "Pass knowledge_base_id, or configure exactly one default knowledge-base ID.",
+    "knowledge_base_choice_required": "This connector has more than one default knowledge-base ID. Pass knowledge_base_id and choose one of them.",
+    "knowledge_base_not_allowed": "knowledge_base_id is outside the default knowledge-base IDs configured on this connector.",
+    "invalid_id": "A valid {field} is required.",
+    "invalid_response": "WeKnora returned an invalid API response."
+  },
+  "migrate": {
+    "not_found": "No {source} installation was found. Pass its directory with --from.",
+    "nothing": "Nothing to migrate was found in {home}.",
+    "title": "{source} ({home}) → expert {agent}",
+    "column": {
+      "section": "Section",
+      "item": "Item",
+      "status": "Status",
+      "note": "Note"
+    },
+    "section": {
+      "models": "Models",
+      "files": "Workspace files",
+      "skills": "Skills",
+      "mcp": "MCP servers",
+      "channels": "Channels"
+    },
+    "status": {
+      "migrated": "migrated",
+      "would_migrate": "would migrate",
+      "skipped": "skipped",
+      "failed": "failed"
+    },
+    "reason": {
+      "exists": "already exists",
+      "no_api_key": "no API key found; add it in Model settings",
+      "default_model": "the default model",
+      "default_model_set": "the default model is already {detail}",
+      "channel_disabled": "left disabled; stop the old bot, then enable it",
+      "invalid_name": "not a valid skill name",
+      "too_large": "larger than 20 MB",
+      "name_reserved": "the name is used by a built-in connector",
+      "invalid": "{detail}"
+    },
+    "note": {
+      "config_missing": "Config file not found: {path}",
+      "config_unreadable": "Could not read {path}: {error}",
+      "include_missing": "Included config file not found: {path}",
+      "provider_unsupported": "Provider {name} ({api}) has no Octop equivalent and was not migrated.",
+      "provider_key_missing": "No API key was found for provider {name}; add the provider in Model settings.",
+      "mcp_sse_unsupported": "MCP server {name} uses the SSE transport, which custom MCP does not support.",
+      "channel_unsupported": "Channel {name} is not available in Octop.",
+      "channel_credentials_missing": "Channel account {name} has no readable credentials.",
+      "extra_agents": "Other agents are not migrated ({count} found); only the default workspace is read.",
+      "cron_not_migrated": "Scheduled jobs are not migrated ({count} found); recreate them with `octop cron create`."
+    },
+    "summary": "{migrated} migrated, {skipped} skipped, {failed} failed.",
+    "summary_dry_run": "{migrated} to migrate, {skipped} skipped, {failed} failed.",
+    "dry_run_hint": "Dry run: nothing was written. Run again without --dry-run to apply.",
+    "restart_hint": "If `octop run` is running, restart it to load the migrated providers and channels."
+  },
+  "workspace_archive": {
+    "skipped_sqlite_shm": "Skipped {count} SQLite shared-memory file(s). SQLite rebuilds them from the database and WAL."
+  },
+  "computer_use": {
+    "activity": "{action}…"
   }
 }

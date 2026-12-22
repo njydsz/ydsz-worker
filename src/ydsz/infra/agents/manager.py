@@ -3910,6 +3910,8 @@ class AgentManager:
         harness_fields: dict[str, Any] = {}
         if "decision" in _HARNESS_AGENT_CONFIG_FIELDS:
             harness_fields["decision"] = self._decision.harness_config()
+        if "on_aux_usage" in _HARNESS_AGENT_CONFIG_FIELDS:
+            harness_fields["on_aux_usage"] = self._make_aux_usage_callback(row)
 
         harness_cfg = HarnessAgentConfig(
             name=_memory_namespace(row.agent_id),
@@ -4053,6 +4055,35 @@ class AgentManager:
         if not extra:
             return cfg
         return replace(cfg, interrupt_on={**(cfg.interrupt_on or {}), **extra})
+
+    def _make_aux_usage_callback(self, row: Any) -> Any:
+        """Record token usage emitted by harness background LLM calls."""
+        agent_id = row.agent_id
+        owner_id = int(row.user_id or 0)
+
+        def _on_aux_usage(event: Any) -> None:
+            usage_repo = getattr(self._repos, "usage_repo", None)
+            if usage_repo is None or owner_id <= 0:
+                return
+            raw_usage = getattr(event, "usage", None)
+            if not isinstance(raw_usage, dict):
+                return
+            from ydsz.infra.gateway.process.usage_record import record_turn_usage  # noqa: PLC0415
+
+            source = str(getattr(event, "source", "") or "memory_extract")
+            model_ref = str(getattr(event, "model_ref", "") or "").strip()
+            response_model = str(getattr(event, "response_model", "") or "").strip()
+            thread_id = str(getattr(event, "thread_id", "") or "")
+            record_turn_usage(
+                usage_repo,
+                agent_id=agent_id,
+                user_id=owner_id,
+                thread_id=thread_id,
+                usage={**raw_usage, "model": response_model or model_ref},
+                source=source,
+            )
+
+        return _on_aux_usage
 
     def _apply_team_host_config(self, cfg: HarnessAgentConfig, row: Any) -> HarnessAgentConfig:
         from ydsz.infra.agents.teams import host_system_prompt, host_tools_disabled, is_team_agent

@@ -8,7 +8,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ydsz.infra.db.pool import DatabasePool
-from ydsz.infra.db.repos._base import DbRow, bool_int, map_rows, now_ts
+from ydsz.infra.db.repos._base import (
+    DbRow,
+    bool_int,
+    map_rows,
+    now_ts,
+    sql_in_placeholders,
+)
 from ydsz.infra.utils.thread_artifact import (
     MAX_THREAD_ARTIFACTS,
     ThreadArtifact,
@@ -393,3 +399,21 @@ class ThreadRepo:
     def delete(self, thread_id: str) -> None:
         with self._db.transaction() as conn:
             conn.execute("DELETE FROM threads WHERE thread_id = ?", (thread_id,))
+
+    def list_by_thread_ids(self, thread_ids: Sequence[str]) -> dict[str, ThreadRow]:
+        """Batch-fetch thread metadata by public ``thread_id``."""
+        unique = [tid for tid in dict.fromkeys(thread_ids) if tid]
+        if not unique:
+            return {}
+        out: dict[str, ThreadRow] = {}
+        chunk_size = 400
+        with self._db.connect() as conn:
+            for offset in range(0, len(unique), chunk_size):
+                chunk = unique[offset : offset + chunk_size]
+                rows = conn.execute(
+                    f"SELECT * FROM threads WHERE thread_id IN ({sql_in_placeholders(len(chunk))})",
+                    list(chunk),
+                ).fetchall()
+                for item in map_rows(rows, ThreadRow):
+                    out[item.thread_id] = item
+        return out

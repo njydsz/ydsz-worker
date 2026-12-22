@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- brand tile -->
+  <rect width="512" height="512" rx="112" fill="#E2472E"/>
+
+  <!-- mascot head -->
+  <rect x="116" y="130" width="280" height="254" rx="88" fill="#FFFFFF"/>
+
+  <!-- left eye -->
+  <rect x="186" y="198" width="26" height="60" rx="13" fill="#1F2430"/>
+  <!-- right eye (wink) -->
+  <path d="M296 228 Q311 212 326 228" stroke="#1F2430" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <!-- smile -->
+  <path d="M230 296 Q256 316 282 294" stroke="#1F2430" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <!-- blush -->
+  <circle cx="162" cy="272" r="17" fill="#F5C0B4"/>
+  <circle cx="350" cy="272" r="17" fill="#F5C0B4"/>
+
+  <!-- sparkles on the brand tile -->
+  <path d="M0 -20 C2.5 -6 6 -2.5 20 0 C6 2.5 2.5 6 0 20 C-2.5 6 -6 2.5 -20 0 C-6 -2.5 -2.5 -6 0 -20 Z" transform="translate(434,142)" fill="#FFFFFF" opacity="0.9"/>
+  <circle cx="92" cy="212" r="10" fill="#FFFFFF" opacity="0.8"/>
+</svg>

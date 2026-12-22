@@ -158,7 +158,7 @@ Worker 前端已有「Ydsz Design System v3」双层令牌体系，本次按 Rec
 | 老用户迁移 | `dashboard/src/styles/appearanceStorage.ts` | `yuanbao` 作为已退役默认品牌，读取时别名映射到 `ember`，并由 `loadAppearanceOnBoot()` 回写，完成一次性迁移 |
 | 中性色令牌 | `theme-vars.css` + 全量硬编码收敛（59 处） | light 文本/边框/背景切换到 Receipt gray ramp（#1F2430…#F7F8FA）；暗色画布表面保持 v3 |
 | 深色侧栏 | `theme-vars.css`、`Sidebar.module.less`、`SidebarCollapsedIconNav.tsx`、`AvatarDropdown.module.less`、`SidebarNavCustomizer.module.less` | 导航栏固定深色 #1B2030 / hover #232A3D / 选中 #E2472E + 白字；明/暗主题一致；内嵌会话列表局部重着色避免深底深字 |
-| 品牌资产 | `dashboard/public/logo_vertical_*.svg`、`logo_horizontal_*.png`、`ydsz-favico.svg`、`pwa-*.png`、`apple-touch-icon.png`、`favicon.ico`、`ydsz-mascot-*.png/.webp`、`desktop/src/assets/{tray-icon,ydsz-mascot-*}`、`desktop/src/build/appicon*.png` | 绿色标记改暖红 ramp（主标记精确 #E2472E，浅色变体 #FDF1EE/#F5C0B4/#FADED6）；WebM 动态吉祥物视频未重着色 |
+| 品牌资产 | `dashboard/public/logo_vertical_*.svg`、`logo_horizontal_*.png`、`ydsz-favico.svg`、`pwa-*.png`、`apple-touch-icon.png`、`favicon.ico`、`ydsz-mascot-*.png/.webp`、`desktop/src/assets/{tray-icon,ydsz-mascot-*}`、`desktop/src/build/appicon*.png` | 绿色标记改暖红 ramp（主标记精确 #E2472E，浅色变体 #FDF1EE/#F5C0B4/#FADED6）；2026-12-23 起上游章鱼（Octop） mascot 全面替换为品牌萌宠「小精灵」（矢量源 `docs/design/mascot/`），并同步桌面 App 图标族（托盘/template/appicon），章鱼 WebM 已移除 |
 | 预启动/离线/桌面壳 | `dashboard/index.html`、`dashboard/public/offline.html`、`desktop/src/assets/index.html` | 启动环、离线页按钮、桌面壳 `--brand` 同步为暖红 |
 
 映射约定：
