@@ -194,7 +194,7 @@ def test_temp_scope_token_uses_username_when_getuid_missing(
 def test_probe_writable_still_probes_symlink_on_linux(tmp_path: Path) -> None:
     target = tmp_path / "profile"
     assert _probe_writable(target) is True
-    assert not any(target.glob(".Ydsz-link-*"))
+    assert not any(target.glob(".ydsz-link-*"))
 
 
 @linux_only

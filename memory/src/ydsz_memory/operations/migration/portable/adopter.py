@@ -26,12 +26,12 @@ from ydsz_memory.operations.migration.import_ import OnConflict, import_namespac
 from ydsz_memory.operations.migration.portable.models import (
     HOST_KIND_AGENT,
     HOST_KIND_HERMES,
-    HOST_KIND_ydszmemory,
     HOST_KIND_OPENCLAW,
     HOST_KIND_UNKNOWN,
     HOST_NS_PREFIX,
     PKG_VERSION,
     AdoptSummary,
+    HOST_KIND_ydszmemory,
 )
 from ydsz_memory.operations.migration.portable.packer import extract_data_stream, read_manifest
 from ydsz_memory.operations.migration.portable.sources import (
@@ -64,7 +64,7 @@ def _resolve_target_db_path(host_kind: str, target_namespace: str) -> Path:
         name = target_namespace.rstrip("_")
         if name.startswith("agent_"):
             name = name[len("agent_") :]
-        return Path(f"~/.Ydsz/agents/{name}/memory.sqlite").expanduser()
+        return Path(f"~/.ydsz/agents/{name}/memory.sqlite").expanduser()
 
     if host_kind in (HOST_KIND_OPENCLAW, HOST_KIND_ydszmemory):
         return Path(f"~/.ydszmemory/{target_namespace}/memory.sqlite").expanduser()
@@ -115,7 +115,7 @@ def _rewrite_host_in_data(
 
     In "target" mode, every RawEvent.host is rewritten to the target host keyword,
     without restricting to records whose host matches source_host (because the actual
-    host value may differ from host_kind, e.g. host_kind='agent' but host='Ydsz').
+    host value may differ from host_kind, e.g. host_kind='agent' but host='ydsz').
 
     Returns the path of the rewritten temp file.
     """

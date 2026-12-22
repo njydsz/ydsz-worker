@@ -16,17 +16,20 @@ Postgres tests skip when psycopg is missing or no server answers.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from ydsz_memory.core import Memory
 from ydsz_memory.domain.alias import normalize_alias
 from ydsz_memory.storage.backends.sqlite import SqliteMemoryBackend
 from ydsz_memory.types import (
@@ -44,6 +47,408 @@ from ydsz_memory.types import (
 )
 
 PG_DSN = os.environ.get("TEST_POSTGRES_DSN", "postgresql://localhost/ydsz_memory_test")
+
+
+class TestManualMemoryKind:
+    @pytest.mark.parametrize("kind", ["Fact", "Preference", "Decision", "Task"])
+    def test_save_preserves_kind_evidence_and_dashboard(self, backend: Any, kind: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+        from ydsz_memory.application.dashboard_data import get_atom, list_atoms, stats_atom_kinds
+
+        class NoModel:
+            def call_llm(self, *args: Any, **kwargs: Any) -> str:
+                pytest.fail("Explicit classification must not call a model")
+
+        memory = Memory(namespace="manual_kind", backend=backend)
+        service = MemoryService(memory, llm=NoModel())
+        scheduled: list[bool] = []
+        service.set_manual_review_scheduler(lambda: scheduled.append(True))
+        content = "Project Atlas uses PostgreSQL."
+        node = service.save(content, topic="Atlas", kind=kind, metadata={"source": "explicit"})
+        atom = memory.get_atom(node.atom_id)
+        assert atom is not None
+        candidate = memory.get_candidate(atom.candidate_id)
+        assert candidate is not None
+        assert candidate.candidate_type == kind
+        assert candidate.status == "promoted"
+        assert candidate.decided_by == "user"
+        assert candidate.extractor_version == "manual/v1"
+        assert candidate.subject_entity_type == "Fact"
+        assert candidate.assertion == content
+        raw = memory.get_raw(candidate.quote_event_id)
+        assert raw is not None and raw.event_type == "manual"
+        assert raw.content == content
+        assert raw.payload["metadata"] == {"source": "explicit"}
+        assert memory.get(node.id).content == content
+        assert scheduled == [True]
+        assert get_atom(memory, {"atom_id": atom.id})["kind"] == kind
+        assert list_atoms(memory, {"candidate_type": kind})["items"][0]["id"] == atom.id
+        assert stats_atom_kinds(memory, {})["series"] == [{"kind": kind, "count": 1}]
+
+    @pytest.mark.parametrize("kind", ["unknown", "ConflictCandidate", "User", ""])
+    def test_invalid_kind_leaves_no_partial_writes(self, backend: Any, kind: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+
+        memory = Memory(namespace="manual_kind", backend=backend)
+        scheduled: list[bool] = []
+        service = MemoryService(memory)
+        service.set_manual_review_scheduler(lambda: scheduled.append(True))
+        with pytest.raises(ValueError, match="kind"):
+            service.save("Do not persist invalid kinds", kind=kind)
+        assert memory.list_raw() == []
+        assert memory.list_candidates() == []
+        assert memory.list_atoms() == []
+        assert memory.list_entities() == []
+        assert scheduled == []
+
+    def test_legacy_store_and_save_default_to_fact(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+
+        memory = Memory(namespace="manual_kind", backend=backend)
+        memory.store("An existing caller uses store")
+        MemoryService(memory).save("An existing caller uses save")
+        assert [c.candidate_type for c in memory.list_candidates()] == ["Fact", "Fact"]
+
+    def test_new_kind_does_not_reclassify_existing_manual_facts(self, backend: Any) -> None:
+        from ydsz_memory import Memory
+
+        memory = Memory(namespace="manual_kind", backend=backend)
+        old = memory.store("The user prefers Chinese replies", topic="preferences")
+        new = memory.store("The user prefers concise replies", topic="preferences", kind="Preference")
+        old_atom = memory.get_atom(old.atom_id)
+        new_atom = memory.get_atom(new.atom_id)
+        assert memory.get_candidate(old_atom.candidate_id).candidate_type == "Fact"
+        assert memory.get_candidate(new_atom.candidate_id).candidate_type == "Preference"
+        assert new_atom.entity_id == old_atom.entity_id
+
+    def test_failed_classified_write_rolls_back_evidence(self, backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ydsz_memory import Memory
+
+        memory = Memory(namespace="manual_kind", backend=backend)
+
+        def fail_candidate(candidate: Candidate) -> None:
+            raise OSError("candidate write failed")
+
+        monkeypatch.setattr(memory, "add_candidate", fail_candidate)
+        with pytest.raises(OSError, match="candidate write failed"):
+            memory.store("A preference must not partially persist", kind="Preference")
+        assert memory.list_raw() == []
+        assert memory.list_entities() == []
+        assert memory.list_atoms() == []
+
+
+class TestAtomOnlyRecall:
+    """Automatic injection is atom-only; explicit search retains evidence."""
+
+    def test_raw_is_searchable_but_never_automatically_injected(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+
+        memory = Memory(namespace="atom_only", backend=backend)
+        raw = memory.add_raw(
+            "Thanks for the casual conversation about darkmode.",
+            event_type="user_message",
+            session_id="old-session",
+        )
+        service = MemoryService(memory, config={"recall": {"raw_policy": "always"}})
+        assert service.recall("darkmode", thread_id="new-thread").snippets == []
+        assert service.recall("darkmode", thread_id="new-thread").rendered == ""
+        assert memory.get_raw(raw.id) is not None
+        hits = service.search("darkmode")["hits"]
+        assert [hit["source_id"] for hit in hits] == [raw.id]
+        assert hits[0]["layer"] == "raw"
+
+    def test_automatic_recall_keeps_atom_without_raw_topup(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+
+        memory = Memory(namespace="atom_only", backend=backend)
+        memory.store("The user prefers darkmode for the editor.", topic="preferences")
+        memory.add_raw("A casual darkmode chat ended with thanks.", event_type="user_message")
+        result = MemoryService(memory).recall("darkmode")
+        assert [snippet.text for snippet in result.snippets] == ["The user prefers darkmode for the editor."]
+        assert all(snippet.layer == "atom" for snippet in result.snippets)
+
+    def test_page_without_atom_is_not_an_automatic_fallback(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+
+        memory = Memory(namespace="atom_only", backend=backend)
+        entity = _make_entity(canonical_name="Atlas")
+        memory.add_entity(entity)
+        memory.add_alias(
+            Alias(
+                alias="atlas",
+                entity_id=entity.id,
+                entity_type="Project",
+                created_by="test",
+                created_at=entity.created_at,
+            )
+        )
+        backend.upsert_entity_page(_make_page(entity_id=entity.id, headline="Atlas project summary", dirty=False))
+        assert MemoryService(memory).recall("Atlas").snippets == []
+        assert MemoryService(memory).search("Atlas")["hits"]
+
+    @pytest.mark.parametrize("tool_first", [True, False])
+    def test_cache_separates_automatic_and_explicit_sources(self, backend: Any, tool_first: bool) -> None:
+        from ydsz_memory import Memory
+        from ydsz_memory.pipeline.recall import recall_for_prompt
+        from ydsz_memory.pipeline.recall.cache import RecallCache
+
+        memory = Memory(namespace="atom_only", backend=backend)
+        memory.store("The user prefers darkmode for the editor.", topic="preferences")
+        memory.add_raw("A casual darkmode chat ended with thanks.", event_type="user_message", session_id="old")
+        cache = RecallCache()
+        for atom_only in [False, True] if tool_first else [True, False]:
+            result = recall_for_prompt(
+                memory, "darkmode", thread_id="current", cache=cache, raw_policy="always", atom_only=atom_only
+            )
+            assert result.snippets
+            assert ("raw" in {s.layer for s in result.snippets}) is not atom_only
+        assert cache.stats()["size"] == 2
+
+    def test_bridge_auto_mode_preserves_explicit_tool_search(self, backend: Any, tmp_path: Path) -> None:
+        from ydsz_memory import Memory
+        from ydsz_memory.adapters.bridge.handlers import Bridge
+        from ydsz_memory.application.host_files import HostFilesIndex
+
+        memory = Memory(namespace="atom_only", backend=backend)
+        memory.add_raw("A casual darkmode chat ended with thanks.", event_type="user_message")
+        (tmp_path / "MEMORY.md").write_text("A darkmode host-file discussion.", encoding="utf-8")
+        index = HostFilesIndex(db_path=tmp_path / "files.sqlite", namespace="auto_mode")
+        try:
+            index.scan_once(tmp_path)
+            bridge = Bridge(memory, host_files=index)
+            for atom_only in [True, False]:
+                response = bridge.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "memory_search",
+                        "params": {"query": "darkmode", "atomOnly": atom_only},
+                    }
+                )
+                assert bool(response["result"]["hits"]) is not atom_only
+                if not atom_only:
+                    assert any(hit["layer"] == "host_file" for hit in response["result"]["hits"])
+        finally:
+            index.stop()
+
+
+class TestHarnessManualReview:
+    """Exercise the real host/service contract, including its background worker.
+
+    Harness is optional locally. CI and release install a pinned host and run
+    this class explicitly; missing host imports fail that dedicated gate.
+    """
+
+    class Model:
+        def __init__(self) -> None:
+            self.batches: list[list[str]] = []
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.release.set()
+
+        def call_llm(self, prompt: str, **kwargs: Any) -> str:
+            atoms = json.loads(prompt)["atoms"]
+            self.batches.append([atom["id"] for atom in atoms])
+            self.started.set()
+            if not self.release.wait(timeout=10):
+                raise TimeoutError("test did not release the model")
+            return json.dumps(
+                {
+                    "matches": [
+                        {
+                            "atom_id": atom["id"],
+                            "relation": "conflict"
+                            if atom["assertion"] == "The user prefers English replies."
+                            else "unrelated",
+                            "document": "USER.md",
+                            "quote": "The user prefers Chinese replies.",
+                            "confidence": "high",
+                            "same_subject": True,
+                            "same_scope": True,
+                        }
+                        for atom in atoms
+                    ]
+                }
+            )
+
+    @pytest.fixture
+    def stack(self, backend: Any) -> Iterator[Any]:
+        from ydsz_memory import Memory, MemoryService
+
+        harness = pytest.importorskip("ydsz_harness.middleware.memory")
+        memory = Memory(namespace="harness_review", backend=backend)
+        model = self.Model()
+        service = MemoryService(
+            memory, llm=model, manual_documents_provider=lambda: {"USER.md": "The user prefers Chinese replies."}
+        )
+        middleware = harness.MemoryMiddleware(service=service, jsonl_enabled=False)
+        service.set_manual_review_scheduler(middleware.schedule_manual_review)
+        try:
+            yield memory, service, middleware, model
+        finally:
+            model.release.set()
+            with middleware.pause_background(timeout=10):
+                middleware.shutdown()
+
+    @pytest.mark.parametrize("trigger", ["save", "maintenance"])
+    def test_real_host_reviews_and_quarantines_conflicts(self, stack: Any, trigger: str) -> None:
+        memory, service, middleware, model = stack
+        if trigger == "save":
+            node = service.save("The user prefers English replies.")
+        else:
+            node = memory.store("The user prefers English replies.")
+            middleware._run_maintenance_tick(service)
+        with middleware.pause_background(timeout=10):
+            pass
+        assert len(model.batches) == 1
+        atom = memory.get_atom(node.atom_id)
+        assert atom.deprecated_at is not None
+        assert memory.get_raw(atom.quote_event_id) is not None
+        candidates = memory.list_candidates(status="conflict")
+        assert len(candidates) == 1
+        assert candidates[0].payload["demoted_atom_id"] == atom.id
+        assert candidates[0].assertion == "The user prefers Chinese replies."
+
+    def test_save_returns_while_the_real_worker_is_waiting_for_the_model(self, stack: Any) -> None:
+        memory, service, middleware, model = stack
+        model.release.clear()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            saved = executor.submit(service.save, "The user prefers English replies.")
+            try:
+                node = saved.result(timeout=3)
+                assert model.started.wait(timeout=3), "background review was never started"
+                assert not model.release.is_set()
+                assert memory.get_atom(node.atom_id).deprecated_at is None
+                assert not memory.list_candidates(status="conflict")
+            finally:
+                model.release.set()
+        with middleware.pause_background(timeout=10):
+            pass
+        assert len(model.batches) == 1
+        assert memory.get_atom(node.atom_id).deprecated_at is not None
+        assert len(memory.list_candidates(status="conflict")) == 1
+
+    def test_host_drains_one_bounded_batch_without_rechecking_completed_atoms(self, stack: Any) -> None:
+        memory, _service, middleware, model = stack
+        for number in range(25):
+            memory.store(f"Project {number} uses PostgreSQL.")
+        for expected_sizes in ([20], [20, 5], [20, 5]):
+            middleware.schedule_manual_review()
+            with middleware.pause_background(timeout=10):
+                pass
+            assert [len(batch) for batch in model.batches] == expected_sizes
+        assert len(set(model.batches[0]) | set(model.batches[1])) == 25
+        assert len(memory.list_atoms()) == 25
+
+
+class TestManualDocumentAuditUpgradeParity:
+    """Old audit hashes do not prove that their comparisons reached a verdict."""
+
+    class Model:
+        def __init__(self, *, confidence: str = "uncertain") -> None:
+            self.confidence = confidence
+            self.calls = 0
+
+        def call_llm(self, prompt: str, **kwargs: Any) -> str:
+            self.calls += 1
+            return json.dumps(
+                {
+                    "matches": [
+                        {"atom_id": atom["id"], "relation": "unrelated", "confidence": self.confidence}
+                        for atom in json.loads(prompt)["atoms"]
+                    ]
+                }
+            )
+
+    @staticmethod
+    def legacy_record(memory: Any, documents: dict[str, str], status: str) -> str:
+        from ydsz_memory.domain.retention import MANUAL_DOCUMENTS_META_KEY, manual_documents_revision
+
+        checked = {atom.id: hashlib.sha256(atom.assertion.encode()).hexdigest() for atom in memory.list_atoms()}
+        record = json.dumps(
+            {
+                "revision": manual_documents_revision(documents),
+                "documents": documents,
+                "checked": checked,
+                "last_report": {"status": status, "checked": len(checked), "remaining": 0},
+            }
+        )
+        memory.set_meta(MANUAL_DOCUMENTS_META_KEY, record)
+        return record
+
+    @pytest.mark.parametrize("status", ["uncertain", "complete"])
+    def test_legacy_progress_is_read_as_pending_without_modifying_metadata(self, backend: Any, status: str) -> None:
+        from ydsz_memory import Memory
+        from ydsz_memory.domain.retention import MANUAL_DOCUMENTS_META_KEY
+        from ydsz_memory.operations.retention import manual_document_review_status
+
+        memory = Memory(namespace="audit_upgrade", backend=backend)
+        memory.store("Project Delta keeps daily backups.")
+        documents = {"USER.md": "Owner notes.", "MEMORY.md": ""}
+        before = self.legacy_record(memory, documents, status)
+
+        report = manual_document_review_status(memory, documents)
+
+        assert report["status"] == "partial"
+        assert (report["checked"], report["remaining"]) == (0, 1)
+        assert memory.get_meta(MANUAL_DOCUMENTS_META_KEY) == before
+
+    @pytest.mark.parametrize("status", ["uncertain", "complete"])
+    def test_legacy_progress_is_reaudited_once_in_bounded_batches(self, backend: Any, status: str) -> None:
+        from ydsz_memory import Memory, MemoryService
+        from ydsz_memory.operations.retention import manual_document_review_status
+
+        memory = Memory(namespace="audit_upgrade", backend=backend)
+        for number in range(3):
+            memory.store(f"Project {number} keeps daily backups.")
+        documents = {"USER.md": "Owner notes.", "MEMORY.md": ""}
+        self.legacy_record(memory, documents, status)
+        model = self.Model()
+        service = MemoryService(memory, llm=model)
+
+        first = service.reconcile_manual_documents(documents, max_atoms=2)
+        assert (first["scanned"], first["checked"], first["remaining"], first["uncertain"]) == (2, 2, 1, 2)
+        assert first["status"] == "uncertain" and model.calls == 1
+
+        second = service.reconcile_manual_documents(documents, max_atoms=2)
+        assert (second["scanned"], second["checked"], second["remaining"], second["uncertain"]) == (1, 3, 0, 3)
+        assert second["status"] == "uncertain" and model.calls == 2
+
+        third = MemoryService(memory, llm=model).reconcile_manual_documents(documents, max_atoms=2)
+        assert third["scanned"] == 0 and third["status"] == "uncertain"
+        assert model.calls == 2
+        assert manual_document_review_status(memory, documents)["uncertain"] == 3
+
+    def test_reaudited_confirmed_state_does_not_repeat_the_model_call(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+
+        memory = Memory(namespace="audit_upgrade", backend=backend)
+        memory.store("Project Delta keeps daily backups.")
+        documents = {"USER.md": "Owner notes.", "MEMORY.md": ""}
+        self.legacy_record(memory, documents, "complete")
+        model = self.Model(confidence="high")
+        service = MemoryService(memory, llm=model)
+
+        first = service.reconcile_manual_documents(documents)
+        assert first["status"] == "complete" and first["uncertain"] == 0
+        assert model.calls == 1
+        second = service.reconcile_manual_documents(documents)
+        assert second["status"] == "complete" and second["scanned"] == 0
+        assert model.calls == 1
+
+    def test_empty_legacy_store_does_not_require_a_model(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+        from ydsz_memory.operations.retention import manual_document_review_status
+
+        memory = Memory(namespace="audit_upgrade", backend=backend)
+        memory.store("Project Delta keeps daily backups.")
+        documents = {"USER.md": "Owner notes.", "MEMORY.md": ""}
+        self.legacy_record(memory, documents, "uncertain")
+        assert memory.deprecate_atom(memory.list_atoms()[0].id)
+
+        assert manual_document_review_status(memory, documents)["status"] == "complete"
+        report = MemoryService(memory).reconcile_manual_documents(documents)
+        assert report["status"] == "complete" and report["remaining"] == 0
 
 
 class TestManualDocumentGovernanceParity:
@@ -81,7 +486,7 @@ class TestManualDocumentGovernanceParity:
         assert first["conflicts"] == 1
         assert memory.get_atom(old.id).deprecated_at is not None
         assert memory.get_raw(old.quote_event_id) is not None
-        assert not recall_for_prompt(memory, "English", raw_policy="always").snippets
+        assert not recall_for_prompt(memory, "English", raw_policy="always", atom_only=False).snippets
         assert service.reconcile_manual_documents(docs)["conflicts"] == 1
         candidate = memory.list_candidates(status="conflict")[0]
         assert candidate.payload["demoted_atom_id"] == old.id
@@ -132,7 +537,7 @@ class TestRuntimeErrorRetentionParity:
         from ydsz_memory.operations.retention import audit_runtime_errors
 
         memory = Memory(namespace="retention", backend=backend)
-        marker = {"Ydsz_runtime_error": True} if origin == "mixed" else {}
+        marker = {"ydsz_runtime_error": True} if origin == "mixed" else {}
         backend.save_raw(_make_raw(event_type="assistant_message", payload=marker, content=self.FAILURE))
         refs = ["raw-1"]
         if origin == "missing":
@@ -167,7 +572,7 @@ class TestRuntimeErrorRetentionParity:
                     {
                         "event_type": "assistant_message",
                         "content": self.FAILURE,
-                        "payload": {"Ydsz_runtime_error": True},
+                        "payload": {"ydsz_runtime_error": True},
                     },
                 ]
             }
@@ -178,10 +583,10 @@ class TestRuntimeErrorRetentionParity:
             _make_raw(
                 event_type="assistant_message",
                 content=self.FAILURE,
-                payload={"role": "assistant", "Ydsz_runtime_error": True},
+                payload={"role": "assistant", "ydsz_runtime_error": True},
             )
         )
-        assert not recall_for_prompt(memory, "token_expired", raw_policy="always").snippets
+        assert not recall_for_prompt(memory, "token_expired", raw_policy="always", atom_only=False).snippets
         assert memory.get_raw("raw-1") is not None
 
     @pytest.mark.parametrize("protection", ["none", "user_source", "manual", "approved", "lesson", "edited", "missing"])
@@ -195,7 +600,7 @@ class TestRuntimeErrorRetentionParity:
             _make_raw(
                 event_type="assistant_message",
                 content=self.FAILURE,
-                payload={"role": "assistant", "Ydsz_runtime_error": True},
+                payload={"role": "assistant", "ydsz_runtime_error": True},
             )
         )
         refs = ["raw-1"]
@@ -254,7 +659,7 @@ class TestRuntimeErrorRetentionParity:
         assert audit_runtime_errors(memory, apply=True).atoms_deprecated == 0
         if expected:
             assert memory.get_entity_page("ent-1").dirty
-            assert not recall_for_prompt(memory, "token_expired", raw_policy="always").snippets
+            assert not recall_for_prompt(memory, "token_expired", raw_policy="always", atom_only=False).snippets
             assert memory.list_journal(action="deprecate")[0].actor == "rule"
 
     def test_pending_error_rejected_but_manual_save_stays(self, backend: Any) -> None:
@@ -266,7 +671,7 @@ class TestRuntimeErrorRetentionParity:
             _make_raw(
                 event_type="assistant_message",
                 content=self.FAILURE,
-                payload={"role": "assistant", "Ydsz_runtime_error": True},
+                payload={"role": "assistant", "ydsz_runtime_error": True},
             )
         )
         backend.save_candidate(_make_candidate())
@@ -284,7 +689,7 @@ class TestRuntimeErrorRetentionParity:
             _make_raw(
                 event_type="assistant_message",
                 content=self.FAILURE,
-                payload={"role": "assistant", "Ydsz_runtime_error": True},
+                payload={"role": "assistant", "ydsz_runtime_error": True},
             )
         )
         backend.save_candidate(_make_candidate())
@@ -300,7 +705,7 @@ class TestRuntimeErrorRetentionParity:
             _make_raw(
                 event_type="assistant_message",
                 content=self.FAILURE,
-                payload={"role": "assistant", "Ydsz_runtime_error": True},
+                payload={"role": "assistant", "ydsz_runtime_error": True},
             )
         )
         backend.save_entity(_make_entity(atom_count=1))
@@ -441,6 +846,78 @@ def backend(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Any]:
         if not be._closed:
             be.purge_namespace()
         be.close()
+
+
+def test_capture_receipts_bootstrap_legacy_and_roll_back(backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    memory = Memory(namespace=backend._ns, backend=backend)
+    legacy = memory.add_raw(
+        "An existing source message.",
+        event_type="user_message",
+        host="codex",
+        session_id="s",
+        user="client",
+        payload={"ydsz_event_key": "src:first"},
+    )
+    # More than one bootstrap page, including an already-duplicated legacy key.
+    backend.save_raw_batch([replace(legacy, id=f"legacy-{i}", payload={"src_key": str(i)}) for i in range(205)])
+    backend.save_raw(replace(legacy, id="legacy-copy"))
+    new = replace(legacy, id="new", content="A new source message.")
+    original = backend.save_raw_batch
+
+    def interrupt(events: list[RawEvent]) -> None:
+        original(events)
+        raise RuntimeError("simulated failed commit")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(backend, "save_raw_batch", interrupt)
+        with pytest.raises(RuntimeError, match="failed commit"):
+            memory.capture_raw_batch("client", "s", [new], ["src:new"])
+    assert backend.get_raw("new") is None
+    accepted, rows = memory.capture_raw_batch("client", "s", [legacy, new], ["src:first", "src:new"])
+    assert accepted == 1
+    assert rows[0].id in {legacy.id, "legacy-copy"} and rows[1].id == "new"
+    accepted, rows = memory.capture_raw_batch("client", "s", [replace(new, id="retry")], ["src:204"])
+    assert accepted == 0 and rows[0].id == "legacy-204"
+    assert backend.get_raw(legacy.id) and backend.get_raw("legacy-copy")
+    backend.delete_raw_before(datetime.now(UTC) + timedelta(days=1))
+    assert memory.capture_raw_batch("client", "s", [new], ["src:new"]) == (0, [])
+
+
+def test_capture_receipts_race_across_connections(backend: Any) -> None:
+    from ydsz_memory.application.runtime import MemoryRuntime
+    from ydsz_memory.storage.backends.postgres import PostgresMemoryBackend
+
+    peer = (
+        SqliteMemoryBackend(backend._ns, backend._db_path)
+        if isinstance(backend, SqliteMemoryBackend)
+        else PostgresMemoryBackend(backend._ns, PG_DSN)
+    )
+    barrier = threading.Barrier(2)
+
+    def capture(memory: Memory) -> dict[str, Any]:
+        runtime = MemoryRuntime(memory)
+        event = {
+            "event_type": "user_message",
+            "content": "Same delivery on independent connections.",
+            "payload": {"turn_id": "t", "ydsz_event_key": "src:message"},
+        }
+        barrier.wait(timeout=10)
+        return runtime.capture(
+            {"host": "codex", "user": "caller", "session_id": "session", "events": [event], "evidence_for_turn": "t"},
+            idempotent=True,
+        )
+
+    try:
+        memories = [Memory(namespace=backend._ns, backend=be) for be in (backend, peer)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(capture, memories))
+        assert sorted(r["accepted"] for r in results) == [0, 1]
+        assert results[0]["user_event_ids"] == results[1]["user_event_ids"]
+        assert len(backend.list_raw(session_id="session")) == 1
+    finally:
+        peer.close()
 
 
 def _expect_duplicate(backend: Any) -> type[BaseException]:
@@ -735,6 +1212,45 @@ class TestRawEventParity:
         backend.save_raw(_make_raw(id="miss", content="grocery shopping list"))
         assert {e.id for e in backend.search_raw("kubernetes")} == {"hit"}
 
+    def test_raw_image_search_indexes_and_ranks_only_caption_text(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+
+        image = json.dumps(
+            {
+                "type": "image_url",
+                "workspace_path": "inbound/payloadonly.png",
+                "image_url": {"url": "data:image/png;base64,encodedpayload"},
+            }
+        )
+        pure_image = f"User sent an image.\n{image}\n[image]"
+        caption = "rolloutmemo deployment checklist"
+        mixed = f"{image}\nUser sent an image.\n{caption}"
+        backend.save_raw(_make_raw(id="mixed", content=mixed))
+        backend.save_raw_batch(
+            [
+                _make_raw(id="pure", content=pure_image),
+                _make_raw(id="placeholder", content="用户发送了图片。"),
+                _make_raw(id="other-caption", content='Different notes\n{"base64":"rolloutmemo","type":"image"}'),
+                _make_raw(id="unrelated-json", content='{"type":"image","description":"jsonexample"}'),
+            ]
+        )
+
+        assert backend.search_raw("workspace_path") == []
+        assert backend.search_raw("encodedpayload") == []
+        assert backend.search_raw("User sent an image") == []
+        assert [event.id for event in backend.search_raw("jsonexample")] == ["unrelated-json"]
+        assert [event.id for event in backend.search_raw("rolloutmemo", limit=1)] == ["mixed"]
+        assert [event.id for event in backend.search_raw("rolloutmemo")] == ["mixed"]
+
+        memory = Memory(namespace="raw_image", backend=backend)
+        service = MemoryService(memory, config={"recall": {"raw_policy": "always"}})
+        assert not service.search("encodedpayload")["hits"]
+        [hit] = service.search("rolloutmemo", max_results=1)["hits"]
+        assert hit["source_id"] == "mixed"
+        assert hit["snippet"] == caption
+        assert mixed in service.get(hit["path"])["excerpt"]
+        assert memory.get_raw("pure").content == pure_image
+
     def test_delete_before_returns_count(self, backend: Any) -> None:
         backend.save_raw(_make_raw(id="old", timestamp=_now() - timedelta(days=5)))
         backend.save_raw(_make_raw(id="new", timestamp=_now()))
@@ -972,7 +1488,7 @@ class TestEntityParity:
 
     def test_find_by_name_is_case_insensitive(self, backend: Any) -> None:
         backend.save_entity(_make_entity())
-        hit = backend.find_entity_by_name("Ydsz memory")
+        hit = backend.find_entity_by_name("ydsz memory")
         assert hit is not None
         assert hit.id == "ent-1"
 
@@ -1047,6 +1563,207 @@ class TestAliasParity:
 # ---------------------------------------------------------------------------
 # L3 entity pages
 # ---------------------------------------------------------------------------
+
+
+class TestPageRegenerationConcurrencyParity:
+    def test_same_timestamp_invalidation_still_rejects_old_revision(self, backend: Any) -> None:
+        page = _make_page(summary_markdown="keep", summary_version=3)
+        backend.upsert_entity_page(page)
+        before = backend.get_entity_page(page.entity_id)
+        backend.mark_entity_page_dirty(page.entity_id, when=page.updated_at)
+        backend.mark_entity_page_dirty(page.entity_id, when=page.updated_at)
+        current = backend.get_entity_page(page.entity_id)
+        assert current.mutation_version == before.mutation_version + 2
+        assert current.summary_version == before.summary_version
+        assert current.updated_at == before.updated_at
+        assert not backend.apply_entity_page_regen(
+            page.entity_id,
+            summary_markdown="stale",
+            headline="stale",
+            topics=[],
+            when=_now(),
+            expected_mutation_version=before.mutation_version,
+        )
+        assert not backend.record_entity_page_regen_failure(
+            page.entity_id, when=_now(), expected_mutation_version=before.mutation_version
+        )
+        assert backend.get_entity_page(page.entity_id) == current
+
+    def test_only_one_connection_can_commit_the_same_revision(self, backend: Any) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        backend.upsert_entity_page(_make_page())
+        before = backend.get_entity_page("ent-1")
+        if isinstance(backend, SqliteMemoryBackend):
+            peer = SqliteMemoryBackend(namespace=backend._ns, db_path=backend._db_path)
+        else:
+            from ydsz_memory.storage.backends.postgres import PostgresMemoryBackend
+
+            peer = PostgresMemoryBackend(namespace=backend._ns, dsn=PG_DSN)
+        barrier = threading.Barrier(2)
+
+        def commit(connection: Any, body: str) -> bool:
+            barrier.wait(timeout=10)
+            return connection.apply_entity_page_regen(
+                "ent-1",
+                summary_markdown=body,
+                headline=body,
+                topics=[],
+                when=_now(),
+                expected_mutation_version=before.mutation_version,
+            )
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(commit, backend, "first")
+                second = pool.submit(commit, peer, "second")
+                results = [first.result(timeout=15), second.result(timeout=15)]
+            assert sorted(results) == [False, True]
+            page = backend.get_entity_page("ent-1")
+            assert page.summary_markdown == ("first" if results[0] else "second")
+            assert page.summary_version == before.summary_version + 1
+            assert page.mutation_version == before.mutation_version + 1
+        finally:
+            peer.close()
+
+    def test_existing_pages_migrate_without_losing_content(self, backend: Any) -> None:
+        backend.upsert_entity_page(_make_page(summary_markdown="keep notes", summary_version=3))
+        # Dedicated test stores only: recreate the pre-fix table shape,
+        # then exercise the same migration used when opening an old store.
+        if isinstance(backend, SqliteMemoryBackend):
+            backend._conn.execute(f"ALTER TABLE {backend._ns}_entity_pages DROP COLUMN mutation_version")
+            backend._conn.commit()
+            backend._migrate_schema()
+            backend._migrate_schema()
+        else:
+            with backend._cursor() as cur:
+                cur.execute("ALTER TABLE entity_pages DROP COLUMN mutation_version")
+            with backend._connection():
+                backend._init_schema()
+                backend._init_schema()
+        page = backend.get_entity_page("ent-1")
+        assert page.summary_markdown == "keep notes"
+        assert page.summary_version == 3
+        assert page.mutation_version == 0
+        assert backend.apply_entity_page_regen(
+            "ent-1",
+            summary_markdown="new",
+            headline="new",
+            topics=[],
+            when=_now(),
+            expected_mutation_version=0,
+        )
+
+    @pytest.mark.parametrize("change", ["user_edit", "atom", "regeneration", "upsert"])
+    def test_stale_output_cannot_replace_a_changed_page(self, backend: Any, change: str) -> None:
+        from ydsz_memory import Memory
+        from ydsz_memory.pipeline.page import regenerate_page
+        from ydsz_memory.ports.llm.mock import MockLLMClient
+
+        memory = Memory(namespace="page_race", backend=backend)
+        _, entity, _ = memory.create_atom("Atlas uses SQLite", entity_name="Atlas", entity_type="Project")
+        memory.apply_entity_page_user_edit(entity.id, summary_markdown="old body\n\n## My Notes\nOLD NOTE")
+        response = json.dumps({"headline": "stale headline", "summary_markdown": "stale body", "topics": []})
+        expected: list[EntityPage] = []
+        success_journals: list[int] = []
+
+        class InterleavingModel:
+            def call_llm(self, prompt: str, **kwargs: Any) -> str:
+                if change == "user_edit":
+                    memory.apply_entity_page_user_edit(entity.id, summary_markdown="new body\n\n## My Notes\nNEW NOTE")
+                elif change == "atom":
+                    memory.create_atom("Atlas deploys on Monday", entity_id=entity.id)
+                elif change == "regeneration":
+                    newer = json.dumps({"headline": "newer", "summary_markdown": "newer body", "topics": []})
+                    assert regenerate_page(memory, entity.id, llm=MockLLMClient(default_response=newer)).success
+                else:
+                    page = memory.get_entity_page(entity.id)
+                    assert page is not None
+                    page.summary_markdown = "upserted body\n\n## My Notes\nNEW NOTE"
+                    memory.upsert_entity_page(page)
+                page = memory.get_entity_page(entity.id)
+                assert page is not None
+                expected.append(page)
+                success_journals.append(len(memory.list_journal(action="page_regen")))
+                return response
+
+        result = regenerate_page(memory, entity.id, llm=InterleavingModel())
+
+        assert result.success is False
+        assert result.reason == "stale_snapshot"
+        assert memory.get_entity_page(entity.id) == expected[0]
+        assert len(memory.list_journal(action="page_regen")) == success_journals[0]
+        assert memory.list_journal(action="page_regen_failed")[0].note == "stale_snapshot"
+        # Retry uses the latest notes and facts, instead of losing the newer write.
+        retry = regenerate_page(memory, entity.id, llm=MockLLMClient(default_response=response))
+        assert retry.success
+        if change in {"user_edit", "upsert"}:
+            assert "NEW NOTE" in retry.summary_markdown
+
+    @pytest.mark.parametrize("failure_response", ["invalid json", None])
+    def test_earlier_failure_does_not_invalidate_good_output(self, backend: Any, failure_response: str | None) -> None:
+        from ydsz_memory import Memory
+        from ydsz_memory.pipeline.page import regenerate_page
+        from ydsz_memory.ports.llm.mock import MockLLMClient
+
+        memory = Memory(namespace="page_race", backend=backend)
+        _, entity, _ = memory.create_atom("Atlas uses SQLite", entity_name="Atlas", entity_type="Project")
+        memory.apply_entity_page_user_edit(entity.id, summary_markdown="old body\n\n## My Notes\nKEEP ME")
+        before = memory.get_entity_page(entity.id)
+        failed_pages: list[EntityPage] = []
+        good = json.dumps({"headline": "valid", "summary_markdown": "Atlas uses SQLite", "topics": []})
+
+        class SlowerGoodModel:
+            def call_llm(self, prompt: str, **kwargs: Any) -> str:
+                failed = regenerate_page(
+                    memory,
+                    entity.id,
+                    llm=MockLLMClient(default_response=failure_response, raise_on_call=failure_response is None),
+                )
+                assert not failed.success
+                page = memory.get_entity_page(entity.id)
+                assert page is not None
+                failed_pages.append(page)
+                return good
+
+        result = regenerate_page(memory, entity.id, llm=SlowerGoodModel())
+
+        assert result.success
+        assert failed_pages[0].regen_attempt_count == 1
+        assert failed_pages[0].mutation_version == before.mutation_version
+        page = memory.get_entity_page(entity.id)
+        assert page is not None
+        assert not page.dirty and page.regen_attempt_count == 0
+        assert "KEEP ME" in page.summary_markdown and "Atlas uses SQLite" in page.summary_markdown
+        assert page.summary_version == before.summary_version + 1
+        assert page.mutation_version == before.mutation_version + 1
+
+    @pytest.mark.parametrize("response", ["invalid json", None])
+    def test_late_failure_does_not_dirty_a_newer_success(self, backend: Any, response: str | None) -> None:
+        from ydsz_memory import Memory
+        from ydsz_memory.pipeline.page import regenerate_page
+        from ydsz_memory.ports.llm._protocol import LLMClientError
+        from ydsz_memory.ports.llm.mock import MockLLMClient
+
+        memory = Memory(namespace="page_race", backend=backend)
+        _, entity, _ = memory.create_atom("Atlas uses SQLite", entity_name="Atlas", entity_type="Project")
+        good = json.dumps({"headline": "newer", "summary_markdown": "newer body", "topics": []})
+        expected: list[EntityPage] = []
+
+        class LateFailureModel:
+            def call_llm(self, prompt: str, **kwargs: Any) -> str:
+                assert regenerate_page(memory, entity.id, llm=MockLLMClient(default_response=good)).success
+                page = memory.get_entity_page(entity.id)
+                assert page is not None
+                expected.append(page)
+                if response is None:
+                    raise LLMClientError("late model failure")
+                return response
+
+        result = regenerate_page(memory, entity.id, llm=LateFailureModel())
+        assert not result.success
+        assert memory.get_entity_page(entity.id) == expected[0]
+        assert not expected[0].dirty
 
 
 class TestEntityPageParity:
@@ -1445,3 +2162,902 @@ class TestMemoryNodeParity:
         )
         assert backend.delete_node("root", cascade=True) is True
         assert backend.get_node("branch") is None
+
+
+class TestEntityIdentityAndRecall:
+    def test_typed_writes_and_ambiguous_legacy_owners(self, backend: Any) -> None:
+        from dataclasses import replace
+
+        from ydsz_memory import Memory
+        from ydsz_memory.pipeline.promotion import PromotionWorker
+        from ydsz_memory.pipeline.promotion.checks import check_entity
+        from ydsz_memory.pipeline.promotion.fallback import run_fallback_pass
+
+        memory = Memory(namespace="entities", backend=backend)
+        project_atom, project, _ = memory.create_atom("发布在下周", entity_name="青禾", entity_type="Project")
+        _, person, _ = memory.create_atom("下周入职", entity_name="青禾", entity_type="Person")
+        assert project.id != person.id and memory.find_entity_by_alias("青禾") is None
+        candidate = memory.get_candidate(project_atom.candidate_id)
+        assert candidate is not None
+        assert check_entity(candidate, resolver=memory).entity_id == project.id
+        assert check_entity(replace(candidate, subject_entity_type="Person"), resolver=memory).entity_id == person.id
+        assert memory.find_entity_by_name("青禾") is None
+        assert memory.find_entity_by_name("青禾", entity_type="Person").id == person.id
+        twin = replace(project, id="other-project")
+        memory.add_entity(twin)
+        assert memory.find_entity_by_name("青禾", entity_type="Project") is None
+        with pytest.raises(ValueError, match="ambiguous"):
+            memory.create_atom("增加一个副本", entity_name="青禾", entity_type="Project")
+        pending = replace(candidate, id="pending", status="pending", assertion="增加一个副本", target_entity_id=None)
+        memory.add_candidate(pending)
+        decision = PromotionWorker(memory).promote([pending])
+        assert decision.needs_review == 1
+        pending = memory.get_candidate("pending")
+        assert pending is not None
+        stale = datetime.now(UTC) - timedelta(days=10)
+        memory.update_candidate_status(pending.id, status="needs_review", decided_at=stale)
+        run_fallback_pass(memory)
+        assert memory.get_candidate("pending").status == "needs_review"
+        with pytest.raises(ValueError, match="candidate type"):
+            PromotionWorker(memory).approve(pending, entity_id=person.id)
+        approved = PromotionWorker(memory).approve(pending, entity_id=twin.id)
+        assert approved.atom is not None and approved.atom.entity_id == twin.id
+        assert memory.get_atom(project_atom.id).entity_id == project.id
+
+    def test_longest_known_name_and_cross_entity_evidence(self, backend: Any) -> None:
+        from ydsz_memory import Memory
+        from ydsz_memory.pipeline.recall import recall_for_prompt
+
+        memory = Memory(namespace="entities", backend=backend)
+        base, _, _ = memory.create_atom("采购预算为三万元", entity_name="星河", entity_type="Project")
+        plus, project, _ = memory.create_atom("采购预算为五万元", entity_name="星河二期", entity_type="Project")
+        memory.add_alias(Alias("云帆", project.id, "Project", "user", datetime.now(UTC)))
+        other, _, _ = memory.create_atom("星河二期的交接材料归档在蓝柜", entity_name="小林", entity_type="Person")
+        for i in range(21):
+            memory.create_atom(f"巡检批次 {i} 已归档", entity_id=project.id)
+
+        def ids(q: str) -> list[str]:
+            return [s.source_id for s in recall_for_prompt(memory, q).snippets]
+
+        assert ids("星河二期的采购预算是多少") == [plus.id]
+        assert ids("星河的采购预算是多少") == [base.id]
+        assert plus.id in ids("云帆采购预算")
+        assert other.id in ids("星河二期交接材料在哪")
+        assert other.id not in ids("星河的交接材料在哪")
+        assert other.id in ids("交接材料")
+        classic, _, _ = memory.create_atom("维护窗口在周一", entity_name="Hermes", entity_type="Project")
+        lite, _, _ = memory.create_atom("维护窗口在周二", entity_name="Hermes Lite", entity_type="Project")
+        v2, _, _ = memory.create_atom("维护窗口在周三", entity_name="Hermes2", entity_type="Project")
+        assert ids("Hermes 的维护窗口") == [classic.id]
+        assert ids("Hermes Lite的维护窗口") == [lite.id]
+        assert ids("Hermes2的维护窗口") == [v2.id]
+
+    def test_similar_name_candidates_match_a_literal_prefix(self, backend: Any) -> None:
+        subject = _make_entity(id="subject", canonical_name="_Hermes")
+        backend.save_entity(subject)
+        for name in ("_Hermes2", "_\U0010ffff", "Other"):
+            backend.save_entity(_make_entity(id=name, canonical_name=name))
+
+        candidates = backend.similar_name_candidates(subject, "_", limit=32)
+        assert {entity.canonical_name for entity in candidates} == {"_Hermes2", "_\U0010ffff"}
+
+    def test_background_entity_review_has_durable_evidence(self, backend: Any) -> None:
+        from dataclasses import replace
+
+        from ydsz_memory import Memory, MemoryService
+        from ydsz_memory.pipeline.lifecycle.dreaming import run_entity_dreaming
+
+        memory = Memory(namespace="entities", backend=backend)
+        atom, project, _ = memory.create_atom("我们内部把Hermes叫信使。", entity_name="Hermes", entity_type="Project")
+        memory.create_atom("测试发布", entity_name="Hermes2", entity_type="Project")
+        _, person, _ = memory.create_atom("明天入职", entity_name="青禾", entity_type="Person")
+        memory.add_atom(replace(atom, id="legacy-wrong", entity_id=person.id))
+        MemoryService(memory).review_new_memory()
+        findings = memory.list_journal(action="entity_review")
+        assert {"alias_declaration", "similar_name", "assignment_mismatch"} <= {r.note for r in findings}
+        suggestion = next(r for r in findings if r.note == "alias_declaration")
+        assert suggestion.target_entity_id == project.id and suggestion.target_atom_id == atom.id
+        assert suggestion.after["alias"] == "信使" and suggestion.after["quote_event_id"] == atom.quote_event_id
+        for _ in range(6):
+            run_entity_dreaming(memory, limit=1)
+        assert {r.id for r in memory.list_journal(action="entity_review")} == {r.id for r in findings}
+        assert memory.get_atom("legacy-wrong").entity_id == person.id
+        assert memory.find_entity_by_alias("信使") is None
+
+
+@pytest.fixture
+def deterministic_recall(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These are storage/lexical assertions. Exercise the real database reads
+    # even if a scheduled worker or database takes longer than an interactive turn.
+    from ydsz_memory.pipeline.recall import multi_source
+    from ydsz_memory.pipeline.recall.timeout import Stopwatch
+
+    monkeypatch.setattr(Stopwatch, "elapsed_ms", property(lambda _: 0))
+    monkeypatch.setattr(multi_source, "with_deadline", lambda search, **_: search())
+
+
+@pytest.mark.usefixtures("deterministic_recall")
+class TestRecallAdmission:
+    @pytest.fixture
+    def memory(self, backend: Any) -> Memory:
+        return Memory(namespace="admission", backend=backend)
+
+    def test_rejected_atoms_do_not_take_entity_slots(self, memory: Memory) -> None:
+        from ydsz_memory.pipeline.recall import recall_for_prompt
+
+        good, owner, _ = memory.create_atom("Amber zinnia signoff.", entity_name="Atlas", importance="low")
+        for text in ("Amber paperwork.", "Amber weekly check.", "Amber status."):
+            memory.create_atom(text, entity_id=owner.id, importance="high")
+        result = recall_for_prompt(memory, "amber zinnia", min_token_coverage=1, weights=(0, 1, 0, 0, 0))
+        assert [s.source_id for s in result.snippets] == [good.id]
+
+    def test_rejected_near_duplicate_does_not_suppress_eligible_atom(self, memory: Memory) -> None:
+        from ydsz_memory.pipeline.recall import recall_for_prompt
+
+        text = "Amber launch requires signoff by every owner before official release"
+        _, owner, _ = memory.create_atom(text, entity_name="Atlas", importance="high")
+        good, _, _ = memory.create_atom(text + " zinnia", entity_id=owner.id, importance="low")
+        result = recall_for_prompt(memory, "amber zinnia", min_token_coverage=1, weights=(0, 1, 0, 0, 0))
+        assert [s.source_id for s in result.snippets] == [good.id]
+
+    @pytest.mark.parametrize("quoted", [False, True])
+    def test_only_eligible_atoms_block_raw_fallback(self, memory: Memory, quoted: bool) -> None:
+        from ydsz_memory.pipeline.recall import recall_for_prompt
+
+        raw = memory.add_raw("Amber zinnia signoff is Friday.", session_id="history", event_type="user_message")
+        if quoted:
+            memory.add_entity(_make_entity())
+            atom = _make_atom(
+                assertion="Amber ledger.", raw_event_ids=[raw.id], quote_event_id=raw.id, verbatim_quote=raw.content
+            )
+            memory.add_atom(atom)
+        else:
+            atom, _, _ = memory.create_atom("Amber ledger.", entity_name="Ledger")
+        args = {"min_token_coverage": 1.0, "atom_only": False}
+        assert [s.source_id for s in recall_for_prompt(memory, "amber zinnia", **args).snippets] == [raw.id]
+        assert not recall_for_prompt(memory, "amber zinnia", session_id="history", **args).snippets
+        assert not recall_for_prompt(memory, "amber zinnia", min_token_coverage=1).snippets
+        assert [s.source_id for s in recall_for_prompt(memory, "amber", **args).snippets] == [atom.id]
+
+    def test_resolved_project_name_and_alias_supply_scope(self, memory: Memory) -> None:
+        from ydsz_memory import MemoryService
+
+        atom, owner, _ = memory.create_atom("Invoices require approval.", entity_name="Fjord", entity_type="Project")
+        memory.add_alias(Alias("fjord-team", owner.id, "Project", "user", owner.created_at))
+        memory.create_atom("Invoices require a receipt.", entity_name="Beacon", entity_type="Project")
+        service = MemoryService(memory)
+        for query in ("Fjord", "fjord-team", "Fjord invoices"):
+            assert [s.source_id for s in service.recall(query, min_token_coverage=1).snippets] == [atom.id]
+        assert not service.recall("Fjord invoices cobalt", min_token_coverage=1).snippets
+
+    @pytest.mark.parametrize("query", ["port 8088", "端口8088", "8088"])
+    def test_exact_coverage_counts_numeric_ports(self, memory: Memory, query: str) -> None:
+        from ydsz_memory import MemoryService
+
+        good, _, _ = memory.create_atom("Service port 8088 / 端口8088.", entity_name="Web")
+        memory.create_atom("Service port 5432 / 端口5432.", entity_name="Storage")
+        hits = MemoryService(memory).recall(query, min_token_coverage=1).snippets
+        assert [s.source_id for s in hits] == [good.id]
+
+    @pytest.mark.parametrize(("first", "second"), [(1, 5), (5, 1)])
+    def test_cached_limit_agrees_with_fresh_recall(self, memory: Memory, first: int, second: int) -> None:
+        from ydsz_memory.pipeline.recall import recall_for_prompt
+        from ydsz_memory.pipeline.recall.cache import RecallCache
+
+        memory.create_atom("Amber invoice approval.", entity_name="Finance")
+        memory.create_atom("Amber deploy freeze.", entity_name="Engineering")
+        cache = RecallCache()
+        initial = recall_for_prompt(memory, "amber", thread_id="t", limit=first, cache=cache)
+        reused = recall_for_prompt(memory, "amber", thread_id="t", limit=second, cache=cache)
+        fresh = recall_for_prompt(memory, "amber", thread_id="t", limit=second, cache=RecallCache())
+        assert len(initial.snippets) == min(first, 2)
+        assert len(fresh.snippets) == min(second, 2)
+        assert reused == fresh
+
+
+@pytest.mark.usefixtures("deterministic_recall")
+class TestLexicalFieldRecall:
+    def test_only_returns_numbers_for_the_queried_project_and_role(self, backend: Any) -> None:
+        from dataclasses import replace
+
+        from ydsz_memory import Memory, MemoryService
+
+        memory = Memory(namespace="contacts", backend=backend)
+        service = MemoryService(memory)
+        signer, alder, _ = memory.create_atom(
+            "签字人是小周，电话是 010-55501234。", entity_name="青杉", entity_type="Project"
+        )
+        memory.create_atom("负责人电话暂缺，工单号为 12345678。", entity_id=alder.id)
+        owner, _, _ = memory.create_atom("牵头人的手机号为 13800001234。", entity_name="白桦", entity_type="Project")
+        memory.add_atom(replace(signer, id="tag-no-value", assertion="小周负责验收。", search_terms=["负责人电话"]))
+        cross, _, _ = memory.create_atom(
+            "青杉完成验收。白桦项目负责人的座机是 010-55504321。", entity_name="联络员", entity_type="Person"
+        )
+
+        def hits(question: str) -> set[str]:
+            return {s.source_id for s in service.recall(question).snippets}
+
+        assert hits("青杉的负责人电话是多少") == set()
+        assert hits("青杉的签字人电话是多少") == {signer.id}
+        assert hits("白桦的负责人电话是多少") == {owner.id, cross.id}
+        assert not hits("白桦的法务部电话是多少")
+
+        actual, _, _ = memory.create_atom("项目经理是小郑，联系电话是 +86 10 5550 6789。", entity_id=alder.id)
+        assert hits("青杉的责任人手机号是多少") == {actual.id}
+        assert hits("联系青杉的责任人要拨哪个号码") == {actual.id}
+        mail, _, _ = memory.create_atom("客服邮箱是 help@example.test。", entity_id=alder.id)
+        assert hits("青杉的服务台邮箱是什么") == {mail.id}
+        assert not hits("青杉的负责人邮箱是什么")
+
+    def test_paraphrases_retain_subject_units_and_document_type(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+
+        memory = Memory(namespace="fields", backend=backend)
+        service = MemoryService(memory)
+        size, project, _ = memory.create_atom("单个附件不得超过 48 MiB。", entity_name="雨燕", entity_type="Project")
+        count, _, _ = memory.create_atom("一次最多上传三个文件。", entity_id=project.id)
+        backup, _, _ = memory.create_atom("备份将在七天后删除。", entity_id=project.id)
+        memory.create_atom("运行记录每七天巡检一次。", entity_id=project.id)
+        monthly, _, _ = memory.create_atom("月报统一使用 CSV。", entity_id=project.id)
+        memory.create_atom("周报由行政组归档。", entity_id=project.id)
+        memory.create_atom("附件上限是 200 MB。", entity_name="苍鹭", entity_type="Project")
+
+        def hits(question: str) -> set[str]:
+            return {s.source_id for s in service.recall(question).snippets}
+
+        assert hits("雨燕上传的文件可以多大") == {size.id}
+        assert hits("雨燕的备份保存多长时间") == {backup.id}
+        assert hits("雨燕的日志会保留几周") == set()
+        assert hits("雨燕每月工作汇总是什么格式") == {monthly.id}
+        assert hits("雨燕每周小结应该用什么格式") == set()
+        assert count.id in hits("雨燕一次最多上传几个文件")
+
+    def test_log_compound_survives_more_than_one_candidate_pool(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+
+        memory = Memory(namespace="retention", backend=backend)
+        fact, project, _ = memory.create_atom("服务日志保留四十天。", entity_name="银杏", entity_type="Project")
+        for i in range(45):
+            memory.create_atom(f"日志巡检的第{i}批记录已核对。", entity_id=project.id)
+        result = MemoryService(memory).recall("银杏的运行记录留存多少天")
+        assert [s.source_id for s in result.snippets] == [fact.id]
+
+    def test_extracted_paraphrase_is_an_index_key_only(self, backend: Any) -> None:
+        from ydsz_memory import Memory, MemoryService
+        from ydsz_memory.pipeline.extractor import CandidateExtractor
+        from ydsz_memory.pipeline.promotion import PromotionWorker
+        from ydsz_memory.ports.llm.mock import MockLLMClient
+
+        memory = Memory(namespace="phrases", backend=backend)
+        service = MemoryService(memory)
+        raw = memory.add_raw("红色标签的工单先处理。", event_type="user_message")
+        item = {
+            "title": "工单优先级",
+            "candidate_type": "Decision",
+            "assertion": raw.content,
+            "verbatim_quote": raw.content,
+            "quote_event_id": raw.id,
+            "source_refs": [raw.id],
+            "subject": {"name": "榆树", "entity_type": "Project"},
+            "confidence": "high",
+            "importance": "high",
+            "recommended_action": "promote",
+            "search_phrases": ["榆树", "故障分诊", "故障分诊", "55512345", "队列顺序", "紧急分流", "第四条忽略"],
+        }
+        model = MockLLMClient(default_response=json.dumps({"candidates": [item]}, ensure_ascii=False))
+        result = CandidateExtractor(llm=model).extract([raw])
+        assert result.llm_calls == 1
+        memory.add_candidate(result.candidates[0])
+        decision = PromotionWorker(memory).promote_pending().decisions[0]
+        atom = decision.atom
+        assert atom is not None and atom.search_terms == ["榆树", "故障分诊", "队列顺序", "紧急分流"]
+        hits = service.recall("故障分诊").snippets
+        assert [(s.source_id, s.text) for s in hits] == [(atom.id, raw.content)]
+        assert memory.find_entity_by_alias("故障分诊") is None
+        corrected = memory.replace_atom(atom.id, assertion="表单现已统一归档。")
+        assert corrected is not None and corrected.search_terms == ["榆树"]
+        assert service.recall("故障分诊").snippets == []
+        assert len(model.calls) == 1
+
+
+def test_codex_reconciles_only_durable_evidence(backend: Any) -> None:
+    from dataclasses import replace
+
+    from ydsz_memory import Memory
+    from ydsz_memory.pipeline.promotion import PromotionWorker
+    from ydsz_memory.types import CodexFact
+
+    memory = Memory(namespace="review", backend=backend)
+
+    def fact(text: str, assertion: str, *, quote: str | None = None, **kwargs: Any) -> CodexFact:
+        event = memory.add_raw(
+            text,
+            event_type="user_message",
+            host="codex",
+            user="writer",
+            session_id="codex:one",
+            payload={"turn_id": text, "codex_review": True},
+        )
+        return CodexFact(
+            event.id, "Preference", assertion, quote or text, scope="user", aspect="report language", **kwargs
+        )
+
+    def submit(item: CodexFact) -> list[Any]:
+        return memory.propose_codex_facts([item], caller="writer")
+
+    a = fact("我平时看中文周报。", "用户习惯阅读中文版周报。", value="中文")
+    [draft] = submit(a)
+    b = fact("周报我一直看中文的。", "用户习惯于阅读中文周报。", value="中文", relation="repeat", target_id=draft.id)
+    assert submit(b)[0].id == submit(b)[0].id == draft.id
+    assert memory.get_candidate(draft.id).raw_event_ids == [a.event_id, b.event_id]
+    assert memory.related_codex_facts("someone_else", [a.quote]) == []
+    decided = PromotionWorker(memory).approve(memory.get_candidate(draft.id))
+    atom = decided.atom
+    assert atom is not None and len(atom.raw_event_ids) == 2
+    c = fact("我仍然要中文周报。", "用户持续选择中文版周报。", value="中文", relation="repeat", target_id=atom.id)
+    assert submit(c)[0].id == draft.id
+    assert memory.get_atom(atom.id).raw_event_ids == [a.event_id, b.event_id, c.event_id]
+    for temporary in ("这次周报改用英文，下次照旧。", "以后周报能不能用英文？"):
+        assert submit(fact(temporary, "用户要求英文周报。", quote="英文", relation="change", target_id=atom.id)) == []
+    assert (
+        submit(
+            fact(
+                "这次用日语，以后我的周报默认用中文。",
+                "用户长期选择中文周报。",
+                quote="以后我的周报默认用中文",
+                value="中文",
+                relation="repeat",
+                target_id=atom.id,
+            )
+        )[0].id
+        == draft.id
+    )
+    delayed = fact(
+        "以后我的周报改用法语。", "用户之后选择法语周报。", value="法语", relation="change", target_id=atom.id
+    )
+    uncertain = fact(
+        "我可能更喜欢英文周报。", "用户可能偏好阅读英文周报。", value="英文", relation="change", target_id=atom.id
+    )
+    assert submit(uncertain)[0].status == "conflict" and memory.get_atom(atom.id).deprecated_at is None
+    change = fact(
+        "以后我的周报改用英文。", "用户今后的周报采用英语。", value="英文", relation="change", target_id=atom.id
+    )
+    [changed] = submit(change)
+    assert changed.status == "promoted"
+    [live] = memory.list_atoms()
+    assert live.assertion == changed.assertion and live.quote_event_id == change.event_id
+    assert memory.get_atom(atom.id).superseded_by == live.id
+    assert submit(change)[0].id == changed.id
+    assert submit(b)[0].id == draft.id  # replay cannot resurrect a superseded value
+    wrong_scope = replace(
+        fact("以后甲组周报改用法语。", "甲组将改发法语周报。", value="法语", relation="change", target_id=live.id),
+        scope="甲组",
+    )
+    assert submit(wrong_scope)[0].status == "conflict"
+    assert [x.id for x in memory.list_atoms()] == [live.id]
+    stale = memory.get_candidate(submit(uncertain)[0].id)
+    with pytest.raises(ValueError, match="since changed"):
+        PromotionWorker(memory).approve(stale)
+    assert "codex_target" not in submit(wrong_scope)[0].payload
+    assert submit(delayed)[0].status == "conflict" and memory.get_atom(live.id).deprecated_at is None
+    manual = memory.store("用户偏好纯文字的周报版式。", metadata={"caller": "writer"})
+    owned = memory.related_codex_facts("writer", ["周报版式"])
+    assert manual.atom_id in {row["target_id"] for row in owned}
+    assert not memory.related_codex_facts("someone_else", ["周报版式"])
+    edited = memory.replace_atom(live.id, assertion="用户的周报改用双语。")
+    assert edited is not None
+    [matching] = [r for r in memory.related_codex_facts("writer", ["双语周报"]) if r["target_id"] == edited.id]
+    assert matching["value"] is None and matching["assertion"] == edited.assertion
+    independent = PromotionWorker(memory).approve(submit(wrong_scope)[0]).atom
+    assert independent is not None and memory.get_atom(edited.id).deprecated_at is None
+
+
+class TestLifecycleGcParity:
+    """Lifecycle GC runs identically on SQLite and PostgreSQL."""
+
+    def test_episode_evidence_survives_orphan_gc(self, backend: Any) -> None:
+        from ydsz_memory.pipeline.lifecycle import run_gc
+
+        memory = Memory(namespace=backend._ns, backend=backend)
+        old = _now() - timedelta(days=200)
+        ids = ("quote-only", "list-only", "also-listed", "orphan")
+        memory.add_raw_batch([_make_raw(id=key, timestamp=old, content=key) for key in ids])
+        memory.add_episodes([_make_episode(quote_event_id=ids[0], raw_event_ids=list(ids[1:3]))])
+
+        assert run_gc(memory, dry_run=True).orphan_raw_events_deleted == 1
+        assert memory.get_raw("orphan") is not None
+        assert run_gc(memory).orphan_raw_events_deleted == 1
+        assert memory.get_raw("orphan") is None
+        for key in ids[:3]:
+            assert memory.get_raw(key).content == key
+        assert run_gc(memory).total_deleted == 0
+
+    def test_deprecate_unlinks_leaf_in_same_transaction(self, backend: Any) -> None:
+        memory = Memory(namespace=backend._ns, backend=backend)
+        leaf = memory.store("retired fact", topic="architecture")
+        live = memory.store("live fact", topic="architecture")
+        with pytest.raises(RuntimeError, match="rollback"), backend.transaction():
+            assert memory.deprecate_atom(leaf.atom_id)
+            assert memory.get(leaf.id) is None
+            raise RuntimeError("rollback")
+        assert memory.get(leaf.id).content == "retired fact"
+        assert memory.get_atom(leaf.atom_id).deprecated_at is None
+        assert memory.deprecate_atom(leaf.atom_id)
+        assert not memory.deprecate_atom(leaf.atom_id)
+        assert memory.get_atom(leaf.atom_id).deprecated_at is not None
+        assert memory.get(leaf.id) is None
+        assert backend.get_node_by_atom_id(leaf.atom_id) is None
+        assert leaf.id not in {n.id for n in backend.get_children(leaf.parent_id)}
+        assert {n.id for n in memory.get_tree() if n.level == "leaf"} == {live.id}
+
+    def test_gc_repairs_legacy_leaves_in_batches(self, backend: Any) -> None:
+        from dataclasses import replace
+
+        from ydsz_memory.pipeline.lifecycle import run_gc
+
+        memory = Memory(namespace=backend._ns, backend=backend)
+        live = memory.store("still active")
+        old = _now() - timedelta(days=200)
+        memory.add_atom(_make_atom(id="archived", deprecated_at=old))
+        # Recreate a pre-fix store, including leaves whose atoms were already purged.
+        for atom_id in ("archived", "missing-1", "missing-2"):
+            if backend.get_node_by_atom_id(atom_id) is None:
+                backend.save_node(replace(live, id=atom_id, atom_id=atom_id))
+
+        before = {n.id for n in memory.get_tree()}
+        preview = run_gc(memory, dry_run=True, max_rows_per_pass=1)
+        assert preview.stale_leaves_deleted == 1
+        assert before == {n.id for n in memory.get_tree()}
+        with pytest.raises(RuntimeError, match="rollback"), backend.transaction():
+            run_gc(memory, max_rows_per_pass=1)
+            raise RuntimeError("rollback")
+        assert before == {n.id for n in memory.get_tree()}
+        assert memory.get_atom("archived") is not None
+        first = run_gc(memory, max_rows_per_pass=1)
+        assert first.deprecated_atoms_deleted == 1
+        assert backend.get_node_by_atom_id("archived") is None
+        for _ in range(3):
+            run_gc(memory, max_rows_per_pass=1)
+        assert {n.id for n in memory.get_tree() if n.level == "leaf"} == {live.id}
+        assert run_gc(memory).total_deleted == 0
+
+    def test_gc_deletes_expired_and_keeps_recent_and_referenced(self, backend: Any) -> None:
+        from ydsz_memory.pipeline.lifecycle import run_gc
+
+        memory = Memory(namespace=backend._ns, backend=backend)
+        now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        old_cand = now - timedelta(days=60)
+        old_atom = now - timedelta(days=120)
+        old_raw = now - timedelta(days=200)
+        old_journal = now - timedelta(days=30)
+        recent = now - timedelta(days=1)
+
+        memory.add_raw_batch(
+            [
+                _make_raw(id="r-orphan-old", timestamp=old_raw, content="orphan-gc-marker-xyz"),
+                _make_raw(id="r-orphan-recent", timestamp=recent, content="recent-raw-keep"),
+                _make_raw(id="r-atom-quote", timestamp=old_raw, content="atom-quote-keep"),
+                _make_raw(id="r-atom-extra", timestamp=old_raw, content="atom-extra-keep"),
+                _make_raw(id="r-cand-quote", timestamp=old_raw, content="cand-quote-keep"),
+                _make_raw(id="r-cand-extra", timestamp=old_raw, content="cand-extra-keep"),
+            ]
+        )
+        memory.add_candidate(
+            _make_candidate(
+                id="c-rejected-old",
+                status="rejected",
+                raw_event_ids=["r-orphan-old"],
+                quote_event_id="r-orphan-old",
+                assertion="expired-rejected-marker-xyz",
+                created_at=old_cand,
+                decided_at=old_cand,
+            )
+        )
+        memory.add_candidate(
+            _make_candidate(
+                id="c-rejected-recent",
+                status="rejected",
+                raw_event_ids=["r-cand-extra"],
+                quote_event_id="r-cand-quote",
+                assertion="recent-rejected-keep",
+                created_at=recent,
+                decided_at=recent,
+            )
+        )
+        memory.add_candidate(
+            _make_candidate(
+                id="c-pending-old",
+                status="pending",
+                raw_event_ids=[],
+                quote_event_id="r-cand-quote",
+                assertion="old-pending-keep",
+                created_at=old_cand,
+                decided_at=None,
+            )
+        )
+        memory.add_atom(
+            _make_atom(
+                id="a-deprecated-old",
+                raw_event_ids=["r-orphan-old"],
+                quote_event_id="r-orphan-old",
+                assertion="expired-atom-marker-xyz",
+                occurred_at=old_atom,
+                created_at=old_atom,
+                superseded_by="a-active-old",
+                deprecated_at=old_atom,
+            )
+        )
+        memory.add_atom(
+            _make_atom(
+                id="a-deprecated-recent",
+                raw_event_ids=["r-atom-extra"],
+                quote_event_id="r-atom-quote",
+                assertion="recent-deprecated-keep",
+                occurred_at=recent,
+                created_at=recent,
+                superseded_by="a-active-old",
+                deprecated_at=recent,
+            )
+        )
+        memory.add_atom(
+            _make_atom(
+                id="a-active-old",
+                raw_event_ids=["r-atom-extra"],
+                quote_event_id="r-atom-quote",
+                assertion="active-atom-keep",
+                occurred_at=old_atom,
+                created_at=old_atom,
+                deprecated_at=None,
+            )
+        )
+        memory.append_journal(
+            JournalEntry(id="j-pipe-old-1", timestamp=old_journal, action="extract_run", actor="auto", note="old-1")
+        )
+        memory.append_journal(
+            JournalEntry(id="j-pipe-old-2", timestamp=old_journal, action="page_regen", actor="auto", note="old-2")
+        )
+        memory.append_journal(
+            JournalEntry(id="j-pipe-recent", timestamp=recent, action="extract_run", actor="auto", note="fresh")
+        )
+        memory.append_journal(
+            JournalEntry(id="j-decision-old", timestamp=old_journal, action="promote", actor="user", note="keep")
+        )
+
+        # Dry run counts what would be deleted without modifying any table.
+        # Note: r-orphan-old is still cited by c-rejected-old and a-deprecated-old during dry_run,
+        # so dry_run reports 0 orphan raws until those referencing rows are actually removed.
+        preview = run_gc(memory, dry_run=True, now=now)
+        assert preview.dry_run is True
+        assert preview.rejected_candidates_deleted == 1
+        assert preview.deprecated_atoms_deleted == 1
+        assert preview.orphan_raw_events_deleted == 0
+        assert preview.journal_rows_deleted == 2
+        assert memory.get_candidate("c-rejected-old") is not None
+        assert memory.get_atom("a-deprecated-old") is not None
+        assert memory.get_raw("r-orphan-old") is not None
+        assert len(memory.list_journal(limit=20)) == 4
+
+        # Actual run deletes expired candidate & atom first, making r-orphan-old unreferenced
+        # for sub-pass 3 in the same GC pass.
+        stats = run_gc(memory, dry_run=False, now=now)
+        assert stats.dry_run is False
+        assert stats.rejected_candidates_deleted == 1
+        assert stats.deprecated_atoms_deleted == 1
+        assert stats.orphan_raw_events_deleted == 1
+        assert stats.journal_rows_deleted == 2
+
+        # Verify deleted rows and FTS cleanup.
+        assert memory.get_candidate("c-rejected-old") is None
+        assert memory.get_atom("a-deprecated-old") is None
+        assert memory.get_raw("r-orphan-old") is None
+        assert memory.search_candidates("expired-rejected-marker-xyz") == []
+        assert memory.search_atoms("expired-atom-marker-xyz") == []
+        assert memory.search_raw("orphan-gc-marker-xyz") == []
+
+        # Verify surviving rows.
+        assert memory.get_candidate("c-rejected-recent") is not None
+        assert memory.get_candidate("c-pending-old") is not None
+        assert memory.get_atom("a-deprecated-recent") is not None
+        assert memory.get_atom("a-active-old") is not None
+        for keep_raw in ("r-orphan-recent", "r-atom-quote", "r-atom-extra", "r-cand-quote", "r-cand-extra"):
+            assert memory.get_raw(keep_raw) is not None, f"expected {keep_raw} to survive GC"
+        assert {j.id for j in memory.list_journal(limit=20)} == {"j-pipe-recent", "j-decision-old"}
+
+        # Idempotent second pass deletes nothing.
+        second = run_gc(memory, dry_run=False, now=now)
+        assert second.total_deleted == 0
+
+    def test_gc_does_not_starve_old_rows_behind_newer_entries(self, backend: Any) -> None:
+        from ydsz_memory.pipeline.lifecycle import run_gc
+
+        memory = Memory(namespace=backend._ns, backend=backend)
+        now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        old_cand = now - timedelta(days=60)
+        old_atom = now - timedelta(days=120)
+        recent = now - timedelta(days=1)
+
+        # Insert old expired rows first, then more newer/active rows than max_rows_per_pass.
+        for i in range(2):
+            memory.add_candidate(
+                _make_candidate(
+                    id=f"c-old-{i}",
+                    status="rejected",
+                    created_at=old_cand + timedelta(seconds=i),
+                    decided_at=old_cand + timedelta(seconds=i),
+                )
+            )
+            memory.add_atom(
+                _make_atom(
+                    id=f"a-old-{i}",
+                    occurred_at=old_atom + timedelta(seconds=i),
+                    created_at=old_atom + timedelta(seconds=i),
+                    deprecated_at=old_atom + timedelta(seconds=i),
+                )
+            )
+        for i in range(6):
+            memory.add_candidate(
+                _make_candidate(
+                    id=f"c-new-{i}",
+                    status="rejected",
+                    created_at=recent + timedelta(seconds=i),
+                    decided_at=recent + timedelta(seconds=i),
+                )
+            )
+            memory.add_atom(
+                _make_atom(
+                    id=f"a-live-{i}",
+                    occurred_at=recent + timedelta(seconds=i),
+                    created_at=recent + timedelta(seconds=i),
+                    deprecated_at=None,
+                )
+            )
+
+        stats = run_gc(memory, max_rows_per_pass=3, now=now)
+        assert stats.rejected_candidates_deleted == 2
+        assert stats.deprecated_atoms_deleted == 2
+        for i in range(2):
+            assert memory.get_candidate(f"c-old-{i}") is None
+            assert memory.get_atom(f"a-old-{i}") is None
+        for i in range(6):
+            assert memory.get_candidate(f"c-new-{i}") is not None
+            assert memory.get_atom(f"a-live-{i}") is not None
+
+    def test_gc_respects_max_rows_cap_and_include_orphan_raw_flag(self, backend: Any) -> None:
+        from ydsz_memory.pipeline.lifecycle import run_gc
+
+        memory = Memory(namespace=backend._ns, backend=backend)
+        now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        old = now - timedelta(days=200)
+
+        for i in range(5):
+            ts = old + timedelta(seconds=i)
+            memory.add_raw_batch([_make_raw(id=f"r-{i}", timestamp=ts, content=f"raw-{i}")])
+            memory.add_candidate(
+                _make_candidate(
+                    id=f"c-{i}",
+                    status="rejected",
+                    raw_event_ids=[],
+                    quote_event_id="",
+                    created_at=ts,
+                    decided_at=ts,
+                )
+            )
+            memory.add_atom(
+                _make_atom(
+                    id=f"a-{i}",
+                    raw_event_ids=[],
+                    quote_event_id="",
+                    occurred_at=ts,
+                    created_at=ts,
+                    deprecated_at=ts,
+                )
+            )
+            memory.append_journal(
+                JournalEntry(id=f"j-{i}", timestamp=ts, action="extract_run", actor="auto", note=f"n-{i}")
+            )
+
+        first = run_gc(memory, max_rows_per_pass=2, include_orphan_raw=False, now=now)
+        assert first.rejected_candidates_deleted == 2
+        assert first.deprecated_atoms_deleted == 2
+        assert first.orphan_raw_events_deleted == 0
+        assert first.journal_rows_deleted == 2
+
+        second = run_gc(memory, max_rows_per_pass=2, include_orphan_raw=True, now=now)
+        assert second.rejected_candidates_deleted == 2
+        assert second.deprecated_atoms_deleted == 2
+        assert second.orphan_raw_events_deleted == 2
+        assert second.journal_rows_deleted == 2
+
+    def test_gc_orphan_raw_short_circuits_when_no_expired_rows(self, backend: Any) -> None:
+        from ydsz_memory.pipeline.lifecycle import run_gc
+
+        memory = Memory(namespace=backend._ns, backend=backend)
+        now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        recent = now - timedelta(days=1)
+        memory.add_raw_batch([_make_raw(id="r-recent-only", timestamp=recent, content="fresh")])
+        memory.add_atom(
+            _make_atom(
+                id="a-recent-only",
+                raw_event_ids=["r-recent-only"],
+                quote_event_id="r-recent-only",
+                occurred_at=recent,
+                created_at=recent,
+            )
+        )
+
+        assert run_gc(memory, orphan_raw_days=180, dry_run=True, now=now).orphan_raw_events_deleted == 0
+        assert run_gc(memory, orphan_raw_days=180, dry_run=False, now=now).orphan_raw_events_deleted == 0
+        assert memory.get_raw("r-recent-only") is not None
+
+    def test_gc_orphan_raw_does_not_hydrate_rows(self, backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ydsz_memory.pipeline.lifecycle import run_gc
+
+        memory = Memory(namespace=backend._ns, backend=backend)
+        now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        old = now - timedelta(days=200)
+        memory.add_raw_batch([_make_raw(id="r-blob", timestamp=old, content="x" * 2000, payload={"blob": "y" * 2000})])
+
+        def boom(*_args: object, **_kwargs: object) -> list[object]:
+            raise AssertionError("orphan GC must not hydrate full raw rows")
+
+        monkeypatch.setattr(memory, "list_raw", boom)
+        stats = run_gc(memory, orphan_raw_days=180, now=now)
+        assert stats.orphan_raw_events_deleted == 1
+        assert memory.get_raw("r-blob") is None
+
+    def test_gc_rolls_back_inside_explicit_transaction(self, backend: Any) -> None:
+        from ydsz_memory.pipeline.lifecycle import run_gc
+
+        memory = Memory(namespace=backend._ns, backend=backend)
+        now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        old = now - timedelta(days=200)
+        memory.add_raw_batch([_make_raw(id="r-tx", timestamp=old, content="tx-raw")])
+        memory.add_candidate(
+            _make_candidate(
+                id="c-tx",
+                status="rejected",
+                raw_event_ids=[],
+                quote_event_id="",
+                created_at=old,
+                decided_at=old,
+            )
+        )
+
+        with pytest.raises(RuntimeError, match="abort-gc-tx"), backend.transaction():
+            stats = run_gc(memory, now=now)
+            assert stats.rejected_candidates_deleted == 1
+            assert stats.orphan_raw_events_deleted == 1
+            raise RuntimeError("abort-gc-tx")
+
+        # Rollback restores deleted rows and leaves connection healthy for further writes.
+        assert memory.get_raw("r-tx") is not None
+        assert memory.get_candidate("c-tx") is not None
+        follow_up = memory.add_raw("after rollback write", event_type="manual")
+        assert memory.get_raw(follow_up.id) is not None
+
+    def test_idle_maintenance_runs_gc_on_backend(self, backend: Any) -> None:
+        from ydsz_memory.pipeline.lifecycle.maintenance import run_idle_maintenance
+
+        memory = Memory(namespace=backend._ns, backend=backend)
+        old = datetime(2020, 1, 1, tzinfo=UTC)
+        memory.add_candidate(
+            _make_candidate(
+                id="c-idle-old",
+                status="rejected",
+                raw_event_ids=[],
+                quote_event_id="",
+                created_at=old,
+                decided_at=old,
+            )
+        )
+        memory.append_journal(
+            JournalEntry(id="j-idle-old", timestamp=old, action="extract_run", actor="auto", note="stale")
+        )
+
+        stats = run_idle_maintenance(memory)
+        assert stats.gc_error is None
+        assert stats.gc is not None
+        assert stats.gc.rejected_candidates_deleted == 1
+        assert stats.gc.journal_rows_deleted == 1
+        assert memory.get_candidate("c-idle-old") is None
+
+
+def test_postgres_gc_isolates_namespaces(postgres_dsn: str) -> None:
+    """GC in one PostgreSQL namespace never deletes or reads references from another."""
+    from ydsz_memory.pipeline.lifecycle import run_gc
+    from ydsz_memory.storage.backends.postgres import PostgresMemoryBackend
+
+    ns_a = f"gc_iso_a_{uuid.uuid4().hex[:10]}"
+    ns_b = f"gc_iso_b_{uuid.uuid4().hex[:10]}"
+    be_a = PostgresMemoryBackend(namespace=ns_a, dsn=postgres_dsn)
+    be_b = PostgresMemoryBackend(namespace=ns_b, dsn=postgres_dsn)
+    try:
+        mem_a = Memory(namespace=ns_a, backend=be_a)
+        mem_b = Memory(namespace=ns_b, backend=be_b)
+        now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        old = now - timedelta(days=200)
+
+        # Identical IDs in both namespaces; only ns_b references the shared raw ID.
+        for mem in (mem_a, mem_b):
+            mem.add_raw_batch([_make_raw(id="shared-raw", timestamp=old, content="same-id-raw")])
+            mem.add_candidate(
+                _make_candidate(
+                    id="shared-cand",
+                    status="rejected",
+                    raw_event_ids=[],
+                    quote_event_id="",
+                    created_at=old,
+                    decided_at=old,
+                )
+            )
+            mem.add_atom(
+                _make_atom(
+                    id="shared-dep-atom",
+                    raw_event_ids=[],
+                    quote_event_id="",
+                    occurred_at=old,
+                    created_at=old,
+                    deprecated_at=old,
+                )
+            )
+            mem.append_journal(
+                JournalEntry(id="shared-journal", timestamp=old, action="extract_run", actor="auto", note="old")
+            )
+
+        # An Episode in B must not protect either raw row in A. A stale leaf in A
+        # must not unlink a same-ID leaf in B.
+        for mem in (mem_a, mem_b):
+            mem.add_raw_batch([_make_raw(id=k, timestamp=old) for k in ("ep-quote", "ep-list")])
+            mem.backend.save_node(
+                MemoryNode(
+                    id="legacy",
+                    level="leaf",
+                    atom_id="historical",
+                    parent_id=None,
+                    content="",
+                    topic=None,
+                    conversation_id=None,
+                    created_at=old,
+                    updated_at=old,
+                )
+            )
+        mem_b.add_episodes([_make_episode(quote_event_id="ep-quote", raw_event_ids=["ep-list"])])
+        mem_b.add_atom(
+            _make_atom(
+                id="b-live-atom",
+                raw_event_ids=["shared-raw"],
+                quote_event_id="shared-raw",
+                occurred_at=old,
+                created_at=old,
+                deprecated_at=None,
+            )
+        )
+
+        stats_a = run_gc(mem_a, now=now)
+        assert stats_a.rejected_candidates_deleted == 1
+        assert stats_a.deprecated_atoms_deleted == 1
+        assert stats_a.orphan_raw_events_deleted == 3
+        assert mem_a.get("legacy") is None
+        assert mem_b.get("legacy") is not None
+        assert stats_a.journal_rows_deleted == 1
+
+        # ns_b must remain completely untouched.
+        assert mem_b.get_raw("shared-raw") is not None
+        assert mem_b.get_candidate("shared-cand") is not None
+        assert mem_b.get_atom("shared-dep-atom") is not None
+        assert mem_b.get_atom("b-live-atom") is not None
+        assert len(mem_b.list_journal(limit=10)) == 1
+
+        # Running GC in ns_b keeps shared-raw because b-live-atom references it.
+        stats_b = run_gc(mem_b, now=now)
+        assert stats_b.rejected_candidates_deleted == 1
+        assert stats_b.deprecated_atoms_deleted == 1
+        assert stats_b.orphan_raw_events_deleted == 0
+        assert mem_b.get_raw("ep-quote") and mem_b.get_raw("ep-list")
+        assert stats_b.journal_rows_deleted == 1
+        assert mem_b.get_raw("shared-raw") is not None
+    finally:
+        be_a.purge_namespace()
+        be_b.purge_namespace()
+        be_a.close()
+        be_b.close()

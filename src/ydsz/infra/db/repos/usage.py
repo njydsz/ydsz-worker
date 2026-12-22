@@ -160,6 +160,12 @@ class UsageRepo:
         ts: int | None = None,
     ) -> int:
         """Append one usage row. Returns the new row id."""
+        from ydsz.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("llm_calls_total", int(model_calls))
+        METRICS.inc("llm_tokens_in_total", int(input_tokens))
+        METRICS.inc("llm_tokens_out_total", int(output_tokens))
+
         with self._db.connect() as conn:
             return insert_returning_id(
                 conn,

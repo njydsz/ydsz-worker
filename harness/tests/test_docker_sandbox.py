@@ -6,12 +6,16 @@ import io
 import os
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from langchain_core.messages import ToolMessage
+from langgraph.prebuilt.tool_node import ToolCallRequest
 
 from ydsz_harness.backends import resolve_backend, spec_supports_execution
+from ydsz_harness.middleware.filesystem_guard import FilesystemGuardMiddleware
 
 
 def _tar_bytes(arcname: str, data: bytes) -> bytes:
@@ -85,6 +89,7 @@ class TestMissingDependency:
 
 
 class TestResolveAndLifecycle:
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
     def test_resolve_starts_container(self, tmp_path: Path, mock_docker: Any) -> None:
         _docker_mod, client, container = mock_docker
         backend = resolve_backend(
@@ -307,6 +312,7 @@ class TestEnsureImage:
 
 
 class TestPathMapping:
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
     def test_virtual_root_maps_into_workspace(self, tmp_path: Path, mock_docker: Any) -> None:
         from ydsz_harness.backends.docker_sandbox import DockerSandbox
 
@@ -320,6 +326,8 @@ class TestPathMapping:
         assert sandbox._map_path(".") == root
         assert sandbox._map_path("/") == root
         assert sandbox._map_path("/tmp/x") == f"{root}/tmp/x"
+        assert sandbox.shell_path("/.Ydsz/skills/daily-hot-news") == f"{root}/.Ydsz/skills/daily-hot-news"
+        assert sandbox.shell_path(f"{root}/.Ydsz/skills/daily-hot-news") == f"{root}/.Ydsz/skills/daily-hot-news"
         sandbox.close()
 
     def test_explicit_workspace_path_overrides_dir(
@@ -337,7 +345,80 @@ class TestPathMapping:
         )
         assert sandbox._workspace_root == "/workspace"
         assert client.containers.run.call_args.kwargs["working_dir"] == "/workspace"
+        assert sandbox.shell_path("/.Ydsz/skills/daily-hot-news") == "/workspace/.Ydsz/skills/daily-hot-news"
+        assert sandbox.shell_path("/docs/guide.md") == "/workspace/docs/guide.md"
         sandbox.close()
+
+
+def _guard_call(guard: FilesystemGuardMiddleware, name: str, args: dict[str, object]) -> dict[str, object]:
+    request = ToolCallRequest(
+        tool_call={"name": name, "args": args, "id": "call-1"},
+        tool=None,
+        state={},
+        runtime=None,  # type: ignore[arg-type]
+    )
+    seen: dict[str, object] = {}
+
+    def handler(item: ToolCallRequest) -> ToolMessage:
+        seen.update(item.tool_call["args"])
+        return ToolMessage(content="ok", tool_call_id="call-1")
+
+    guard.wrap_tool_call(request, handler)
+    return seen
+
+
+class TestGuardUsesDockerShellPath:
+    """FilesystemGuard and DockerSandbox share one path, not a stand-in mapper."""
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
+
+    def test_default_mirror_and_custom_workspace_path(self, tmp_path: Path, mock_docker: Any) -> None:
+        from ydsz_harness.backends.docker_sandbox import DockerSandbox
+
+        _docker_mod, _client, _container = mock_docker
+        host = str(tmp_path.resolve())
+        mirrored = DockerSandbox(workspace_dir=tmp_path, image="python:3.12-slim")
+        custom = DockerSandbox(workspace_dir=tmp_path, workspace_path="/workspace", image="python:3.12-slim")
+        try:
+            for sandbox, container_root in ((mirrored, host), (custom, "/workspace")):
+                guard = FilesystemGuardMiddleware(
+                    workspace_dir=host,
+                    workspace=SimpleNamespace(backend=sandbox),  # type: ignore[arg-type]
+                )
+                assert _guard_call(guard, "read_file", {"file_path": "docs/guide.md"}) == {
+                    "file_path": "/docs/guide.md",
+                }
+                assert _guard_call(
+                    guard,
+                    "read_file",
+                    {"file_path": "references/sources.md", "base_dir": "/.Ydsz/skills/daily-hot-news"},
+                ) == {"file_path": "/.Ydsz/skills/daily-hot-news/references/sources.md"}
+                assert _guard_call(
+                    guard,
+                    "read_file",
+                    {"file_path": f"{host}/skills/daily-hot-news/SKILL.md"},
+                ) == {"file_path": f"{host}/skills/daily-hot-news/SKILL.md"}
+                assert _guard_call(guard, "glob", {"pattern": "**/fetch_dailyhot.mjs"}) == {
+                    "pattern": "**/fetch_dailyhot.mjs",
+                    "path": "/",
+                }
+                assert _guard_call(
+                    guard,
+                    "execute",
+                    {"command": "node scripts/fetch_dailyhot.mjs weibo", "cwd": "/.Ydsz/skills/daily-hot-news"},
+                ) == {
+                    "command": (
+                        f"cd -- {container_root}/.Ydsz/skills/daily-hot-news && node scripts/fetch_dailyhot.mjs weibo"
+                    ),
+                }
+                assert _guard_call(
+                    guard,
+                    "execute",
+                    {"command": "node scripts/fetch_dailyhot.mjs weibo", "cwd": "scripts"},
+                ) == {"command": f"cd -- {container_root}/scripts && node scripts/fetch_dailyhot.mjs weibo"}
+        finally:
+            mirrored.close()
+            custom.close()
 
     def test_optional_user_volumes_passed_through(
         self,
@@ -357,6 +438,8 @@ class TestPathMapping:
         assert client.containers.run.call_args.kwargs["volumes"] == vols
         client.volumes.create.assert_not_called()
         sandbox.close()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
 
     def test_ls_returns_virtual_paths_not_container_root(
         self,
@@ -411,6 +494,8 @@ class TestPathMapping:
         # Host workspace dir must stay empty of agent content (no bind-mount).
         assert not (tmp_path / "SOUL.md").exists()
         sandbox.close()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
 
     def test_async_als_does_not_bypass_path_mapping(
         self,
@@ -468,6 +553,8 @@ class TestPathMapping:
         assert presented == ["AGENTS.md"]
         assert "bin" not in presented and "usr" not in presented
         sandbox.close()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
 
     def test_send_file_downloads_from_sandbox(
         self,
@@ -787,4 +874,54 @@ class TestMaterializePath:
         assert local is not None
         assert local == tmp_path / ".harness-materialize" / "deck.pptx"
         assert local.read_bytes() == b"pptx"
+        sandbox.close()
+
+    def test_stat_and_bounded_read_map_virtual_path_and_never_stat_host(
+        self,
+        tmp_path: Path,
+        mock_docker: Any,
+    ) -> None:
+        import base64
+        import json
+
+        from ydsz_harness.backends.docker_sandbox import DockerSandbox
+        from ydsz_harness.backends.workspace import BackendWorkspace
+
+        _docker_mod, client, _container = mock_docker
+        # Host has a same-named file with different size/content; sandbox_fs must ignore it.
+        (tmp_path / "note.txt").write_text("HOST-CONTENT-DO-NOT-READ", encoding="utf-8")
+
+        executed: list[str] = []
+
+        def _fake_exec_create(_cid: str, cmd: list[str], **_kwargs: Any) -> dict[str, str]:
+            executed.append(cmd[-1])
+            return {"Id": f"exec-{len(executed)}"}
+
+        def _fake_exec_start(exec_id: str, **_kwargs: Any) -> bytes:
+            idx = int(exec_id.rsplit("-", maxsplit=1)[-1]) - 1
+            script = executed[idx]
+            if "st.st_mtime" in script:
+                return json.dumps({"size": 42, "is_dir": False, "mtime": 1700000000.0}).encode("utf-8")
+            return json.dumps(
+                {"b64": base64.b64encode(b"in-container").decode("ascii"), "eof": True, "size": 12}
+            ).encode("utf-8")
+
+        client.api.exec_create.side_effect = _fake_exec_create
+        client.api.exec_start.side_effect = _fake_exec_start
+
+        sandbox = DockerSandbox(workspace_dir=tmp_path, workspace_path="/workspace", agent_id="stat1")
+        ws = BackendWorkspace(sandbox, tmp_path)
+
+        assert ws.local_file_path("note.txt") is None
+        st = ws.stat("note.txt")
+        assert st is not None
+        assert st.size == 42
+        assert st.is_dir is False
+        assert st.local_path is None
+        # Mapped to in-container /workspace/note.txt, not raw /note.txt.
+        expected_b64 = base64.b64encode(b"/workspace/note.txt").decode("ascii")
+        assert expected_b64 in executed[0]
+
+        assert ws.read_text("note.txt", limit=5) == "in-co"
+        assert expected_b64 in executed[1]
         sandbox.close()

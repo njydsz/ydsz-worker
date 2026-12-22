@@ -553,7 +553,7 @@ export default function Sidebar({
         style={{
           fontSize: isMobile ? 17 : 16,
           fontWeight: 700,
-          color: "#ffffff",
+          color: "var(--fn-sidebar-title-text)",
           letterSpacing: "0.02em",
           lineHeight: 1.2,
           whiteSpace: "normal",

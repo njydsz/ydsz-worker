@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
+import os
+
+import pytest
+
+# The daemon speaks over a Unix domain socket, which asyncio only exposes on
 from ydsz_browser.record import daemon
+
+# POSIX platforms.
+posix_only = pytest.mark.skipif(os.name != "posix", reason="Unix socket daemon")
+pytestmark = posix_only
 
 
 async def test_send_request_reports_missing_daemon(monkeypatch, tmp_path):

@@ -1,4 +1,4 @@
-﻿export type ydszmemoryProfile = "balanced" | "low_latency" | "proactive" | "privacy" | "archive" | "eval";
+export type ydszmemoryProfile = "balanced" | "low_latency" | "proactive" | "privacy" | "archive" | "eval";
 export type RecallMode = "off" | "tool_hint" | "hybrid";
 export type DefaultCorpus = "all" | "memory" | "sessions" | "wiki";
 export type RawPolicy = "never" | "fallback" | "always";

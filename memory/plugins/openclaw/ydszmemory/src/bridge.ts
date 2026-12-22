@@ -1,4 +1,4 @@
-﻿// JSON-RPC 2.0 client over a child-process stdin/stdout pair.
+// JSON-RPC 2.0 client over a child-process stdin/stdout pair.
 //
 // Spawns the Python `ydszmemory-bridge` once per plugin instance and
 // keeps a single long-lived subprocess. Requests are line-framed JSON

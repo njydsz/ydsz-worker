@@ -1,4 +1,4 @@
-﻿// D52-C — flushPlanResolver for OpenClaw's compaction silent turn.
+// D52-C — flushPlanResolver for OpenClaw's compaction silent turn.
 //
 // Mirrors `extensions/memory-core/src/flush-plan.ts` (the official
 // reference) but plumbs our config knobs (`compaction.*`) through.

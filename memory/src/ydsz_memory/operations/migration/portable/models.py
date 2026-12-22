@@ -37,7 +37,7 @@ HOST_KINDS = (HOST_KIND_AGENT, HOST_KIND_OPENCLAW, HOST_KIND_HERMES, HOST_KIND_y
 
 # Default db path templates per host (using the {name} placeholder)
 HOST_DEFAULT_PATHS: dict[str, str] = {
-    HOST_KIND_AGENT: "~/.Ydsz/agents/{name}/memory.sqlite",
+    HOST_KIND_AGENT: "~/.ydsz/agents/{name}/memory.sqlite",
     HOST_KIND_OPENCLAW: "~/.ydszmemory/{name}/memory.sqlite",
     HOST_KIND_HERMES: "~/.hermes/ydszmemory/memory.sqlite",
     HOST_KIND_ydszmemory: "~/.ydszmemory/{name}/memory.sqlite",
@@ -46,7 +46,7 @@ HOST_DEFAULT_PATHS: dict[str, str] = {
 # Scan glob patterns per host (used by list-sources)
 HOST_SCAN_PATTERNS: list[tuple[str, str]] = [
     # (host_kind, glob_pattern)
-    (HOST_KIND_AGENT, "~/.Ydsz/agents/*/memory.sqlite"),
+    (HOST_KIND_AGENT, "~/.ydsz/agents/*/memory.sqlite"),
     (HOST_KIND_AGENT, "~/.ydsz-harness/*/memory.sqlite"),
     (HOST_KIND_HERMES, "~/.hermes/ydszmemory/memory.sqlite"),
     (HOST_KIND_ydszmemory, "~/.ydszmemory/*/memory.sqlite"),
@@ -239,7 +239,6 @@ __all__ = [
     "HOST_KINDS",
     "HOST_KIND_AGENT",
     "HOST_KIND_HERMES",
-    "HOST_KIND_ydszmemory",
     "HOST_KIND_OPENCLAW",
     "HOST_KIND_UNKNOWN",
     "HOST_NS_PREFIX",
@@ -248,6 +247,7 @@ __all__ = [
     "AdoptSummary",
     "DoctorCheckResult",
     "DoctorReport",
+    "HOST_KIND_ydszmemory",
     "PackSummary",
     "SourceInfo",
 ]

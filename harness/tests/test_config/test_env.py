@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from importlib import resources
 from unittest.mock import patch
+
+import pytest
 
 from ydsz_harness.config.env import detect_providers_from_env
 from ydsz_harness.providers import load_provider_templates
@@ -66,6 +69,7 @@ class TestDetectHarnessPrefix:
             providers, _ = detect_providers_from_env()
         assert not any(p.id == "nourl" for p in providers)
 
+    @pytest.mark.skipif(os.name == "nt", reason="Windows environment keys are case-insensitive")
     def test_lowercase_env_var_not_matched(self) -> None:
         env = {
             "harness_provider_foo_api_key": "key",
@@ -154,6 +158,10 @@ class TestTemplatePresetModelInput:
         kimi = next(m for m in hai.models if m.id == "Kimi-K2.5")
         assert kimi.input == ["text", "image"]
         assert kimi.is_multimodal is True
+        flash = next(m for m in hai.models if m.id == "deepseek-flash")
+        assert flash.input == ["text", "image"]
+        glm_flash = next(m for m in hai.models if m.id == "glm-5.3-flash")
+        assert glm_flash.input == ["text", "image"]
 
     def test_openai_preset_propagates_image_input(self, monkeypatch) -> None:
         presets = load_provider_templates(templates_path=_BUNDLED_TEMPLATE)

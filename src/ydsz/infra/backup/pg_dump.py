@@ -40,6 +40,7 @@ def dump_postgres(
             cmd,
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
             timeout=_PG_DUMP_TIMEOUT,
         )
@@ -70,6 +71,7 @@ def restore_postgres(conninfo: str, dump_file: Path) -> None:
             ],
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
             timeout=_PG_DUMP_TIMEOUT,
         )

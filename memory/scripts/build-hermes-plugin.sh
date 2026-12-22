@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 # Assemble the standalone Hermes plugin repo from the monorepo source.
 #
 # Hermes `plugins install <git-url>` clones a whole repo and expects the

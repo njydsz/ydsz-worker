@@ -1,29 +1,134 @@
 # KNOWN_RISKS.md
 
-只记录仍影响维护的风险：触发条件、影响、应对与验证。修复后删除失效描述或保留简短 Resolved 条目和对应 PR。
+Keep risks that still affect maintenance: triggers, effects, mitigations, and validation.
+Remove obsolete descriptions after a fix, or retain a short Resolved note with its PR.
 
-- 手动文档语义对账依赖辅助模型；只接受原文引用、明确主体/范围和高置信结果，不确定/失败不强制停用。单次最多 100 条未核对 Atom、100,000 文档字符，宿主需呈现 partial/uncertain/unavailable 状态并支持续查。外部宿主未注册 provider 时，仅显式对账生效。外部文件并发写依赖宿主 freshness callback；采纳需传当前文档，底层 worker 至少校验最后对账版本。旧版本候选保留审计但不可直接采纳，需拒绝并核对新版。冲突 raw 整条从自动 fallback 排除，其中混合的其它事实仍可经有效 Atom/直接证据读取；不批量删除历史 Episode。见 ADR-042。
+## Writes, extraction, and review
 
-- PG 共享池预算仅覆盖同一进程、同一连接配置；多进程、不同配置和宿主控制面要额外预留服务端连接。长事务会占用业务池，饱和时有界等待后报错，不会无限扩容。CI/release 已使用专用 PG；本地未配置测试服务的 skip 仍不算 PG 验收。
+- An adapter can omit or ignore reasoning controls. Without usage details a length stop still triggers normal bounded recovery. Verify the actual route, usage and elapsed time.
+- The 20,000-character extraction budget estimates content plus overhead; it is not a strict prompt/token limit.
+  Context preflight depends on host estimates and declared model limits. Missing or inaccurate hints
+  can still allow a rejected request. Automatic budgets are per request, so retries and splitting can
+  increase total token spend and latency. History is process-local. Only explicit length stops trigger growth. A fixed prompt, reasoning overhead, or an indivisible short input can exhaust the budget
+  even after splitting. Fragment boundaries can separate context. Runtime reads at most 10,000 session
+  raw events per call, not necessarily all history. Any unrecovered candidate batch prevents all candidate/cursor commits
+  for that pass, so retries can repeat model cost. Promotion, pages, and Episodes run after that commit;
+  the cursor is not an all-stages-success marker. See extraction checks in TEST_MATRIX.
+- Low-level `extract_session` discards partial candidates after failure but has no incremental cursor.
+  Direct `CandidateExtractor.extract` callers must check `failure_reason` before saving any results.
+  Backfill skips sessions with existing candidates by default, including partial rows saved by older versions.
+- EntityPage revision protection depends on every writer maintaining mutation_version. Upgrade all writing processes;
+  old processes or direct SQL bypassing revisions/dirty invalidation do not have the same guarantee.
+  Legacy page APIs without a version condition retain their old backend call form. Custom backends used for automatic
+  regeneration must implement conditional parameters and revision maintenance; never ignore a guard or retry unconditionally.
+  Rejected stale results are not immediately retried. Hosts later trigger dirty pages; newer clean user/generated pages stay clean.
+- Background manual-document review requires a nonblocking host scheduler/provider and a worker/maintenance call to
+  `MemoryService.review_new_memory`. The entry point is available from 1.0.3; a host upgrade retaining memory 1.0.2
+  lacks it and skips review. Raise the host's minimum dependency. The method synchronously calls the model and must
+  not return to the user-facing save path.
+- Semantic reconciliation needs an auxiliary model. Only exact source quotations, explicit subject/scope, and high-confidence
+  conclusions can deactivate facts; failures/uncertainty do not. Calls inspect at most 100 unchecked atoms and 100,000 document
+  characters. Hosts must expose partial/uncertain/unavailable states and continuation. Without a provider, external hosts only
+  reconcile explicitly. Concurrent file updates require a host freshness callback. Adoption should supply current documents;
+  the lower-level worker at least checks the last reconciliation version. Old-version candidates remain auditable but cannot be
+  adopted directly: reject and reconcile the new version. Conflicting raw events are excluded wholesale from automatic fallback;
+  other mixed facts remain reachable through valid atoms/direct evidence reads. Historical Episodes are not bulk-deleted. See ADR-042.
+- Legacy audit metadata without an `uncertain` dictionary needs one conservative re-audit, including records previously reported
+  complete. Old progress cannot distinguish comparison from verification, so additional model cost is expected.
+  Status reads only calculate pending work; reconciliation remains bounded and resumes normally after writing the new format.
+- Unmarked synthetic errors cannot reliably be distinguished from ordinary chat, so online paths retain them; not all historical
+  errors are isolated. Main ydsz-harness/Ydsz paths raise exceptions; custom hosts synthesizing replies must mark
+  `payload.ydsz_runtime_error=true`. Legacy fixed error text only produces review hints. Missing/mixed evidence yields read-only
+  review_*_ids, not new UI tasks or automatic deactivation. Manual saves/approval/edits are protected by provenance, not wording. See ADR-041.
 
-- 未带结构化标记的合成报错无法可靠区别于正常对话，在线链路保留，不能声称已隔离所有旧报错。ydsz-harness / Ydsz 主路径已抛出异常；自定义宿主仍合成错误时必须传 `payload.Ydsz_runtime_error=true`。旧版固定报错格式仅用于存量审核提示；缺失/混合来源的 review_*_ids 是只读清单，不是新增 UI 待办或自动停用，需人工核对。手工保存/批准/编辑不按措辞推断。见 ADR-041。
+## Storage and maintenance
 
-- `run_gc()` retention 当前仅 SQLite 实现，PG 返回空统计，是待修复的既有能力缺口。
-  删除行、checkpoint retention 和物理空间回收是不同操作；不能据此推断宿主已自动调度。
-- PostgreSQL 的 `btree_gin` 不可用时退回普通 GIN，namespace 过滤正确性保留，性能隔离减弱。
-  共享 checkpoint 表维护需 database 级范围判断；普通 VACUUM 也不能承诺无锁等待。
-- recall 墙钟预算可能受机器负载影响；超时失败需区分调度抖动与实际召回回归。
-- dashboard 直接访问 SQLite 且不在 wheel 内。可选依赖版本、大库迁移耗时和真实 host hook 需要单独验证。
-- 部分 SQLite 运行时的只读 FTS 检查可能报 `attempt to write a readonly database`；先验证引擎兼容性，不跳过完整性检查。
-- Hermes 的安装解释器、`.pth` 位置和 standalone 与 installer 分发方式需要分别验收；OpenClaw hybrid 依赖真实 host 调用 prefetch。
-- 合成 recall eval 的标签、时间与小样本限制见 TEST_MATRIX，尚不能作为正式质量门禁。
-- 驱动、I/O 和 payload 错误会降级。其它异常会抛回调用方。未列入 `VECTOR_ERRORS` 的向量客户端错误不会被吞掉。见 ADR-038。
-- `scripts/memory-slim --online` 依赖同级 Ydsz checkout，且脚本优先使用其虚拟环境。
-  独立用户使用 `ydsz-memory db slim`。在线维护仍需宿主协调。
-- `deploy-openclaw.sh` 会安装依赖、更新 checkout、替换插件目录。`--setup-dry-run` 只预览配置步骤。
-  部署和真实宿主 E2E 需在专用环境另验。
+- Shared PG pool budgets apply only within one process and connection configuration. Reserve additional server capacity for
+  other processes, configurations, and host control-plane connections. Long transactions occupy the business pool;
+  saturation waits for a bounded time, then errors rather than growing indefinitely. CI/release uses dedicated PG;
+  a local environment skipping unavailable services is not PG acceptance.
+- `run_gc()` retention supports both SQLite and PostgreSQL through `MemoryBackend` retention methods.
+  Row deletion, checkpoint retention, and physical reclamation are different operations; none proves a host schedules them automatically.
+- PostgreSQL checkpoint retention requires a caller-verified thread ID. To apply, callers must pause execution,
+  resumes and forks for that thread across all hosts. A transaction-level writer reservation cannot see a graph
+  that has read a checkpoint but has yet to write. Generic scheduled retention skips the shared tables. Hosts may
+  coordinate with whole-operation activity and maintenance guards only after every writer is upgraded. Old hosts,
+  raw saver access, and external scripts bypass advisory guards; they still need an offline window. Guards add one
+  active coordination session per process/configuration plus a short-lived session for maintenance. Threads with
+  persistent or unrecognized subgraph streams are preserved. A channel other than the supplied messages reducer keeps the ancestors required to restore it; retention does not drop that field to force a single checkpoint. Ordinary VACUUM makes deleted space reusable.
+  Field deduplication and expansion apply to SQLite files.
+- SQLite checkpoint activity and maintenance share an in-process gate and a reference-counted sidecar file lock.
+  The lease starts at the first restore read and ends after accepted saver I/O. Maintenance skips a busy thread
+  instead of waiting. Same-owner reentry does not upgrade a shared lease. Another Memory instance of the same
+  file, and another process using this module, see the exclusion. `:memory:` databases have no file lock and are
+  coordinated only inside one process. Older Memory releases, raw saver calls, and any writer that does not enter
+  the lease are invisible; do not enable automatic pruning while those writers exist. A broken delta parent chain
+  raises `CheckpointMessageError` rather than returning an empty transcript. `CHECKPOINT_RETENTION_CAPABILITY` is 2
+  and is not in a released package yet. Hosts must refuse subgraph deletion when the constant is absent.
+- PostgreSQL graph writers must upgrade together before writing new checkpoint versions to a shared thread.
+  Upgraded readers accept legacy integer versions, but older graph runtimes can fail when comparing mixed integer
+  and string versions in a checkpoint. Existing blobs already overwritten by version collisions cannot be recovered
+  from the shared store alone.
+- Memory written by 0.9.6 to 0.9.11 sits in PG schema `harness_memory`. A namespace still empty in `ydsz_memory` is copied on open;
+  one that already has new rows is only merged through `Memory.merge_legacy_schema()`, which skips rows whose keys exist and can leave
+  similar entities or branches twice. The old schema is never changed or dropped. SQLite never used it and rejects the merge.
+  The per-namespace lock does not stop ordinary writes: a new-version writer in another process during the automatic copy ends up
+  merged, and 0.9.x writers after the copy are only reported (`legacy_grew`, net growth per table; one-for-one replacement is not
+  detected). Dropping the whole `ydsz_memory` schema loses the migration and purge markers, so old rows would be copied again.
+  A merge into a table with a deferrable unique constraint is refused (`unsupported`): `ON CONFLICT` cannot use it.
+- The older per-namespace-schema migration (`_migrate_legacy_schema`) relies on the connection's implicit transaction; with
+  `autocommit=True` a failure part-way can leave a partial copy. The pre-1.0 shared-schema copy uses an explicit transaction.
+- Without PostgreSQL `btree_gin`, indexes fall back to plain GIN. Namespace filtering stays correct but performance isolation weakens.
+  Shared checkpoint maintenance needs database-wide scope checks; even ordinary VACUUM cannot promise no lock waits.
+- Some SQLite runtimes report `attempt to write a readonly database` during read-only FTS checks.
+  Verify engine compatibility rather than skipping integrity checks.
 
-## 已有安装的迁移
+## Host integration and distribution
 
-源码使用当前发行包、插件 ID、环境变量、默认目录和 PG schema。旧安装不会自动迁移。
-步骤见 [集成指南](../integrations.md#更名与已有安装迁移)，存储协议取舍见 ADR-037。
+- Hermes `llm`/`extraction` configuration only forwards capabilities to Runtime. Current `sync_turn()`, `on_memory_write()`, and
+  `on_pre_compress()` only capture; they do not extract automatically. Additional host scheduling must call extract explicitly.
+  Configuring a model alone does not generate atoms. Shutdown joins each thread for at most 5 seconds and does not close the
+  Memory backend; inspect slow tasks and resource release separately. See the [provider](../../plugins/hermes/ydszmemory/__init__.py)
+  and [integration guide](../integrations.md#hermes).
+- `HostFilesIndex` remains a SQLite sidecar with PG memory. Scanning files is not semantic document review.
+  `MemoryService.recall()` and Hermes prefetch call prompt recall directly, without automatically applying all Runtime
+  tool-search configuration or host-file sources.
+- Hermes/Python Runtime does not expand profile policies. Setting `profile="privacy"` alone does not tighten capture/redaction.
+  Set policies explicitly and inspect stats. OpenClaw's TS profile table applies only to that plugin.
+- The dashboard accesses SQLite directly and is absent from the wheel. Optional-dependency versions, large migrations,
+  and real host hooks require separate validation.
+- Validate Hermes installation interpreters, `.pth` locations, and standalone versus installer distributions separately.
+  OpenClaw hybrid recall depends on a real host invoking prefetch.
+- `scripts/memory-slim --online` depends on an adjacent Ydsz checkout and prefers its virtual environment.
+  Standalone users use `ydsz-memory db slim`; online maintenance still requires host coordination.
+- `deploy-openclaw.sh` installs dependencies, updates the checkout, and replaces plugin directories.
+  `--setup-dry-run` previews configuration steps only. Deployment and real-host E2E require dedicated environments.
+
+## Retrieval quality and validation
+
+- An unseen spelling can leave only a global topic match. Short overlapping terms may match the correct project but the wrong property. Widely paraphrased questions can still return no answer. The checked-in entity replay measures these separately.
+
+- Field rules cover file size limits, log/backup retention, weekly/monthly document formats, phone numbers and email addresses. Unrecognized fields use topical recall. Supported fields may abstain on unusual units, roles or values appearing only in a quote. Generated search phrases are optional indexing hints. Their quality depends on the extractor. The frozen replay uses legacy atoms and is a development regression set. Large concurrent workloads and real-world paraphrase coverage remain unmeasured.
+- Background entity review compares up to 32 same-type names sharing the initial normalized character for each owner reviewed. It can miss other spellings or owners with no live atoms. Findings cite evidence and require human resolution. An old assertion with internally consistent but incorrect source labels can escape detection.
+- PostgreSQL also matches Chinese substrings in legacy unsegmented atom text. The synthetic replay exercises this path but does not measure large-namespace latency under concurrent load.
+
+- Atom-only injection can return off-topic atoms. The optional [coverage floor](PROJECT_MAP.md#recall-threshold-and-result-limits)
+  uses lexical overlap. A low floor can admit a wrong port on a shared word, and a high floor can miss a
+  paraphrase. Independent durable-value checks and workload-specific negative-query evaluation remain follow-up work.
+- Hermes captures raw without automatic extraction; its prefetch stays empty until canonical atoms exist through save or promotion.
+- Machine load affects recall wall-clock budgets. Distinguish scheduling jitter from actual retrieval regressions when investigating timeouts.
+- Managed local Chroma has a real-service synthetic evaluation for SQLite and PostgreSQL. One process owns
+  a writable Chroma directory. The cosine floor needs calibration for each deployed model. Pending work after
+  an outage can be retried with `db sync-embeddings`. The Qdrant adapter still has mock-level coverage.
+- SQLite sqlite-vec and PostgreSQL pgvector can execute database-native nearest-neighbor queries. Selecting
+  these extensions as managed projection backends would require separate adapters.
+- Synthetic recall evaluation is not a production quality gate; see its labels, time sensitivity, and sample limitations in
+  [TEST_MATRIX](TEST_MATRIX.md#validation-boundaries).
+- Driver, I/O, and payload errors degrade according to each entry point's exception tuples; other exceptions propagate.
+  Vector-client exceptions absent from `vector_errors()` are not swallowed. See ADR-038.
+
+## Existing installation migration
+
+Source uses current distribution/plugin names, environment variables, default directories, and PG schema.
+Existing installations do not migrate automatically. Follow the
+[integration guide](../integrations.md#renaming-and-migrating-existing-installations); persistent-format choices are in ADR-037.

@@ -305,7 +305,7 @@ class TestEntities:
     def test_find_by_name_case_insensitive(self, backend: SqliteMemoryBackend) -> None:
         backend.save_entity(_make_entity(canonical_name="Ydsz Memory"))
         # COLLATE NOCASE should match regardless of casing.
-        hit = backend.find_entity_by_name("Ydsz memory")
+        hit = backend.find_entity_by_name("ydsz memory")
         assert hit is not None
         assert hit.id == "ent-1"
 

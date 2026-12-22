@@ -1,0 +1,28 @@
+#!/usr/bin/env sh
+# 卸载 ydsz-memory 终端接入：./uninstall.sh [--terminals a,b] [--project <dir>]
+set -eu
+REPO="${ydsz_memory_REPO:-https://github.com/TencentCloud/ydsz-memory}"
+REF="${ydsz_memory_REF:-main}"
+SPEC="git+${REPO}@${REF}#subdirectory=plugins/harness"
+TERMINALS=""; PROJECT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --terminals) TERMINALS="$2"; shift 2 ;;
+    --project) PROJECT="$2"; shift 2 ;;
+    *) echo "未知参数: $1" >&2; exit 1 ;;
+  esac
+done
+if command -v uvx >/dev/null 2>&1; then
+  exec uvx --from "$SPEC" ydsz-memory-harness uninstall --terminals "$TERMINALS" --project "$PROJECT"
+fi
+if command -v pipx >/dev/null 2>&1; then
+  exec pipx run --spec "$SPEC" ydsz-memory-harness uninstall --terminals "$TERMINALS" --project "$PROJECT"
+fi
+VENV="${TMPDIR:-/tmp}/ydsz-memory-harness-venv"
+PYTHON="${PYTHON:-python3}"
+if command -v "$PYTHON" >/dev/null 2>&1; then
+  INSTALL_KEY=$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:20])' "$SPEC")
+  if [ -x "$VENV-$INSTALL_KEY/bin/ydsz-memory-harness" ]; then VENV="$VENV-$INSTALL_KEY"; fi
+fi
+[ -x "$VENV/bin/ydsz-memory-harness" ] || { echo "先运行 install.sh" >&2; exit 1; }
+exec "$VENV/bin/ydsz-memory-harness" uninstall --terminals "$TERMINALS" --project "$PROJECT"

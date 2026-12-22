@@ -2,8 +2,8 @@
 # Run the local source without reinstalling the published ydsz-memory package.
 set -eu
 task_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-if [ -x "$task_root/../Octop/.venv/bin/python" ]; then
-    task_python="$task_root/../Octop/.venv/bin/python"
+if [ -x "$task_root/../Ydsz/.venv/bin/python" ]; then
+    task_python="$task_root/../Ydsz/.venv/bin/python"
 elif [ -x "$task_root/.venv/bin/python" ]; then
     task_python="$task_root/.venv/bin/python"
 else
@@ -13,10 +13,10 @@ fi
 export PYTHONPATH="$task_root/src${PYTHONPATH:+:$PYTHONPATH}"
 if [ "${1-}" = "--online" ]; then
     shift
-    export PYTHONPATH="$task_root/../Octop/src:$PYTHONPATH"
+    export PYTHONPATH="$task_root/../Ydsz/src:$PYTHONPATH"
     if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
         set -- --agent "$@"
     fi
-    exec "$task_python" -c 'from octop.cli.main import cli; cli(prog_name="octop")' memory slim "$@"
+    exec "$task_python" -c 'from ydsz.cli.main import cli; cli(prog_name="ydsz")' memory slim "$@"
 fi
 exec "$task_python" -c 'from ydsz_memory.adapters.cli import main; main(prog_name="ydsz-memory")' --backend sqlite db slim "$@"

@@ -176,7 +176,7 @@ class TestEntityAndAliasPublicAPI:
             )
         )
 
-        by_name = memory.find_entity_by_name("Ydsz memory")
+        by_name = memory.find_entity_by_name("ydsz memory")
         assert by_name is not None
         assert by_name.id == "e1"
 

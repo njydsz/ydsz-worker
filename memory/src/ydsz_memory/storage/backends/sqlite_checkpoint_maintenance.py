@@ -1,4 +1,4 @@
-"""Offline SQLite checkpoint migration and conservative dependency retention.
+"""SQLite checkpoint migration and conservative dependency retention.
 
 SQL stays in the backend layer. The application owns the maintenance window,
 backup and invocation. No automatic retention is installed by this module.
@@ -6,11 +6,163 @@ backup and invocation. No automatic retention is installed by this module.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
-from itertools import islice
+from itertools import batched, islice
+from typing import TYPE_CHECKING, Any
 
+from langgraph.checkpoint.serde.base import SerializerProtocol
+from langgraph.checkpoint.sqlite import SqliteSaver
+
+from ydsz_memory.storage.backends.checkpoint_retention import (
+    CheckpointPrunePlan,
+    CheckpointRetentionRow,
+    plan_checkpoint_dependencies,
+)
 from ydsz_memory.storage.backends.sqlite_checkpoint import FORMAT, CompactSqliteSaver, unpack_envelope
+
+if TYPE_CHECKING:
+    from langchain_core.runnables import RunnableConfig
+    from langgraph.channels.delta import DeltaChannel
+
+
+def retain_checkpoint_dependencies(
+    cur: sqlite3.Cursor, serde: SerializerProtocol, thread: str, candidates: list[str]
+) -> tuple[list[str], list[str]]:
+    """Return deletable IDs and surviving IDs whose parent can be detached.
+
+    A missing channel value can depend on older writes or a stored seed,
+    even when the channel is missing from channel_versions. Follow real
+    parent links and keep the entire path to each required seed. Every
+    ancestor kept for replay must itself remain restorable.
+    """
+    plan = plan_checkpoint_pruning(cur, serde, thread, candidates)
+    return plan.victims, plan.detach
+
+
+def plan_checkpoint_pruning(
+    cur: sqlite3.Cursor,
+    serde: SerializerProtocol,
+    thread: str,
+    candidates: list[str],
+    *,
+    snapshot_messages: bool = False,
+) -> CheckpointPrunePlan:
+    """Read SQLite's checkpoint payloads for the shared dependency planner."""
+    if not candidates:
+        return CheckpointPrunePlan([], [], [])
+    writes = cur.execute(
+        "SELECT DISTINCT checkpoint_id, channel FROM writes WHERE thread_id = ? AND checkpoint_ns = ''", (thread,)
+    ).fetchall()
+
+    def checkpoints() -> Iterator[CheckpointRetentionRow]:
+        for cid, parent, kind, payload in cur.execute(
+            "SELECT checkpoint_id, parent_checkpoint_id, type, checkpoint FROM checkpoints "
+            "WHERE thread_id = ? AND checkpoint_ns = '' ORDER BY checkpoint_id",
+            (thread,),
+        ):
+            checkpoint = serde.loads_typed((kind, payload))
+            yield (
+                cid,
+                parent,
+                checkpoint["v"],
+                checkpoint["channel_values"],
+                "messages" in checkpoint["channel_versions"],
+            )
+
+    return plan_checkpoint_dependencies(checkpoints(), writes, candidates, snapshot_messages=snapshot_messages)
+
+
+@dataclass
+class CheckpointMessageSnapshot:
+    checkpoint_id: str
+    kind: str
+    payload: bytes
+    blobs: dict[str, tuple[str, bytes]]
+
+
+def replay_checkpoint_messages(
+    saver: CompactSqliteSaver, thread: str, cid: str, channel: DeltaChannel[list[Any]]
+) -> Any:
+    from langgraph._internal._typing import MISSING
+    from langgraph.checkpoint.serde.types import _DeltaSnapshot
+
+    # A separate reader lock sees the caller's transaction without reentering the writer.
+    reader = SqliteSaver(saver.conn, serde=saver.serde)
+    reader.is_setup = True
+    config: RunnableConfig = {"configurable": {"thread_id": thread, "checkpoint_ns": "", "checkpoint_id": cid}}
+    history = reader.get_delta_channel_history(config=config, channels=["messages"])["messages"]
+    messages = channel.from_checkpoint(history.get("seed", MISSING))
+    messages.replay_writes(history["writes"])
+    return _DeltaSnapshot(messages.get())
+
+
+def prepare_checkpoint_message_snapshots(
+    cur: sqlite3.Cursor,
+    saver: CompactSqliteSaver,
+    thread: str,
+    checkpoint_ids: list[str],
+    channel: DeltaChannel[list[Any]],
+) -> list[CheckpointMessageSnapshot]:
+    """Replay through a reader on the caller's locked SQLite transaction."""
+    snapshots = []
+    for cid in checkpoint_ids:
+        row = cur.execute(
+            "SELECT type, checkpoint FROM checkpoints WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?",
+            (thread, cid),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Missing checkpoint at the message snapshot boundary")
+        checkpoint = saver.serde.loads_typed(row)
+        checkpoint["channel_values"]["messages"] = replay_checkpoint_messages(saver, thread, cid, channel)
+        if saver.compact:
+            kind, payload, blobs = saver.codec.encode(checkpoint)
+        else:
+            kind, payload = saver.serde.dumps_typed(checkpoint)
+            blobs = {}
+        snapshots.append(CheckpointMessageSnapshot(cid, kind, payload, blobs))
+    return snapshots
+
+
+def write_checkpoint_message_snapshots(
+    cur: sqlite3.Cursor, thread: str, snapshots: list[CheckpointMessageSnapshot]
+) -> None:
+    """Replace the boundary payload in place before detaching its parent."""
+    for snapshot in snapshots:
+        cur.executemany(
+            "INSERT OR IGNORE INTO hm_checkpoint_blobs (digest, type, value) VALUES (?, ?, ?)",
+            [(digest, *item) for digest, item in snapshot.blobs.items()],
+        )
+        cur.execute(
+            "UPDATE checkpoints SET type = ?, checkpoint = ? "
+            "WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?",
+            (snapshot.kind, snapshot.payload, thread, snapshot.checkpoint_id),
+        )
+
+
+def delete_checkpoint_candidates(
+    cur: sqlite3.Cursor, thread: str, victims: list[str], detach: list[str], *, dry_run: bool
+) -> int:
+    """Detach only independent boundaries and remove rows in the caller's transaction."""
+    if not dry_run:
+        cur.executemany(
+            "UPDATE checkpoints SET parent_checkpoint_id = NULL "
+            "WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?",
+            [(thread, cid) for cid in detach],
+        )
+    writes = 0
+    for batch in batched(victims, 500):
+        placeholders = ",".join("?" for _ in batch)
+        where = f"WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id IN ({placeholders})"
+        params = (thread, *batch)
+        if dry_run:
+            writes += cur.execute(f"SELECT COUNT(*) FROM writes {where}", params).fetchone()[0]
+        else:
+            writes += cur.execute(f"DELETE FROM writes {where}", params).rowcount
+            cur.execute(f"DELETE FROM checkpoints {where}", params)
+    return writes
 
 
 @dataclass
@@ -220,31 +372,17 @@ def _prune_thread(
             cid = parent
         resolved.update(seen)
     victims = by_id.keys() - keep
-    if not victims:
-        stats.skipped_threads[thread] = "Retention or delta dependencies protect all checkpoints"
-        return
-    stats.checkpoints_deleted += len(victims)
-    for cid in victims:
-        stats.writes_deleted += saver.conn.execute(
-            "SELECT COUNT(*) FROM writes WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?",
-            (thread, cid),
-        ).fetchone()[0]
-    if not apply:
-        return
-    for cid in roots:
-        if by_id[cid].parent in victims:
-            saver.conn.execute(
-                "UPDATE checkpoints SET parent_checkpoint_id = NULL "
-                "WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?",
-                (thread, cid),
-            )
-    for cid in victims:
-        saver.conn.execute(
-            "DELETE FROM writes WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?", (thread, cid)
-        )
-        saver.conn.execute(
-            "DELETE FROM checkpoints WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ?", (thread, cid)
-        )
+    with closing(saver.conn.cursor()) as cur:
+        try:
+            deletable, detach = retain_checkpoint_dependencies(cur, saver.serde, thread, sorted(victims))
+        except ValueError as exc:
+            stats.skipped_threads[thread] = str(exc)
+            return
+        if not deletable:
+            stats.skipped_threads[thread] = "Retention or delta dependencies protect all checkpoints"
+            return
+        stats.checkpoints_deleted += len(deletable)
+        stats.writes_deleted += delete_checkpoint_candidates(cur, thread, deletable, detach, dry_run=not apply)
 
 
 def collect_unused_blobs(saver: CompactSqliteSaver) -> int:

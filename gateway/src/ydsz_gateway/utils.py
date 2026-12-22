@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -100,8 +101,13 @@ def merge_messages(messages: list[InboundMessage]) -> InboundMessage:
     merged_content: list[ContentPart] = []
     merged_meta: dict[str, Any] = dict(messages[0].metadata)
     earliest_ts = messages[0].timestamp
+    allowed_tools: set[str] | None = None
 
     for msg in messages:
+        if msg.allowed_tools is not None:
+            allowed_tools = (
+                set(msg.allowed_tools) if allowed_tools is None else allowed_tools.intersection(msg.allowed_tools)
+            )
         merged_content.extend(msg.content)
         earliest_ts = min(earliest_ts, msg.timestamp)
         # Merge metadata (later messages may add keys)
@@ -114,6 +120,7 @@ def merge_messages(messages: list[InboundMessage]) -> InboundMessage:
             "content": merged_content,
             "metadata": merged_meta,
             "timestamp": earliest_ts,
+            "allowed_tools": sorted(allowed_tools) if allowed_tools is not None else None,
         }
     )
 
@@ -180,3 +187,131 @@ class Debouncer:
     def pending_keys(self) -> list[str]:
         """Return list of keys with pending items."""
         return [k for k, v in self._buffers.items() if v]
+
+
+_FENCE_MARKER_RE = re.compile(r"^(`{3,}|~{3,})")
+
+
+def split_markdown_chunks(text: str, limit: int) -> list[str]:
+    """Split *text* into chunks up to *limit* chars while balancing code fences."""
+    if not text:
+        return []
+    if limit <= 0 or len(text) <= limit:
+        return [text]
+
+    chunks: list[str] = []
+    remaining = text
+    open_fence: str | None = None
+
+    while remaining:
+        prefix = f"{open_fence}\n" if open_fence else ""
+        close_overhead = 4 if open_fence else 0
+        budget = limit - len(prefix) - close_overhead
+        if budget < 32:
+            budget = max(16, limit - len(prefix))
+
+        if len(remaining) <= limit - len(prefix):
+            chunk_body = remaining
+            remaining = ""
+        else:
+            window = remaining[:budget]
+            cut = window.rfind("\n")
+            if cut < budget // 3:
+                cut = window.rfind(" ")
+            if cut <= 0:
+                cut = budget
+            chunk_body = remaining[:cut]
+            remaining = remaining[cut:].lstrip("\n")
+
+        for line in chunk_body.splitlines():
+            match = _FENCE_MARKER_RE.match(line.strip())
+            if match:
+                marker = match.group(1)[:3]
+                if open_fence is None:
+                    open_fence = line.strip()
+                elif open_fence.startswith(marker):
+                    open_fence = None
+
+        full_chunk = f"{prefix}{chunk_body}"
+        if open_fence and remaining:
+            close_marker = "~~~" if open_fence.startswith("~") else "```"
+            full_chunk = f"{full_chunk}\n{close_marker}"
+        chunks.append(full_chunk)
+
+    return chunks
+
+
+# ---------------------------------------------------------------------------
+# Plain-text group @mention stripping (WeCom / DingTalk / Yuanbao)
+# ---------------------------------------------------------------------------
+
+_LEADING_AT_MENTION_RE = re.compile(r"^[^\S\n]*@[^\s]+(?:\s+|$)")
+
+
+def strip_at_mention(text: str, *, bot_name: str = "") -> str:
+    """Strip a bot's plain-text ``@mention`` from group message text.
+
+    Used by platforms whose group callbacks deliver plain text like
+    ``"@BotName hello"`` (or ``"@BotName\\u2005hello"``) without structured
+    mention metadata.
+
+    - When ``bot_name`` is configured, removes every ``@<bot_name>`` occurrence
+      (case-insensitive, supporting spaces in the name and mid/trailing mentions)
+      without touching other ``@mentions`` or email addresses.
+    - When ``bot_name`` is empty, removes only the leading ``@token`` and its
+      trailing separator (space, tab, ``\\u2005``, ``\\u00a0``, or newline),
+      preserving any subsequent ``@mentions`` in the message.
+    """
+    if not text:
+        return text
+
+    target = bot_name.strip().lstrip("@")
+    if target:
+        pattern = re.compile(
+            rf"(?<![\w.])@{re.escape(target)}(?=[\s,\uFF0C:\uFF1A;\uFF1B!\uFF01?\uFF1F]|$)[^\S\n]*[,\uFF0C]?[^\S\n]*",
+            re.IGNORECASE,
+        )
+        cleaned = pattern.sub("", text)
+        if cleaned == text:
+            return text
+        cleaned = re.sub(r"[^\S\n]{2,}", " ", cleaned)
+        cleaned = re.sub(r"[^\S\n]+\n", "\n", cleaned)
+        cleaned = re.sub(r"\n[^\S\n]+", "\n", cleaned)
+        return cleaned.strip()
+
+    match = _LEADING_AT_MENTION_RE.match(text)
+    if match is None:
+        return text
+    return text[match.end() :]
+
+
+def strip_at_mention_from_parts(
+    parts: list[ContentPart],
+    *,
+    bot_name: str = "",
+) -> list[ContentPart]:
+    """Strip plain-text bot ``@mention`` from inbound ``ContentPart`` items.
+
+    When ``bot_name`` is empty, only the first non-empty ``TextContent`` has its
+    leading ``@mention`` stripped; when ``bot_name`` is configured, every
+    ``TextContent`` is checked.
+    """
+    if not parts:
+        return parts
+
+    target = bot_name.strip().lstrip("@")
+    updated: list[ContentPart] = []
+    stripped_leading = False
+
+    for part in parts:
+        if isinstance(part, TextContent) and part.text and (target or not stripped_leading):
+            cleaned = strip_at_mention(part.text, bot_name=target)
+            stripped_leading = True
+            if cleaned:
+                updated.append(TextContent(text=cleaned) if cleaned != part.text else part)
+            continue
+        updated.append(part)
+
+    if not updated:
+        updated.append(TextContent(text=""))
+    return updated

@@ -36,7 +36,7 @@ ENV/
 
 # Node
 # hatchling only honours the ROOT .gitignore when collecting sdist files, so a
-# nested plugins/openclaw/octopmemory/.gitignore is not enough: a local
+# nested plugins/openclaw/ydszmemory/.gitignore is not enough: a local
 # `npm install` (373MB / ~17k files) ends up inside the published sdist.
 node_modules/
 
@@ -64,11 +64,8 @@ coverage.xml
 # uv
 .uv/
 
-# hatch-vcs auto-generated version file
-src/octop_memory/_version.py
-
 # Personal assistant settings; shared project rules live in AGENTS.md.
-# Track the shared publish skill (Octop-style); ignore everything else under these dirs.
+# Track the shared publish skill (Ydsz-style); ignore everything else under these dirs.
 /.codebuddy/*
 !/.codebuddy/skills/
 !/.codebuddy/skills/publish/

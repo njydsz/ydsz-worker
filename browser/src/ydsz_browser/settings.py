@@ -181,5 +181,5 @@ class YdszBrowserSettings:
 
 
 # Module-level singleton — reads env vars at import time.
-# Tests should instantiate YdszBrowserSettings() directly rather than mutating this object.
+# Tests should build a fresh YdszBrowserSettings() instead of mutating it.
 settings = YdszBrowserSettings()

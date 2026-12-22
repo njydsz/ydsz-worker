@@ -1,73 +1,197 @@
-# 外部 Agent 集成指南
+# External agent integrations
 
-本页维护外部 Agent 的接入方式、宿主适配和验证约定；当前已有 OpenClaw、Hermes 实现。
-核心 API 与开发流程见
-[README](../README_CN.md) 和 [CONTRIBUTING](../CONTRIBUTING.md)。
+**English** · [中文](integrations_CN.md)
 
-## 更名与已有安装迁移
+Host integration, adapters, and validation for OpenClaw, Hermes, and the terminal client installer.
+See the [README](../README.md), [CONTRIBUTING](../CONTRIBUTING.md), and [documentation index](README.md)
+for core APIs, development, and navigation.
 
-项目统一使用 `ydsz-memory`。Python import 为 `ydsz_memory`，主命令为 `ydsz-memory`，
-bridge 为 `ydszmemory-bridge`，OpenClaw/Hermes 插件 ID 为 `ydszmemory`。
-这是入口名称的破坏性变更，不提供旧命令、import 或环境变量别名；版本号未因改名而调整。
+Read by task: [Python hosts](#python-hosts) · [JSON-RPC bridge](#json-rpc-bridge) · [Terminal clients](#terminal-clients) · [OpenClaw](#openclaw) ·
+[Hermes](#hermes) · [Troubleshooting](#shared-verification-and-troubleshooting) ·
+[Existing installations](#renaming-and-migrating-existing-installations).
 
-如果从旧项目升级，先停止宿主和所有数据库写入者，备份配置及数据库，再修改安装和启动配置：
+## Integration choices and boundaries
 
-| 配置项 | 当前名称 |
+Python hosts should use `MemoryService`; other languages or isolated processes use stdio `ydszmemory-bridge`.
+For a specific agent's plugin lifecycle, tool schemas, and installation configuration, adapt it under `plugins/<host>/`.
+`src/ydsz_memory/adapters/` provides library-side CLI/protocol entry points; `plugins/` wires external hosts.
+
+A new adapter specifies namespace/session/thread mapping, capture timing, recall/extraction timing, and shutdown cleanup.
+Reuse `MemoryService`/`MemoryRuntime` rather than duplicating extraction, promotion, or ranking in plugins.
+Test contracts against temporary databases, then validate installation, I/O, and lifecycle with a real host.
+Python unit tests do not replace host E2E.
+
+## Python hosts
+
+Import `Memory`/`MemoryService` from `ydsz_memory`. The runnable
+[public API example](../examples/basic_usage.py) writes only a temporary database.
+Hosts provide identities, decide when to call, and manage background work; the library does not start an autonomous memory loop.
+
+| Stage | Call and contract |
 |---|---|
-| 发行包 / Python import | `ydsz-memory` / `ydsz_memory` |
-| bridge / Hermes 插件包 | `ydszmemory-bridge` / `ydsz-memory-hermes` |
-| OpenClaw 包 / 插件 ID | `@ydsz-memory/openclaw` / `ydszmemory` |
-| 环境变量前缀 | `ydsz_memory_*` / `ydszmemory_*` |
-| 本地数据目录 | `~/.ydsz-memory/` / `~/.ydszmemory/` |
-| 宿主插件数据目录 | `~/.openclaw/ydszmemory/` / `$HERMES_HOME/ydszmemory/` |
-| 部署目录参数 | `ydsz_memory_DIR` / `--ydsz-memory-dir` |
-| Hermes 配置文件 | `$HERMES_HOME/ydszmemory.json` |
-| Python Agent 宿主 | `ydsz-harness` |
+| Initialize | `Memory(namespace=..., backend_config={"db_path": ...})`, then `MemoryService(memory, llm=..., config=..., host=...)` |
+| Explicit save | `service.save(content, topic=...)` returns a canonical tree leaf without an LLM. Unreleased/develop adds `kind="Fact"/"Preference"/"Decision"/"Task"`; callers choose it, independent of topic/entity type. Omission retains Fact; v1.0.3 has no kind parameter. |
+| Turn end | `capture_turn(user=..., assistant=..., session_id=..., thread_id=...)` writes L0 according to policy; background execution is the host's responsibility |
+| Extract | `extract(session_id, incremental=True, promote=True, regen_pages=True)` runs synchronously outside the reply path; inspect `failure_reason` and each stage result |
+| Prompt injection | `recall(query, session_id=..., thread_id=..., manual_context=...)`; consume `rendered` or `snippets` |
+| Tool reads | `search(query, max_results=..., corpus=...)` returns `hits`; pass an actual returned path to `get(path, start=..., lines=...)` |
+| Checkpoint maintenance | Hold `memory.checkpoint_activity(thread_id)` for synchronous graph operations; asynchronous hosts use `async with memory.acheckpoint_activity(thread_id)` to drain accepted saver tasks and reject late child writes. On PG, `memory.checkpoint_maintenance(thread_id)` yields whether an exclusive guard was obtained; keep it across preview, backup and pruning. Verify thread ownership separately and upgrade every writer before enabling scheduled pruning. SQLite adds no database lock and still requires the host pause gate, but its async scope also drains accepted saver I/O. |
+| Close | Stop/wait for host-created tasks before releasing owned backend, checkpoint, and file-index resources |
 
-- 安装新发行包后更新 Python import、bridge 路径、OpenClaw entries/slot/allow/install 配置和
-  Hermes provider。迁移旧插件配置到新 ID，重新运行 setup/doctor；旧包需要自行卸载，避免宿主重复加载。
-- SQLite 数据库结构、namespace、`hm_*` 内部表、`harness-checkpoint-v1` 编码和 `.hmpkg`
-  文件格式保持不变。可以通过显式 `db_path` 继续读取原数据库，也可以停机后备份并迁移整个数据目录；
-  不要只复制仍在写入的 `.sqlite` 文件而遗漏 WAL。Chroma 的目录也需迁移或显式指定。
-- PostgreSQL 新共享 schema 为 `ydsz_memory`。使用旧数据库时保持原 DSN，在备份、停机并确认
-  新 schema 尚不存在后，由数据库所有者核实旧 schema 的实际名称，再执行
-  `ALTER SCHEMA "<旧 schema 的实际名称>" RENAME TO ydsz_memory;`（先替换占位符）。
-  已存在两个 schema 时不要覆盖，需要单独核对并合并数据。默认 DSN 数据库名也改为 `ydsz_memory`；
-  数据库本身不要求改名，可通过 `ydsz_memory_DSN` 显式配置原数据库。
-- portable 的 Agent 默认扫描路径为 `~/.Ydsz/agents/*/memory.sqlite` 和
-  `~/.ydsz-harness/*/memory.sqlite`。旧目录不再自动扫描；可迁移到新位置，或在 Python
-  `list_sources(extra_paths=[("agent", "/path/to/previous/*/memory.sqlite")])` 中显式补充扫描路径。
-- 本次源码更名不会自动搬移数据库，也不会执行远端仓库改名或 PyPI/npm 发布。
-  新默认路径/schema 不会自动发现旧位置，已有安装应先完成迁移再启动。
+`Memory.search()` searches archived chat messages; `Memory.recall()` returns fact-backed leaves.
+Neither is the same as Service tool search or prompt recall. Service `recall()` calls the prompt pipeline directly;
+automatic injection is atom-only, including optional vector atom hits, and returns empty when no atom matches.
+Runtime `recall` configuration serves explicit tool search; its raw/host-file policies do not widen automatic injection.
+OpenClaw hybrid prefetch passes `atomOnly: true` to the bridge and filters host-prefetched results to atom paths.
+Direct multi-source pipeline callers must explicitly pass `atom_only=False`.
 
-## 接入方式与边界
+Manual USER.md/MEMORY.md governance is optional wiring: pass `manual_documents_provider` when constructing Service,
+register an immediately returning enqueue callback with `set_manual_review_scheduler()`, and let a worker call synchronous
+`review_new_memory(max_atoms=20)`. Never wait for review inside the scheduler callback.
+Explicit reconciliation uses `reconcile_manual_documents()`; `manual_context` is the actual chat snapshot, a distinct input.
+The public background-review entry point is available from 1.0.3; see
+[manual document governance](agent/PROJECT_MAP.md#manual-document-governance) for statuses/version checks.
 
-Python 宿主优先使用 `MemoryService`；跨语言或隔离进程通过 stdio `ydszmemory-bridge` 接入。
-需要指定 Agent 的插件生命周期、工具 schema 和安装配置时，在 `plugins/<host>/` 实现适配。
-`src/ydsz_memory/adapters/` 提供库侧 CLI/协议入口，`plugins/` 负责外部宿主侧接线，两者职责不同。
+### Extraction budgets
 
-新增适配应明确四件事：namespace/session/thread 如何映射、何时 capture、何时召回和提炼、退出时如何清理后台任务。
-记忆处理规则复用 `MemoryService` / `MemoryRuntime`，不要在插件中复制抽取、promotion 或排序逻辑。
-在临时库上测试宿主契约，再以真实宿主验证安装、读写与生命周期；Python 单测不能代替宿主 E2E。
+On compatible adapters, candidate, episode, promotion, page and digest requests prefer reasoning off.
+Hosts can override `extraction.reasoning` globally or per stage, for example `{"candidate":"off","episode":"provider_default"}`.
 
-## 当前适配
+Set `supports_memory_reasoning = True` only on an adapter accepting `memory_policy` in `call_llm`.
+Use its `stage` and `requested` after selecting the actual route. Legacy clients receive no new arguments.
+`inherit` and `auto` select task defaults. Manual review, consolidation and dreaming prefer `low` when invoked.
+These preferences do not schedule work. `provider_default` omits the wire control. Explicit `off`, `low`,
+`medium` or `high` require support from the chosen adapter and model. HY4 only exposes enabled (high) and
+disabled (off). Unknown routes use provider defaults for inherited preferences.
+When a length stop reports positive completion tokens entirely consumed by reasoning, the built-in budget
+handler stops that stage without increasing the limit or splitting. The host can change its route or policy
+and retry pending candidates. Missing reasoning telemetry preserves ordinary length recovery. Hosts performing
+their own budget retries need to check usage before increasing their limit.
+
+Python runtime `extraction.max_tokens` accepts `null`, `"auto"` or a positive integer. Check
+`MemoryService.supports_adaptive_extraction` before advertising automatic adjustment.
+In Ydsz, `extract_max_tokens=0` resets the setting. The host owns model routing, reasoning
+controls and request timeouts. Its adapter can provide model output and context limits.
+Reasoning may consume part of the completion allowance. Explicit length detection permits one
+increase within the retry allowance before bounded splitting. A manual limit never grows.
+A failed candidate pass keeps the cursor unchanged. Episode failures occur after that commit.
+Monitor `last_extract_run.budget_retries`, `batch_splits`, `episode_failed` and `failure_reason`.
+Budget adjustments can increase total cost and latency. They cannot guarantee a valid response.
+
+## Atom embeddings
+
+Install `ydsz-memory[chroma,server]` (add the `postgres` extra for PostgreSQL). Set the named environment variable to the endpoint's key, or a placeholder for a local endpoint accepting unauthenticated requests. Enabling the feature sends the Atom assertion and search query to that endpoint. Supply the model's actual output dimension. This example uses a multilingual model served on a local OpenAI-compatible endpoint.
+
+```json
+{
+  "embedding": {
+    "enabled": true,
+    "base_url": "http://127.0.0.1:11434/v1",
+    "model": "bge-m3",
+    "dimensions": 1024,
+    "api_key_env": "EMBEDDING_API_KEY",
+    "directory": "~/.ydsz-memory/chroma",
+    "min_similarity": 0.59
+  }
+}
+```
+
+Pass the inner object as `Memory(..., embedding_config=config["embedding"])` in Python. The CLI and built-in MCP read the top-level section. Search through `MemoryService.recall()` or MCP `memory_search`; a returned path opens with `memory_get`. Call `memory.close()` when the host releases its instance.
+
+Use the same database and namespace as the service for maintenance. For PostgreSQL, replace `--db ./example.db` with `--backend postgres --dsn "$TEST_POSTGRES_DSN"` pointing at the intended database.
+
+```sh
+ydsz-memory --config config.json --namespace example --db ./example.db db sync-embeddings --status
+ydsz-memory --config config.json --namespace example --db ./example.db db sync-embeddings --batch-size 128
+```
+
+New writes update the projection after relational commit. After an import, restore, outage or interrupted rebuild, rerun the sync and inspect pending, failed and stale counts. Each batch skips persisted fingerprints already current. Use one process to write a local Chroma directory at a time. Stop its MCP service before running the standalone repair CLI against that directory. To change models, build and verify the new generation with the new config, then restart the service with that config. Explicitly bump `revision` when replacing weights under the same model name. To disable semantic recall, set `enabled` to false and reopen the instance. An explicit search allows 1500 ms for the vector stage by default. Adjust `query_budget_ms` for the endpoint. Automatic prefetch retains its 200 ms total budget and may return only keyword hits on a slow model response. Tune `min_similarity` with labeled retrieval and no-answer cases for the selected model.
+
+## JSON-RPC bridge
+
+The base installation provides `ydszmemory-bridge` without the CLI extra.
+Run `ydszmemory-bridge --probe` to check SQLite/FTS5, then start a process:
+
+```bash
+ydszmemory-bridge --namespace demo --db-path /path/to/demo.sqlite
+```
+
+stdin/stdout use one JSON object per line; stderr carries logs. For example, send these requests in order:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"handshake","params":{"client_version":"my-agent"}}
+{"jsonrpc":"2.0","id":2,"method":"memory_search","params":{"query":"Python","maxResults":5,"corpus":"all"}}
+```
+
+Responses contain the same id and either `result` or `error`. Protocol/parameter failures use JSON-RPC errors;
+unavailable extraction can return a normal result with `failure_reason`, so checking only error envelopes is insufficient.
+Common methods include `capture`, `extract`, `promote`, `memory_search`, `memory_get`, `stats`, `reindex`,
+`reconcile_manual_documents`, and `manual_document_review_status`. Fields follow
+[handlers/dispatch](../src/ydsz_memory/adapters/bridge/handlers.py) and
+[Runtime](../src/ydsz_memory/application/runtime.py), not a guaranteed one-to-one mapping to Service method names.
+Batching and durable progress share the [Runtime contract](agent/PROJECT_MAP.md#extraction-and-durable-progress).
+
+## Available adapters
 
 | | OpenClaw | Hermes |
 |---|---|---|
-| 插件 | npm `@ydsz-memory/openclaw` | Python `ydsz-memory-hermes` / native provider |
-| 接入 | TypeScript → stdio `ydszmemory-bridge` | Python provider → 进程内 `Bridge` |
-| Python 环境 | 独立 uv/pipx 环境，bridge 路径必须可用 | 必须装进 Hermes 实际使用的解释器 |
-| 存储 | 默认 SQLite，可配置 PostgreSQL | 当前 provider 构造 SQLite |
-| 默认 namespace | `openclaw__default` | `hermes__default` |
-| 配置 | `openclaw.json` 中 `plugins.entries.ydszmemory.config` | `$HERMES_HOME/ydszmemory.json` |
+| Plugin | npm `@ydsz-memory/openclaw` | Native provider in `plugins/hermes/ydszmemory` |
+| Transport | TypeScript → stdio `ydszmemory-bridge` | Python provider → in-process `Bridge` |
+| Python environment | Separate uv/pipx environment with a usable bridge path | Install into Hermes' actual interpreter |
+| Storage | SQLite default; PostgreSQL configurable | Provider currently constructs SQLite |
+| Automatic extraction | After `agent_end` capture, when enabled and `llm.endpoint` is configured | Current `sync_turn()` only captures; it does not call extract |
+| Default namespace | `openclaw__default` | `hermes__default` |
+| Configuration | `plugins.entries.ydszmemory.config` in `openclaw.json` | `$HERMES_HOME/ydszmemory.json` |
 
-Python 要求 3.12+，SQLite 需要 FTS5。宿主兼容要求以
-[OpenClaw manifest](../plugins/openclaw/ydszmemory/package.json) 和 Hermes provider contract 为准；
-Hermes 适配要求具备 `MemoryProvider` 接口的 v0.10.0+。安装说明不代表所有后续宿主版本均已验收。
+Use Python 3.12+ and SQLite with FTS5. Host requirements follow the
+[OpenClaw manifest](../plugins/openclaw/ydszmemory/package.json) and Hermes provider contract.
+Hermes needs v0.10.0+ with `MemoryProvider`; installation instructions are not acceptance of every later host version.
+
+## Terminal clients
+
+Antigravity users can run `ydsz-memory-harness install --terminals antigravity --url https://<memory-host>/mcp/` with `ydsz_memory_TOKEN` set. The global entry goes in `~/.gemini/config/mcp_config.json`. With `--project <dir>`, the workspace `.agents/mcp_config.json` launches a local Python stdio relay. It reads the endpoint and token from the user directory and forwards MCP messages over HTTP. Reopen the project, call `memory_search`, then pass a hit’s `path` to `memory_get`. Embedding settings belong to the serving process. Use the same scope on uninstall.
+
+`plugins/harness` installs recall and capture hooks for Claude Code, Codex, Cursor, Kiro, and DSH. The distribution name is `ydsz-memory-harness`. Each terminal installation calls the memory MCP endpoint with its own space token. It does not open a local memory database and does not embed a credential in the repository.
+
+The one-line installers use the published `main` branch. Use a local checkout to try installer changes before publication.
+
+macOS / Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TencentCloud/ydsz-memory/main/plugins/harness/install.sh \
+  | sh -s -- --url https://<memory-host>/mcp/ --token "$ydsz_TOKEN"
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/TencentCloud/ydsz-memory/main/plugins/harness/install.ps1 -OutFile install.ps1
+.\install.ps1 -Url https://<memory-host>/mcp/ -Token $env:ydsz_TOKEN
+```
+
+The script tries `uvx`, then `pipx`, then a temporary virtualenv. A manual install is `pip install ydsz-memory-harness` (or `pip install ./plugins/harness` from a checkout) followed by `ydsz-memory-harness install --url ... --token ...`.
+
+- Select one installation per token, for example `--terminals codex`. Issue another token for a second installation in the same space.
+- `--project <dir>` registers one repository. Hook scripts and the token file stay in the user directory.
+- `ydsz-memory-harness uninstall` removes this installer's registrations and files.
+
+Stop hooks pass new transcript bytes to a local parser, which calls `memory_capture(events=...)`. The server does not parse the transcript. The saved byte offset advances only after a successful capture. DSH loads the native plugin `dsh-ydsz-memory` (`dsh.engines.dsh` at least `0.2.0`) instead of the hook bridge.
+
+The Codex installer also exposes `memory_get` and `memory_save` through Streamable HTTP MCP. Recall hits include a `path` that `memory_get` can open. A local header helper reads the token from the hook configuration. Set `ydsz_CODEX_READ_ONLY=1` for a read-only token to expose only `memory_get` and disable capture. After installation, restart the MCP connection in Settings, check `/mcp`, and review the hooks in Settings or with `/hooks` in the CLI.
+
+With a writable token, set `ydsz_CODEX_EXTRACTION=codex` at install time to use the current Codex chat model. After capture, Stop requests one continuation for a turn with stored user evidence. The model may use `memory_propose` to submit a single batch of up to three independently updateable facts, each with a standalone assertion and its own event ID and exact evidence quote. This uses Codex model quota. `memory_save` remains an explicit durable write. Choose `ydsz_CODEX_EXTRACTION=server` to restore server extraction. Both the installer and server must support proposals.
+
+For a Codex terminal using an Ydsz-hosted model, choose a model on its read/write token in Shared Memory and run the generated setup prompt. The installer sets `ydsz_CODEX_EXTRACTION=ydsz` and `ydsz_CODEX_REVIEW_URL` to the Ydsz review endpoint (HTTPS or loopback). The Stop hook queues evidence IDs, the selected model reviews only this token’s captured user messages, and sends each assertion with a separate exact evidence quote. The provider credential stays in Ydsz.
+
+Both review modes classify each clause by intent and duration. A standing request phrased as a question can qualify. Temporary instructions and information requests are skipped. Codex looks up matching records with `memory_codex_related`; delegated review includes them with the verified evidence. A new fact enters review. A repetition appends evidence to the existing record. An explicit change to the same property and scope supersedes the confirmed value and retains its history. An uncertain change goes to review.
+
+The Memory overview shows when Codex delivered a user message, when the review turn finished without a recorded proposal, or how many candidates it submitted. Older hooks can show delivery and submitted candidates. A confirmed zero-proposal result requires a completion receipt from the updated hook. Server extraction has its own timestamp and result.
+
+Host directories, the `config.json` shape, and the page that can be handed to an assistant are in [plugins/harness/README.md](../plugins/harness/README.md) and [AI-SETUP.md](../plugins/harness/AI-SETUP.md).
 
 ## OpenClaw
 
-### 安装与激活
+### Installation and activation
 
 ```bash
 uv tool install 'ydsz-memory[cli]'
@@ -78,10 +202,10 @@ openclaw gateway restart
 ydsz-memory openclaw doctor
 ```
 
-也可用 `pipx install 'ydsz-memory[cli]'`。probe 应返回 `ok: true` 与 `fts5: true`。
-首次 setup 用 Python CLI：插件尚未取得 memory slot 时，其 `openclaw ydszmemory` 子命令可能还未注册。
-setup 配置 `plugins.slots.memory=ydszmemory`、conversation access、namespace 和 bridge 路径。
-单独在任意目录执行 npm install 不等于将插件注册到宿主。
+Alternatively use `pipx install 'ydsz-memory[cli]'`. Probe should return `ok: true` and `fts5: true`.
+Use the Python CLI for first setup: `openclaw ydszmemory` may not exist until the plugin owns the memory slot.
+Setup configures `plugins.slots.memory=ydszmemory`, conversation access, namespace, and bridge path.
+Running npm install in an arbitrary directory does not register a host plugin.
 
 ```bash
 ydsz-memory openclaw setup --profile proactive --namespace my_project
@@ -90,28 +214,28 @@ ydsz-memory openclaw setup --bridge-python /path/to/python
 ydsz-memory openclaw print-config --profile privacy
 ```
 
-setup 默认数据位于 `~/.openclaw/ydszmemory/<namespace>/memory.sqlite`；自定义 OpenClaw home 时随其变化。
-未显式配置路径的 bridge 才回退到 `~/.ydszmemory/<namespace>/memory.sqlite`，以实际生成的配置为准。
-`bridge.command` 优先于 `bridge.python`，前者由 setup 定位 console script。
-切换 PostgreSQL 时在 bridge 的 Python 环境安装 `[postgres]`，设置 `backend: "postgres"`，
-并向启动插件的进程注入 `ydsz_memory_DSN`；不要把含密码的 DSN 放入会经 argv 转发的 JSON 配置。
+Setup defaults to `~/.openclaw/ydszmemory/<namespace>/memory.sqlite`, following a custom OpenClaw home.
+Only a bridge without an explicit path falls back to `~/.ydszmemory/<namespace>/memory.sqlite`;
+inspect generated configuration. `bridge.command` takes precedence over `bridge.python`; setup locates the console script.
+For PG, install `[postgres]` in the bridge environment, set `backend: "postgres"`, and inject `ydsz_memory_DSN`
+into the plugin-starting process. Do not put credential-bearing DSNs in JSON forwarded through argv.
 
-### 配置与 profile
+### Configuration and profiles
 
-配置顺序为 profile 默认值 < 显式 override。不要把旧 profile 表当作运行时配置真源；
-完整字段、defaults 和合并逻辑见 [config.ts](../plugins/openclaw/ydszmemory/src/config.ts)，
-宿主校验见 [openclaw.plugin.json](../plugins/openclaw/ydszmemory/openclaw.plugin.json)。
+Profile defaults apply before explicit overrides. Old profile tables are not the runtime source of truth;
+see [config.ts](../plugins/openclaw/ydszmemory/src/config.ts) for fields/defaults/merge behavior and
+[openclaw.plugin.json](../plugins/openclaw/ydszmemory/openclaw.plugin.json) for host validation.
 
-| Profile | 主要用途 |
+| Profile | Purpose |
 |---|---|
-| `balanced` | 默认工具提示、原始对话 capture，raw 作 fallback |
-| `low_latency` | 减少搜索来源与捕获范围 |
-| `proactive` | `hybrid` 自动召回；依赖宿主调用 prefetch hook |
-| `privacy` | 收紧来源，raw 正文替换为占位文本，仍可保留 metadata |
-| `archive` | 更完整的对话留存，包括更多 tool 内容 |
-| `eval` | 用于合成评测，避免短消息过滤影响 fixture |
+| `balanced` | Default tool hints and conversation capture, with raw fallback |
+| `low_latency` | Fewer search sources and narrower capture |
+| `proactive` | `hybrid` recall, requiring the host prefetch hook |
+| `privacy` | Restricted sources, placeholder raw bodies, metadata may remain |
+| `archive` | Broader conversation retention, including more tool content |
+| `eval` | Synthetic evaluation without short-message fixture filtering |
 
-常用 override（合并到 `plugins.entries.ydszmemory.config`）：
+Common overrides, merged into `plugins.entries.ydszmemory.config`:
 
 ```json
 {
@@ -123,89 +247,95 @@ setup 默认数据位于 `~/.openclaw/ydszmemory/<namespace>/memory.sqlite`；�
 }
 ```
 
-| 配置组 | 关键字段与语义 |
+| Group | Important fields and semantics |
 |---|---|
-| `recall` | `mode`: `off` / `tool_hint` / `hybrid`；`default_corpus`: `all` / `memory` / `sessions` / `wiki` |
-| `recall` | `raw_policy`: `never` / `fallback` / `always`；`host_files_policy`: `off` / `include` / `only` |
-| `recall` | `default_max_results`、`max_prompt_chars`、`layer_order`、`citation_policy` 控制数量、展示预算和排序 |
-| `capture` | `agent_end_hook`、`include_roles`、`min_message_chars`、`include_tool_calls/results` 控制入库范围 |
-| `capture` | `skip_memory_echo` 过滤已注入片段；`host_files_watcher` 控制 Markdown 索引 |
-| `privacy` | `redact_secrets`、`redact_patterns`、`store_raw_content`、`store_tool_payloads` |
-| `llm` | `endpoint`、`model`、`model_heavy`、`api_key_env`、timeout/retries；优先环境变量，避免明文 key 经 argv 转发 |
-| `extraction` | `promote`、`regen_pages`、`max_candidates`、`page_regen_limit` |
-| `compaction` | 控制宿主上下文 flush 阈值与后续索引；不等于数据库 VACUUM |
-| `bridge` | `command` / `python`、`log_level`、`spawn_timeout_ms` |
+| `recall` | `mode`: `off` / `tool_hint` / `hybrid`; `default_corpus`: `all` / `memory` / `sessions` / `wiki` |
+| `recall` | `raw_policy`: `never` / `fallback` / `always`; `host_files_policy`: `off` / `include` / `only` |
+| `recall` | `default_max_results`, `max_prompt_chars`, `layer_order`, `citation_policy` control counts, display budget, ordering |
+| `capture` | `agent_end_hook`, `include_roles`, `min_message_chars`, `include_tool_calls/results` control capture scope |
+| `capture` | `skip_memory_echo` filters injected snippets; `host_files_watcher` controls Markdown indexing |
+| `privacy` | `redact_secrets`, `redact_patterns`, `store_raw_content`, `store_tool_payloads` |
+| `llm` | `endpoint`, `model`, `model_heavy`, `api_key_env`, timeouts/retries; prefer environment variables over argv-visible keys |
+| `extraction` | `promote`, `regen_pages`, `max_candidates`, `page_regen_limit`; Python Runtime/Hermes also accepts `max_tokens`, subject to each host schema |
+| `compaction` | Host context-flush thresholds and subsequent indexing, distinct from database VACUUM |
+| `bridge` | `command` / `python`, `log_level`, `spawn_timeout_ms` |
 
-`recall.mode=off` 只关闭 prompt section，不自动关闭 capture 或删除历史。
-`tool_hint` 提示模型使用工具；`hybrid` 在 host 调用 `recallPrefetcher` 后渲染结果。
-OpenClaw 的 `capture.extract_on_agent_end` 还需要配置 `llm.endpoint` 才触发自动提炼；无模型时只捕获 L0。
-旧字段 `recall.limit` / `total_chars` 保留兼容，新配置使用 `default_max_results` / `max_prompt_chars`。
+`recall.mode=off` disables the prompt section, not capture or history retention.
+`tool_hint` asks the model to use tools; `hybrid` renders results after the host invokes `recallPrefetcher`.
+OpenClaw automatic extraction also needs `capture.extract_on_agent_end` and `llm.endpoint`; without a model, it only captures L0.
+Legacy `recall.limit`/`total_chars` remain compatible; new configuration uses `default_max_results`/`max_prompt_chars`.
 
 ## Hermes
 
-### 安装器方式
+### Installation and activation
 
-先确定 Hermes 实际使用的 Python。下列路径为默认布局，非默认安装需要替换：
-
-```bash
-HERMES_PY=~/.hermes/hermes-agent/venv/bin/python
-uv pip install --python "$HERMES_PY" ydsz-memory-hermes
-"$HERMES_PY" -c 'import ydsz_memory, ydszmemory; print("ok")'
-"$HERMES_PY" -m ydszmemory.installer install --no-write-pth
-hermes gateway restart
-"$HERMES_PY" -m ydszmemory.installer doctor
-hermes memory status
-```
-
-这里包已安装到宿主解释器，`--no-write-pth` 避免另写共享解释器路径。
-没有 uv 时可在该解释器执行 `-m ensurepip --upgrade`，再用 `-m pip install ydsz-memory-hermes`。
-不要从 `hermes` 命令的 shebang 猜解释器，它可能是 shell wrapper。
-
-installer 将 provider 放到 `<hermes-source>/plugins/memory/ydszmemory/`，备份并修改 config 的
-`memory.provider: ydszmemory`。非默认布局用 `--hermes-home` / `--hermes-source`；
-升级覆盖需显式 `--force`。`doctor` 检查配置、文件与 import 能力，不等于完整 capture 验收。
-
-### Native plugin 方式
-
-维护者可用 `scripts/build-hermes-plugin.sh` 生成独立 plugin 目录；目录包含 provider 和 manifest，
-不包含 installer。将该目录作为独立仓库分发后，由用户使用实际的插件仓库 URL：
+Hermes' installer accepts `owner/repo/path/to/plugin`, so the provider can be installed directly from this repository:
 
 ```bash
-hermes plugins install --enable <plugin-repository-url>
+hermes plugins install TencentCloud/ydsz-memory/plugins/hermes/ydszmemory \
+  --ref <full-40-character-commit-SHA>
 hermes memory setup
 hermes gateway restart
 hermes memory status
 ```
 
-在 setup 中选择 `ydszmemory`，由宿主安装 manifest 声明的核心依赖。
-此分发方式没有 `ydszmemory.installer`，不要照抄安装器方式的 doctor；以宿主 status 和实际搜索验收。
-本仓不假定插件已被上游内置收录。
+`--ref` must be a full 40-character commit SHA; the host rejects short SHAs.
+Pin a validated revision. Source/revision metadata is stored in `~/.hermes/plugins/.install-metadata.json`.
+Select `ydszmemory` in `hermes memory setup`; the host installs the `ydsz-memory[cli]` dependency declared by plugin.yaml.
+Confirm loading with `hermes memory status`, then search a word from synthetic test chat:
+`hermes ydszmemory search "Python" -n 5 --corpus all`.
 
-### 配置和文件
+If dependency installation fails, inspect `hermes --print-runtime-command`: its first argument identifies the actual gateway
+Python. Install dependencies into that interpreter, not a guess based on the `hermes` shebang, which may be a shell wrapper.
+Install `ydsz-memory[cli]` there and restart the gateway.
 
-| 路径 | 用途 |
+This repository does not publish a separate `ydsz-memory-hermes` package to PyPI; that installation route returns 404.
+`plugins/hermes/ydszmemory/installer.py` is a copy/activation utility for repository E2E, not the released installation path.
+Maintainers can distribute a standalone plugin directory through `scripts/build-hermes-plugin.sh`.
+The repository does not assume the provider is built into upstream Hermes.
+
+### Configuration and files
+
+| Path | Purpose |
 |---|---|
-| `$HERMES_HOME/config.yaml` | 选择 `memory.provider` |
-| `$HERMES_HOME/ydszmemory.json` | 插件配置；省略时使用默认值 |
-| `$HERMES_HOME/ydszmemory/memory.sqlite` | 默认数据文件 |
-| `$HERMES_HOME/memories/` | 默认 host Markdown root |
+| `$HERMES_HOME/config.yaml` | Select `memory.provider` |
+| `$HERMES_HOME/ydszmemory.json` | Plugin configuration; defaults when omitted |
+| `$HERMES_HOME/ydszmemory/memory.sqlite` | Default store |
+| `$HERMES_HOME/memories/` | Default host Markdown root |
 
-`hermes memory setup` 调用 provider 的 `get_config_schema()` / `save_config()`；点号 key 会转换为嵌套配置，
-并深合并已有文件。配置支持 profile、namespace、db_path、recall/capture/privacy 与 host files，
-实际字段见 [provider 源码](../plugins/hermes/ydszmemory/__init__.py)。不要将 OpenClaw 的 TS profile 默认值照搬到 Hermes。
+`hermes memory setup` calls `get_config_schema()`/`save_config()`.
+Dotted keys become nested configuration and deep-merge with the existing file.
+Supported blocks include profile, namespace, db_path, recall/capture/privacy, llm/extraction, and host files;
+see the [provider](../plugins/hermes/ydszmemory/__init__.py). Do not copy OpenClaw's TS defaults into Hermes.
+In current Hermes/Python Runtime, `profile` is a configuration label, not an expansion of OpenClaw policies.
+For privacy/low-latency behavior, set `recall`, `capture`, and `privacy` explicitly and inspect effective status configuration.
 
 ```json
 {
   "namespace": "hermes__default",
   "recall": {"default_max_results": 5, "raw_policy": "fallback"},
   "capture": {"min_message_chars": 0, "include_roles": ["user", "assistant"]},
-  "privacy": {"redact_secrets": true, "store_tool_payloads": false}
+  "privacy": {"redact_secrets": true, "store_tool_payloads": false},
+  "llm": {"base_url": "https://<openai-compatible>/v1", "model": "<model>", "model_heavy": "<model>"},
+  "extraction": {"promote": true, "regen_pages": true}
 }
 ```
 
-## 共同验证与排错
+`llm`/`extraction` forward to Runtime with bridge `--config-json` semantics.
+A valid `endpoint` or `base_url` plus `model` enables the model client; missing/rejected configuration falls back to NoopLLMClient.
+Explicit extraction then returns `failure_reason` without preventing raw capture.
+Extraction controls `promote`, `regen_pages`, `max_candidates`, `max_tokens`, and `page_regen_limit`.
 
-先在测试环境完成几轮合成对话，再搜索实际写入的词：
+Current `sync_turn()` only calls capture in the background; `on_memory_write()` and `on_pre_compress()` also write raw only.
+These hooks do not call extract. Model configuration alone therefore creates no Candidates/Atoms.
+Additional host scheduling must call shared Runtime/Bridge `extract`; the provider has no separate automatic-extraction switch.
+Hermes `prefetch()` calls atom-only prompt recall directly; raw-only capture produces no automatic context until facts are saved or extracted/promoted. Tool settings such as `recall.raw_policy` apply to explicit search.
+Prefer environment credentials: without `api_key`, the client reads `api_key_env` (default `ydszmemory_LLM_API_KEY`),
+keeping plaintext keys out of shared configuration files.
+
+## Shared verification and troubleshooting
+
+Run several synthetic conversations in a test environment, then search words actually captured:
 
 ```bash
 openclaw ydszmemory status
@@ -214,32 +344,59 @@ hermes ydszmemory status
 hermes ydszmemory search "Python" -n 5 --corpus all
 ```
 
-用搜索返回的 path 调用 `memory_get` 或宿主 `show`；不要自行猜测 atom ID。
-检查命中层、正文、namespace，再检查模型 prompt 是否使用这些结果。
+Pass returned paths to `memory_get` or host `show`; do not guess atom IDs.
+Check layer, content, and namespace, then verify the model prompt actually uses the results.
 
-| 现象 | 检查顺序 |
+| Symptom | Check in order |
 |---|---|
-| bridge 启动失败 | probe 的 FTS5、有效 Python 路径、依赖、handshake 日志 |
-| Hermes import 失败 | 宿主解释器是否能 import，而非终端默认 Python |
-| 插件未加载 | memory slot/provider、安装目录、重启和宿主 status |
-| 没有 raw | conversation access、capture 开关、roles、短消息阈值、privacy、实际 db/namespace |
-| 没有 atom | 是否有 LLM、是否触发 extraction、Candidate 的 review 状态 |
-| 工具能搜但 prompt 没注入 | OpenClaw recall.mode、host 是否调用 prefetch；不要用 doctor 成功推断自动注入 |
-| host 文件没命中 | `host_files_root`、watcher、allowlist；默认不扫描整个工作目录 |
+| Bridge fails to start | FTS5 probe, effective Python path, dependencies, handshake logs |
+| Hermes import fails | Actual interpreter from `hermes --print-runtime-command`, not the terminal's default Python |
+| Plugin not loaded | Memory slot/provider, install location, restart, host status |
+| No raw | Conversation access, capture switch, roles, short-message threshold, privacy, actual DB/namespace |
+| No atoms | Valid LLM, actual extract invocation, failure_reason, Candidate state; Hermes sync_turn alone does not extract |
+| Tool search works but prompt is empty | OpenClaw recall.mode and real prefetch invocation; doctor success does not prove injection |
+| Host file missing | host_files_root, watcher, allowlist; defaults do not scan the whole workspace |
 
-默认文件范围为 `MEMORY.md`、`USER.md` 与显式专题 Markdown；不要把 session、日志或数据库加进 allowlist。
-迁移使用核心 CLI 的 `portable list-sources / pack / adopt / doctor`；导出的 `.hmpkg` 含记忆数据，不提交到仓库。
+Enabled file indexing scans root MEMORY.md/USER.md/DREAMS.md, date-named `memory/*.md` including slug variants,
+and `topics/*.md`/`projects/*.md`. Custom allowlists use safe relative Markdown globs, not the whole workspace.
+Hits are SQLite index snapshots, even with PG memory; file indexing is not completed semantic document review.
+Migration uses core CLI `portable list-sources / pack / adopt / doctor`; exported `.hmpkg` contains memory and must not be committed.
 
-## 修改适配器
+## Upgrading the raw search index
 
-共用业务逻辑放 `application/`；宿主层只转换 hook/tool contract。现有 OpenClaw/Hermes 适配暴露
-`memory_search(query, maxResults?, minScore?, corpus?)` 与 `memory_get(path, from?, lines?, corpus?)`。
-搜索结果含 `hits[]`，路径读取返回 `path/excerpt`；corpus 和字段以实际工具 schema 为准。
+Run the new CLI during the host upgrade, before resuming writers. Use the same database settings as the host.
 
-Hermes 的 `initialize` 必须接受 `hermes_home`；provider 方法和 manifest 事件 hook 是两类接口，不能混放。
-`sync_turn` 负责后台 capture，`prefetch` 同步召回，`queue_prefetch` 当前是 no-op；shutdown 要等待后台任务。
-[plugin.yaml](../plugins/hermes/ydszmemory/plugin.yaml) 和 [contract tests](../tests/test_hermes_contract.py)
-共同维护接口。fallback stub 只能支撑本仓单测，真实 Hermes 兼容性仍需 E2E。
+```bash
+ydsz-memory --backend sqlite --db "$MEMORY_DB" --namespace "$AGENT_NAMESPACE" db upgrade-index
+ydsz-memory --backend postgres --dsn "$MEMORY_DSN" db upgrade-index
+```
+
+Run once per SQLite file **and namespace**, or once per PostgreSQL database for all namespaces.
+SQLite holds the file's writer lock while rebuilding. Stop older SQLite processes before the upgrade
+and restart them with the new library, since the new triggers require its SQL functions.
+PostgreSQL blocks writes to the shared raw event table while building its GIN index.
+A failed rebuild rolls back and the same command can be retried. A repeat after success reports `already_current`.
+
+Fresh stores start with an empty current index. Opening an older store or searching it leaves the historical
+index pending. Capture, automatic atom recall and original path reads continue. Explicit `memory_search`
+returns available hits with a `warning` containing the upgrade command. With zero hits, `empty_reason`
+also carries the hint. After the upgrade commits, the next search can use captured turns, including those
+written while the upgrade was pending.
+
+## Modifying adapters
+
+Put shared behavior in `application/`; host adapters only translate hook/tool contracts.
+Current adapters expose `memory_search(query, maxResults?, minScore?, corpus?)` and
+`memory_get(path, from?, lines?, corpus?)`. Search returns `hits[]`, reads return `path/excerpt`;
+follow the actual tool schema for corpus and fields.
+Raw events match and rank using text captions. Serialized image blocks and standalone image placeholders are excluded.
+Reading a raw virtual path through Memory returns the original evidence.
+
+Hermes `initialize` accepts `hermes_home`; provider methods and manifest event hooks are separate interfaces.
+`sync_turn` captures in the background, `prefetch` recalls synchronously, and `queue_prefetch` is currently a no-op.
+Shutdown joins each thread for at most 5 seconds and stops the file index; it neither guarantees all slow work finished nor closes Memory.
+[plugin.yaml](../plugins/hermes/ydszmemory/plugin.yaml) and [contract tests](../tests/test_hermes_contract.py) define the interface.
+Fallback stubs support repository unit tests only; real Hermes compatibility requires E2E.
 
 ```bash
 uv run pytest tests/test_hermes_contract.py tests/test_hermes_adapter.py tests/test_hermes_install.py -q
@@ -251,4 +408,47 @@ npm run build --prefix plugins/openclaw/ydszmemory
 bash scripts/e2e_openclaw_test.sh
 ```
 
-E2E 可能安装或启动宿主，使用隔离环境并阅读脚本；缺少真实 host 导致的 skip 不算兼容性通过。
+Read E2E scripts first and use isolated environments: they may install/start hosts.
+A missing real host that causes skips is not compatibility acceptance.
+
+<a id="更名与已有安装迁移"></a>
+
+## Renaming and migrating existing installations
+
+Use `ydsz-memory` for the distribution/CLI, `ydsz_memory` for Python imports, `ydszmemory-bridge` for the bridge,
+and `ydszmemory` for OpenClaw/Hermes plugin IDs. Entry-point naming is breaking;
+there are no old command/import/environment aliases. Persistent-format compatibility is described below.
+
+For previous installations, stop hosts and all database writers, back up configuration/data, then update installation/startup settings:
+
+| Setting | Current name |
+|---|---|
+| Distribution / Python import | `ydsz-memory` / `ydsz_memory` |
+| Bridge / Hermes plugin | `ydszmemory-bridge` / this repository's `plugins/hermes/ydszmemory` |
+| OpenClaw package / plugin ID | `@ydsz-memory/openclaw` / `ydszmemory` |
+| Environment prefixes | `ydsz_memory_*` / `ydszmemory_*` |
+| Local data directories | `~/.ydsz-memory/` / `~/.ydszmemory/` |
+| Plugin data directories | `~/.openclaw/ydszmemory/` / `$HERMES_HOME/ydszmemory/` |
+| Deployment-directory parameter | `ydsz_memory_DIR` / `--ydsz-memory-dir` |
+| Hermes configuration | `$HERMES_HOME/ydszmemory.json` |
+| Python agent host | `ydsz-harness` |
+
+- After installing the distribution, update imports, bridge paths, OpenClaw entries/slot/allow/install settings, and Hermes provider.
+  Migrate plugin configuration to the new ID and rerun setup/doctor. Uninstall old packages yourself to avoid duplicate host loading.
+- SQLite structure/namespaces, internal `hm_*` tables, `harness-checkpoint-v1` encoding, and `.hmpkg` remain unchanged by the rename.
+  Continue with an explicit db_path or stop, back up, and move the complete data directory. Do not copy a live .sqlite alone and omit WAL.
+  Move Chroma directories or configure their locations explicitly as well.
+- The shared PG schema is `ydsz_memory`; 0.9.6 to 0.9.11 used `harness_memory`. Keep the existing DSN and do not rename schemas:
+  stop every 0.9.x writer first, then upgrade. Opening a namespace whose `ydsz_memory` rows are still empty copies its old rows and
+  `{ns}:` meta keys automatically; `harness_memory` itself is never changed. A namespace that already has new rows is not merged
+  automatically: `Memory.legacy_schema_status()` reports it, and `Memory.merge_legacy_schema()` previews (default) or merges it,
+  skipping rows whose keys exist. Similar entities or branches may then appear twice. Call both on the host's already-open `Memory`,
+  because constructing a new instance may itself run the automatic copy. Purging a namespace also discards its old rows for good
+  (the marker lives in `ydsz_memory.meta`, so dropping the whole `ydsz_memory` schema forgets it). `legacy_grew` in the status is the
+  per-table net growth of old rows since the copy, i.e. a 0.9.x writer kept writing; those rows are not merged.
+  The default DSN database name is also ydsz_memory, but renaming the database is unnecessary: set `ydsz_memory_DSN` to use the old one.
+- Portable agent scans default to `~/.ydsz/agents/*/memory.sqlite` and `~/.ydsz-harness/*/memory.sqlite`.
+  Old directories are no longer discovered automatically. Move them or pass
+  `list_sources(extra_paths=[("agent", "/path/to/previous/*/memory.sqlite")])` explicitly from Python.
+- New defaults do not discover old SQLite paths, Chroma directories or configuration, and installing the package moves no files.
+  Finish moving those before starting the new installation. The PG schema is the exception described above: it is copied per namespace on open.

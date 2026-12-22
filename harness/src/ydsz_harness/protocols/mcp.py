@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from typing import Any
+from contextlib import aclosing
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from ydsz_harness.protocols.langgraph import LangGraphProtocol
+
+if TYPE_CHECKING:
+    from langgraph.types import Durability
 
 
 class MCPStreamWrapper:
@@ -54,9 +58,11 @@ class MCPProtocol(LangGraphProtocol):
         """Human-readable protocol name."""
         return "mcp"
 
-    async def call(self, messages: list[BaseMessage], config: dict[str, Any]) -> dict[str, Any]:
+    async def call(
+        self, messages: list[BaseMessage], config: dict[str, Any], *, durability: Durability | None = None
+    ) -> dict[str, Any]:
         """Execute a call and convert result to MCP CreateMessageResult format."""
-        raw = await self._graph.ainvoke({"messages": messages}, config=config)
+        raw = await super().call(messages, config, durability=durability)
         return self._to_create_message_result(raw)
 
     async def stream(
@@ -68,21 +74,22 @@ class MCPProtocol(LangGraphProtocol):
         internal model calls such as conversation summarization are filtered
         consistently before conversion to the MCP wire format.
         """
-        async for event in super().stream(messages, config, **kwargs):
-            if event.get("type") != "token":
-                continue
-            token = event.get("content", "")
-            if not token:
-                continue
-            yield {
-                "role": "assistant",
-                "content": {"type": "text", "text": token},
-                "model": "ydsz-harness",
-            }
+        async with aclosing(super().stream(messages, config, **kwargs)) as events:
+            async for event in events:
+                if event.get("type") != "token":
+                    continue
+                token = event.get("content", "")
+                if not token:
+                    continue
+                yield {
+                    "role": "assistant",
+                    "content": {"type": "text", "text": token},
+                    "model": "ydsz-harness",
+                }
 
     async def stream_events(self, messages: list[Any], config: dict[str, Any], **kwargs: Any) -> Any:
         """Return an MCP-wrapped v3 stream object."""
-        inner = await self._graph.astream_events({"messages": messages}, config=config, version="v3", **kwargs)
+        inner = await super().stream_events(messages, config, **kwargs)
         return MCPStreamWrapper(inner)
 
     # ------------------------------------------------------------------

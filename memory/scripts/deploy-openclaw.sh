@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 #
 # deploy-openclaw.sh — Deploy the ydszmemory plugin to an OpenClaw server.
 #

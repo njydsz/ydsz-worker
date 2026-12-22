@@ -2055,6 +2055,22 @@ def _grant_personalization_tab_permissions(db: DatabasePool) -> None:
 
 
 def run_migrations(db: DatabasePool) -> None:
+    """Bring *db* to the current schema version.
+
+    Two phases, deliberately overlapping:
+
+    1. **Per-version application** — for each migration file newer than the
+       recorded watermark, apply that version's DDL. The branches below are
+       the canonical v(N-1)→vN steps; a few call the same ``_ensure_*`` helpers
+       as phase 2 because a single-version replay must also produce them.
+    2. **Idempotent reconciliation** (the trailing block) — re-assert every
+       column/table the app reads. This is what makes a database whose
+       ``_schema_version`` was clamped *past* a migration (restores, legacy
+       upgrades) converge without replaying history.
+
+    So the ``_ensure_*`` helpers appearing in both phases is intentional: phase
+    1 keeps the numbered SQL pair equivalent, phase 2 repairs skipped versions.
+    """
     if db.dialect == "sqlite":
         _repair_legacy_schema(db)
     for version, path in _discover(db.dialect):
@@ -2089,6 +2105,10 @@ def run_migrations(db: DatabasePool) -> None:
                 _ensure_knowledge_bases_schema(db)
         else:
             _apply_sqlite_migration(db, version, path)
+
+    # ── Phase 2: idempotent reconciliation ────────────────────────────────
+    # Re-assert every structure the application reads. Safe to run on any
+    # database regardless of how its watermark got here.
     _reconcile_pre_squash_schema_version(db)
     _ensure_knowledge_bases_schema(db)
     _ensure_skill_packages_schema(db)

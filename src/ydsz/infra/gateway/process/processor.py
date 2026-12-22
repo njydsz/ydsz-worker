@@ -644,6 +644,7 @@ class GlobalProcessor:
         from ydsz.infra.metrics import METRICS  # noqa: PLC0415
 
         METRICS.inc("messages_total")
+        METRICS.inc("channel_messages_total")
 
         agent_id = msg.tenant_id or ""
         if not agent_id:
@@ -958,6 +959,7 @@ class GlobalProcessor:
         from ydsz.infra.metrics import METRICS  # noqa: PLC0415
 
         METRICS.inc("messages_total")
+        METRICS.inc("channel_messages_total")
 
         agent_id = msg.tenant_id or ""
         if not agent_id:

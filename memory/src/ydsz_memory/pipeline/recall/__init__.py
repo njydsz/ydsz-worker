@@ -1,12 +1,13 @@
-"""Recall path: query → atom (primary) + raw fallback → prompt-injectable text.
+"""Automatic atom recall and explicit multi-source search.
 
-The L2 atom layer is the **primary** recall source, with raw events kept as a
-**fallback** for things that haven't been promoted yet. The output is a single
+``recall_for_prompt`` defaults to canonical atoms only, including optional
+vector atom hits. Explicit tool search sets ``atom_only=False`` to enable
+multi-source routing with raw fallback. The output is a single
 ``RecallResult`` with each snippet tagged by the layer it came from, so adapters
 can render or trace per-layer. A single-source raw FTS recall is still available
 via ``sources=("raw",)``.
 
-Order of operations (default ``sources=("atom","raw")``):
+The legacy ``recall_multi_source`` helper keeps its existing behavior:
 1. FTS5 search atoms; collect up to ``limit`` snippets, ranked by
    importance + BM25.
 2. If atoms returned fewer than ``limit`` snippets, top up with raw
@@ -24,11 +25,12 @@ import hashlib
 import json
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal
 
 from ydsz_memory.core import Memory
+from ydsz_memory.domain.raw_search import raw_search_text
 from ydsz_memory.domain.retention import MANUAL_DOCUMENTS_RECALL_KEY, is_runtime_error
 from ydsz_memory.pipeline.recall.rerank import RerankCandidate
 from ydsz_memory.pipeline.recall.suppress import manual_recall_policy
@@ -123,7 +125,7 @@ def _raw_to_snippet(event: RawEvent, *, per_snippet_chars: int) -> RecallSnippet
         source_id=event.id,
         timestamp_iso=event.timestamp.isoformat(),
         role_hint=_role_for_raw(event),
-        text=_truncate(event.content.strip(), per_snippet_chars),
+        text=_truncate(raw_search_text(event.content), per_snippet_chars),
         layer="raw",
     )
 
@@ -211,6 +213,8 @@ def recall_multi_source(
                 if e.id in raw_ids_in_atoms:
                     continue  # already covered by an accepted atom
                 snippet = _raw_to_snippet(e, per_snippet_chars=per_snippet_chars)
+                if not snippet.text:
+                    continue
                 if consumed + len(snippet.text) > total_chars:
                     break
                 consumed += len(snippet.text)
@@ -307,7 +311,7 @@ exposed as a constant so dogfood scripts can reference it."""
 RawPolicy = Literal["fallback", "never", "always"]
 """How raw transcript participates in ``recall_for_prompt``.
 
-``fallback`` (default, auto-inject): keep raw only when no durable
+Only applies when ``atom_only=False``. ``fallback`` (default): keep raw only when no durable
 (atom / page / episode) candidate exists. ``never`` drops raw always.
 ``always`` keeps raw mixed in — used by ``memory_search`` when the
 runtime config asks for it. The eval baseline ``recall_multi_source``
@@ -327,14 +331,21 @@ def recall_for_prompt(
     weights: tuple[float, float, float, float, float] | None = None,
     per_entity_cap: int = 3,
     suppress_threshold: float = 0.85,
+    min_token_coverage: float = 0.0,
     total_budget_tokens: int = 1500,
     total_budget_ms: int = 200,
     cache: object | None = None,
     now: datetime | None = None,
     raw_policy: str = "fallback",
+    atom_only: bool = True,
     manual_context: dict[str, str] | None = None,
 ) -> RecallResult:
-    """Full recall pipeline.
+    """Recall canonical atoms for automatic prompt injection.
+
+    ``atom_only=True`` restricts gathering to atoms (including optional
+    vector atom hits). No raw, page, or episode fallback runs when there
+    are no matching atoms. Explicit search callers use ``atom_only=False``
+    to retain multi-source routing and the supplied ``raw_policy``.
 
     Stages:
 
@@ -342,8 +353,8 @@ def recall_for_prompt(
     2. parse query → entity / time / co-reference hints
     3. route → pick sources, resolve co-reference from active stack
     4. push query mentions to active stack (D41a-C)
-    5. gather candidates from each source under per-source timeouts
-       (D43-A clamped to remaining global budget)
+    5. gather candidates from each source under per-source timeouts.
+       Apply the optional coverage floor before deduplication and fallback.
     5b. apply ``raw_policy`` and drop raw from the current session
         (event ``session_id`` / ``thread_id`` intersecting the current
         session scope) so auto-inject does not echo this conversation
@@ -371,11 +382,13 @@ def recall_for_prompt(
             weights=weights,
             per_entity_cap=per_entity_cap,
             suppress_threshold=suppress_threshold,
+            min_token_coverage=min_token_coverage,
             total_budget_tokens=total_budget_tokens,
             total_budget_ms=total_budget_ms,
             cache=cache,
             now=now,
             raw_policy=raw_policy,
+            atom_only=atom_only,
             manual_context=manual_context,
         )
     except DRIVER_ERRORS:
@@ -393,11 +406,13 @@ def _recall_for_prompt_impl(
     weights: tuple[float, float, float, float, float] | None,
     per_entity_cap: int,
     suppress_threshold: float,
+    min_token_coverage: float,
     total_budget_tokens: int,
     total_budget_ms: int,
     cache: object | None,
     now: datetime | None,
     raw_policy: str,
+    atom_only: bool,
     manual_context: dict[str, str] | None,
 ) -> RecallResult:
     from datetime import UTC
@@ -420,13 +435,27 @@ def _recall_for_prompt_impl(
     pin = now or datetime.now(UTC)
 
     # 1. Cache lookup --------------------------------------------------
-    typed_cache: RecallCache | None = cache if isinstance(cache, RecallCache) else None
+    typed_cache: RecallCache | None = (
+        cache if isinstance(cache, RecallCache) and memory.managed_embedding is None else None
+    )
     manual_policy = memory.get_meta(MANUAL_DOCUMENTS_RECALL_KEY)
+    floor = min_token_coverage if min_token_coverage > 0 else 0.0
     cache_thread = thread_id
-    if thread_id is not None and (manual_policy or manual_context):
-        cache_revision = (manual_policy or "") + json.dumps(manual_context, sort_keys=True)
+    if thread_id is not None:
+        cache_revision = json.dumps(
+            {
+                "atom_only": atom_only,
+                "raw_policy": raw_policy,
+                "min_token_coverage": floor,
+                "limit": limit,
+                "session_id": session_id or thread_id,
+                "manual_policy": manual_policy,
+                "manual_context": manual_context,
+            },
+            sort_keys=True,
+        )
         suffix = hashlib.sha256(cache_revision.encode()).hexdigest()
-        cache_thread = f"{thread_id}:manual:{suffix}"
+        cache_thread = f"{thread_id}:recall:{suffix}"
     if typed_cache is not None and cache_thread is not None:
         hit = typed_cache.get(thread_id=cache_thread, query=query)
         if hit is not None:
@@ -437,8 +466,14 @@ def _recall_for_prompt_impl(
     # 2-3. Parse + route -----------------------------------------------
     parsed = parse_query(query, now=pin)
     decision = route(memory, parsed, thread_id=thread_id)
+    sources = tuple(
+        s
+        for s in decision.sources
+        if (not atom_only or s in {"atom", "vector"}) and (s != "raw" or raw_policy != "never")
+    )
+    parsed = replace(parsed, topic=decision.topic)
 
-    if not decision.sources:
+    if not sources:
         return RecallResult(snippets=[], rendered="")
 
     # 4. Push query mentions -------------------------------------------
@@ -457,11 +492,12 @@ def _recall_for_prompt_impl(
     candidates = gather_candidates(
         memory,
         parsed,
-        sources=decision.sources,
+        sources=sources,
         per_source_limit=max(limit * 4, 10),
         sw=sw,
         entity_anchor_ids=decision.resolved_entity_ids,
         manual_context=manual_context,
+        min_token_coverage=floor,
     )
     candidates = _filter_prompt_raw(
         candidates,

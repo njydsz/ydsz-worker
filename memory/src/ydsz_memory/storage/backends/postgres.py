@@ -6,16 +6,19 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from ydsz_memory.domain.datetime import as_utc
-from ydsz_memory.storage.backends import _UNSET, _Unset
+from ydsz_memory.domain.raw_search import IMAGE_BLOCK_TYPES, IMAGE_PAYLOAD_FIELDS, IMAGE_PLACEHOLDERS
+from ydsz_memory.storage.backends import _UNSET, CodexReviewEvidence, SearchIndexUpgradeRequired, _Unset
+from ydsz_memory.storage.backends.namespace import normalize_namespace
 from ydsz_memory.storage.backends.postgres_pool import acquire_pool
 from ydsz_memory.types import (
     ActiveEntity,
@@ -42,9 +45,14 @@ logger = logging.getLogger(__name__)
 # All namespaces share one fixed set of tables inside this schema.
 SHARED_SCHEMA = "ydsz_memory"
 
+# Version the SQL projection and index together so existing indexes stay valid.
+_RAW_SEARCH_FUNCTION = f"{SHARED_SCHEMA}.raw_search_text_v1"
+_RAW_SEARCH_VECTOR = f"to_tsvector('simple', {_RAW_SEARCH_FUNCTION}(content))"
+_RAW_SEARCH_INDEX = "raw_events_text_v1_fts"
+
 # Version of the shared-table layout, stamped into ``meta``. Bump when the
 # DDL below changes shape and add a corresponding migration.
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "3"
 
 # Arbitrary constant identifying "ydsz-memory DDL" for pg_advisory_xact_lock,
 # so concurrent Memory instances (multiple agents / processes booting at once)
@@ -52,14 +60,12 @@ SCHEMA_VERSION = "1"
 _DDL_LOCK_KEY = 0x68_6D_65_6D  # "hmem"
 _DDL_LOCK_TIMEOUT = "5s"
 
-# Tables with a generated tsvector column, and that column's name. Their FTS
-# indexes are namespace-scoped by ``_scope_fts_indexes_by_namespace``.
-_FTS_INDEXES: tuple[tuple[str, str], ...] = (
-    ("memory_nodes", "content_tsv"),
-    ("raw_events", "content_tsv"),
-    ("candidates", "fts_tsv"),
-    ("atoms", "fts_tsv"),
-    ("episodes", "fts_tsv"),
+# Table, indexed vector, and base index name.
+_FTS_INDEXES: tuple[tuple[str, str, str], ...] = (
+    ("memory_nodes", "content_tsv", "memory_nodes_fts"),
+    ("candidates", "fts_tsv", "candidates_fts"),
+    ("atoms", "fts_tsv", "atoms_fts"),
+    ("episodes", "fts_tsv", "episodes_fts"),
 )
 
 # Tables owned by this backend, in parent-before-child order (memory_nodes has
@@ -78,6 +84,26 @@ _TABLES = (
     "episodes",
     "digests",
 )
+
+
+_INDEX_NAME = re.compile(r"CREATE INDEX IF NOT EXISTS (\w+)")
+
+
+def _ensure_index(cur: Any, existing: set[str], ddl: str) -> None:
+    """Run ``CREATE INDEX IF NOT EXISTS`` only for an index that is missing.
+
+    The statement takes a SHARE lock on the table before it notices the index
+    exists, so any uncommitted write there (a long merge, another agent's
+    transaction) would stall every later startup past its lock timeout.
+    A single-column FTS index already replaced by its namespace-scoped
+    ``*_ns`` counterpart also counts as present; recreating it on every
+    startup only for ``_scope_fts_indexes_by_namespace`` to drop it again
+    was wasted work.
+    """
+    match = _INDEX_NAME.match(ddl)
+    if match is not None and (match.group(1) in existing or f"{match.group(1)}_ns" in existing):
+        return
+    cur.execute(ddl)
 
 
 def _rowcount(value: Any) -> int:
@@ -108,10 +134,11 @@ class PostgresMemoryBackend:
         dsn: str = "postgresql://localhost/ydsz_memory",
         **kwargs: Any,
     ) -> None:
-        self._ns = re.sub(r"[^a-z0-9_]", "_", namespace.lower())
+        self._ns = normalize_namespace(namespace)
         self._dsn = dsn
         self._connect_kwargs = dict(kwargs)
         self._conn: Any = None  # only held while an operation/transaction owns it
+        self._after_commit: list[Callable[[], None]] = []
         self._in_transaction = False
         self._closed = False
         self._conn_lock = threading.RLock()
@@ -121,6 +148,7 @@ class PostgresMemoryBackend:
             with self._connection():
                 self._init_schema()
                 self._migrate_legacy_schema()
+                self._migrate_pre_rename_schema()
         except BaseException:
             self.close()
             raise
@@ -150,6 +178,14 @@ class PostgresMemoryBackend:
                 finally:
                     self._conn = None
 
+    def after_commit(self, action: Callable[[], None]) -> None:
+        """Run projection work outside the lock and only after an outer transaction commits."""
+        with self._conn_lock:
+            if self._in_transaction:
+                self._after_commit.append(action)
+                return
+        action()
+
     @contextmanager
     def transaction(self) -> Generator[None, None, None]:
         """Hold one connection and lock for the complete atomic transaction."""
@@ -163,6 +199,9 @@ class PostgresMemoryBackend:
                     yield
                 finally:
                     self._in_transaction = False
+                    actions, self._after_commit = self._after_commit, []
+        for action in actions:
+            action()
 
     @contextmanager
     def _cursor(self) -> Generator[Any, None, None]:
@@ -182,12 +221,14 @@ class PostgresMemoryBackend:
     def _init_schema(self) -> None:
         with self._cursor() as cur:
             # A stale reader must fail this bootstrap promptly instead of
-            # leaving ``Ydsz run`` apparently hung before uvicorn binds.
+            # leaving ``ydsz run`` apparently hung before uvicorn binds.
             cur.execute(f"SET LOCAL lock_timeout = '{_DDL_LOCK_TIMEOUT}'")
             # Serialize concurrent boot-time DDL across agents/processes.
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (_DDL_LOCK_KEY,))
             cur.execute(f"CREATE SCHEMA IF NOT EXISTS {SHARED_SCHEMA}")
             cur.execute(f"SET search_path TO {SHARED_SCHEMA}, public")
+            cur.execute("SELECT indexname FROM pg_indexes WHERE schemaname = %s", (SHARED_SCHEMA,))
+            indexes = {str(row["indexname"]) for row in cur.fetchall()}
 
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS meta (
@@ -232,10 +273,18 @@ class PostgresMemoryBackend:
                         DEFERRABLE INITIALLY IMMEDIATE
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS memory_nodes_parent ON memory_nodes(namespace, parent_id)")
-            cur.execute("CREATE INDEX IF NOT EXISTS memory_nodes_level ON memory_nodes(namespace, level)")
-            cur.execute("CREATE INDEX IF NOT EXISTS memory_nodes_fts ON memory_nodes USING GIN(content_tsv)")
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS memory_nodes_parent ON memory_nodes(namespace, parent_id)"
+            )
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS memory_nodes_level ON memory_nodes(namespace, level)"
+            )
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS memory_nodes_fts ON memory_nodes USING GIN(content_tsv)"
+            )
 
+            cur.execute("SELECT to_regclass(%s) IS NULL AS fresh", (f"{SHARED_SCHEMA}.raw_events",))
+            fresh_raw_table = cur.fetchone()["fresh"]
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS raw_events (
                     namespace TEXT NOT NULL,
@@ -252,12 +301,30 @@ class PostgresMemoryBackend:
                     PRIMARY KEY (namespace, id)
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS raw_events_time ON raw_events(namespace, timestamp)")
-            cur.execute("CREATE INDEX IF NOT EXISTS raw_events_session ON raw_events(namespace, session_id)")
-            cur.execute("CREATE INDEX IF NOT EXISTS raw_events_thread ON raw_events(namespace, thread_id)")
-            cur.execute("CREATE INDEX IF NOT EXISTS raw_events_host ON raw_events(namespace, host)")
-            cur.execute("CREATE INDEX IF NOT EXISTS raw_events_type ON raw_events(namespace, event_type)")
-            cur.execute("CREATE INDEX IF NOT EXISTS raw_events_fts ON raw_events USING GIN(content_tsv)")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS raw_capture_keys (
+                    namespace TEXT NOT NULL,
+                    capture_key TEXT NOT NULL,
+                    raw_id TEXT NOT NULL,
+                    policy TEXT,
+                    PRIMARY KEY (namespace, capture_key)
+                )
+            """)
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS raw_events_time ON raw_events(namespace, timestamp)"
+            )
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS raw_events_session ON raw_events(namespace, session_id)"
+            )
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS raw_events_thread ON raw_events(namespace, thread_id)"
+            )
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS raw_events_host ON raw_events(namespace, host)")
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS raw_events_type ON raw_events(namespace, event_type)"
+            )
+            if fresh_raw_table:
+                self._build_raw_search_index(cur)
 
             # ----------------------------------------------------------
             # M2: L1 Candidates
@@ -292,13 +359,19 @@ class PostgresMemoryBackend:
                     PRIMARY KEY (namespace, id)
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS candidates_status ON candidates(namespace, status)")
-            cur.execute("CREATE INDEX IF NOT EXISTS candidates_session ON candidates(namespace, session_id)")
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS candidates_target_entity ON candidates(namespace, target_entity_id)"
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS candidates_status ON candidates(namespace, status)")
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS candidates_session ON candidates(namespace, session_id)"
             )
-            cur.execute("CREATE INDEX IF NOT EXISTS candidates_created_at ON candidates(namespace, created_at)")
-            cur.execute("CREATE INDEX IF NOT EXISTS candidates_fts ON candidates USING GIN(fts_tsv)")
+            _ensure_index(
+                cur,
+                indexes,
+                "CREATE INDEX IF NOT EXISTS candidates_target_entity ON candidates(namespace, target_entity_id)",
+            )
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS candidates_created_at ON candidates(namespace, created_at)"
+            )
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS candidates_fts ON candidates USING GIN(fts_tsv)")
 
             # ----------------------------------------------------------
             # M2: L2 Atoms
@@ -330,12 +403,14 @@ class PostgresMemoryBackend:
                     PRIMARY KEY (namespace, id)
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS atoms_entity ON atoms(namespace, entity_id)")
-            cur.execute("CREATE INDEX IF NOT EXISTS atoms_importance ON atoms(namespace, importance)")
-            cur.execute("CREATE INDEX IF NOT EXISTS atoms_created_at ON atoms(namespace, created_at)")
-            cur.execute("CREATE INDEX IF NOT EXISTS atoms_occurred_at ON atoms(namespace, occurred_at)")
-            cur.execute("CREATE INDEX IF NOT EXISTS atoms_superseded ON atoms(namespace, superseded_by)")
-            cur.execute("CREATE INDEX IF NOT EXISTS atoms_fts ON atoms USING GIN(fts_tsv)")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS atoms_entity ON atoms(namespace, entity_id)")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS atoms_importance ON atoms(namespace, importance)")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS atoms_created_at ON atoms(namespace, created_at)")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS atoms_occurred_at ON atoms(namespace, occurred_at)")
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS atoms_superseded ON atoms(namespace, superseded_by)"
+            )
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS atoms_fts ON atoms USING GIN(fts_tsv)")
 
             # ----------------------------------------------------------
             # M2: L3 Entities (minimal — no summary; D28)
@@ -353,8 +428,10 @@ class PostgresMemoryBackend:
                     PRIMARY KEY (namespace, id)
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS entities_type ON entities(namespace, entity_type)")
-            cur.execute("CREATE INDEX IF NOT EXISTS entities_name ON entities(namespace, LOWER(canonical_name))")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS entities_type ON entities(namespace, entity_type)")
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS entities_name ON entities(namespace, LOWER(canonical_name))"
+            )
 
             # ----------------------------------------------------------
             # M2: Aliases (string-normalized lookup)
@@ -370,8 +447,8 @@ class PostgresMemoryBackend:
                     PRIMARY KEY (namespace, alias, entity_id)
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS aliases_alias ON aliases(namespace, alias)")
-            cur.execute("CREATE INDEX IF NOT EXISTS aliases_entity ON aliases(namespace, entity_id)")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS aliases_alias ON aliases(namespace, alias)")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS aliases_entity ON aliases(namespace, entity_id)")
 
             # ----------------------------------------------------------
             # M3: L3 Entity Pages (long-form summary; D32-D37)
@@ -387,6 +464,7 @@ class PostgresMemoryBackend:
                     dirty BOOLEAN NOT NULL DEFAULT TRUE,
                     regen_attempt_count INTEGER NOT NULL DEFAULT 0,
                     summary_version INTEGER NOT NULL DEFAULT 0,
+                    mutation_version BIGINT NOT NULL DEFAULT 0,
                     last_regen_at TIMESTAMPTZ,
                     last_user_edit_at TIMESTAMPTZ,
                     created_at TIMESTAMPTZ NOT NULL,
@@ -395,9 +473,30 @@ class PostgresMemoryBackend:
                     UNIQUE (namespace, entity_id)
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS entity_pages_dirty ON entity_pages(namespace, dirty)")
-            cur.execute("CREATE INDEX IF NOT EXISTS entity_pages_updated ON entity_pages(namespace, updated_at)")
-            cur.execute("CREATE INDEX IF NOT EXISTS entity_pages_last_regen ON entity_pages(namespace, last_regen_at)")
+            # Even a no-op ALTER requests ACCESS EXCLUSIVE. Under the
+            # initialization advisory lock, only migrate an absent column
+            # so an ordinary reader cannot block already-migrated stores.
+            cur.execute(
+                """SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = %s AND table_name = 'entity_pages'
+                     AND column_name = 'mutation_version'""",
+                (SHARED_SCHEMA,),
+            )
+            if cur.fetchone() is None:
+                cur.execute(
+                    "ALTER TABLE entity_pages ADD COLUMN IF NOT EXISTS mutation_version BIGINT NOT NULL DEFAULT 0"
+                )
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS entity_pages_dirty ON entity_pages(namespace, dirty)"
+            )
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS entity_pages_updated ON entity_pages(namespace, updated_at)"
+            )
+            _ensure_index(
+                cur,
+                indexes,
+                "CREATE INDEX IF NOT EXISTS entity_pages_last_regen ON entity_pages(namespace, last_regen_at)",
+            )
 
             # ----------------------------------------------------------
             # M4: thread active-entity LRU stack (D41a + D41b)
@@ -412,9 +511,11 @@ class PostgresMemoryBackend:
                     PRIMARY KEY (namespace, thread_id, entity_id)
                 )
             """)
-            cur.execute(
+            _ensure_index(
+                cur,
+                indexes,
                 "CREATE INDEX IF NOT EXISTS thread_active_entities_seen "
-                "ON thread_active_entities(namespace, thread_id, last_seen_at DESC)"
+                "ON thread_active_entities(namespace, thread_id, last_seen_at DESC)",
             )
 
             # ----------------------------------------------------------
@@ -436,12 +537,18 @@ class PostgresMemoryBackend:
                     PRIMARY KEY (namespace, id)
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS journal_time ON journal(namespace, timestamp)")
-            cur.execute("CREATE INDEX IF NOT EXISTS journal_action ON journal(namespace, action)")
-            cur.execute("CREATE INDEX IF NOT EXISTS journal_target_entity ON journal(namespace, target_entity_id)")
-            cur.execute("CREATE INDEX IF NOT EXISTS journal_target_atom ON journal(namespace, target_atom_id)")
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS journal_target_candidate ON journal(namespace, target_candidate_id)"
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS journal_time ON journal(namespace, timestamp)")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS journal_action ON journal(namespace, action)")
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS journal_target_entity ON journal(namespace, target_entity_id)"
+            )
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS journal_target_atom ON journal(namespace, target_atom_id)"
+            )
+            _ensure_index(
+                cur,
+                indexes,
+                "CREATE INDEX IF NOT EXISTS journal_target_candidate ON journal(namespace, target_candidate_id)",
             )
             # RISK-026 / ADR-025: journal is the highest-churn shared table
             # (every namespace's extract_run heartbeat + every real mutation
@@ -488,10 +595,14 @@ class PostgresMemoryBackend:
                     PRIMARY KEY (namespace, id)
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS episodes_occurred ON episodes(namespace, occurred_at)")
-            cur.execute("CREATE INDEX IF NOT EXISTS episodes_session ON episodes(namespace, session_id)")
-            cur.execute("CREATE INDEX IF NOT EXISTS episodes_emotion ON episodes(namespace, emotion)")
-            cur.execute("CREATE INDEX IF NOT EXISTS episodes_fts ON episodes USING GIN(fts_tsv)")
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS episodes_occurred ON episodes(namespace, occurred_at)"
+            )
+            _ensure_index(
+                cur, indexes, "CREATE INDEX IF NOT EXISTS episodes_session ON episodes(namespace, session_id)"
+            )
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS episodes_emotion ON episodes(namespace, emotion)")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS episodes_fts ON episodes USING GIN(fts_tsv)")
 
             # ----------------------------------------------------------
             # M5: Weekly/monthly digests of episodes
@@ -513,7 +624,7 @@ class PostgresMemoryBackend:
                     UNIQUE (namespace, period_kind, period_key)
                 )
             """)
-            cur.execute("CREATE INDEX IF NOT EXISTS digests_start ON digests(namespace, period_start)")
+            _ensure_index(cur, indexes, "CREATE INDEX IF NOT EXISTS digests_start ON digests(namespace, period_start)")
 
             self._scope_fts_indexes_by_namespace(cur)
 
@@ -522,6 +633,102 @@ class PostgresMemoryBackend:
         # shared schema for this connection's lifetime.
         self._conn.execute(f"SET search_path TO {SHARED_SCHEMA}, public")
         self._conn.commit()
+
+    @staticmethod
+    def _raw_search_indexes(cur: Any) -> dict[str, bool]:
+        # The projection version is part of each physical index name. Check
+        # validity as well so an interrupted external build cannot enable search.
+        cur.execute(
+            """SELECT c.relname AS name, i.indisvalid AND i.indisready AS ready
+               FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+               WHERE i.indrelid = to_regclass(%s)
+                 AND i.indexrelid IN (to_regclass(%s), to_regclass(%s))""",
+            (
+                f"{SHARED_SCHEMA}.raw_events",
+                f"{SHARED_SCHEMA}.{_RAW_SEARCH_INDEX}",
+                f"{SHARED_SCHEMA}.{_RAW_SEARCH_INDEX}_ns",
+            ),
+        )
+        return {row["name"]: row["ready"] for row in cur.fetchall()}
+
+    def raw_search_index_ready(self) -> bool:
+        with self._cursor() as cur:
+            return any(self._raw_search_indexes(cur).values())
+
+    def _build_raw_search_index(self, cur: Any) -> None:
+        self._ensure_raw_search_function(cur)
+        scoped = self._enable_btree_gin()
+        name = f"{_RAW_SEARCH_INDEX}_ns" if scoped else _RAW_SEARCH_INDEX
+        columns = f"namespace, ({_RAW_SEARCH_VECTOR})" if scoped else f"({_RAW_SEARCH_VECTOR})"
+        cur.execute(f"CREATE INDEX {name} ON {SHARED_SCHEMA}.raw_events USING GIN ({columns})")
+
+    def upgrade_search_index(self) -> bool:
+        """Build once for the shared raw_events table in a maintenance transaction."""
+        with self._cursor() as cur:
+            if self._in_transaction:
+                raise RuntimeError("Run the index upgrade outside a business transaction")
+            cur.execute(f"SET LOCAL lock_timeout = '{_DDL_LOCK_TIMEOUT}'")
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (_DDL_LOCK_KEY,))
+            indexes = self._raw_search_indexes(cur)
+            if any(indexes.values()):
+                return False
+            for name in indexes:
+                cur.execute(sql.SQL("DROP INDEX {}").format(sql.Identifier(SHARED_SCHEMA, name)))
+            self._build_raw_search_index(cur)
+        return True
+
+    @staticmethod
+    def _ensure_raw_search_function(cur: Any) -> None:
+        """Install the SQL equivalent of raw_search_text for indexed writes."""
+        cur.execute("SELECT to_regprocedure(%s) AS projection", (f"{_RAW_SEARCH_FUNCTION}(text)",))
+        if cur.fetchone()["projection"] is not None:
+            return
+        cur.execute(
+            sql.SQL(r"""
+                CREATE FUNCTION {function_name}(transcript text) RETURNS text
+                LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE SET search_path TO pg_catalog
+                AS $raw_search$
+                DECLARE
+                    line text;
+                    trimmed text;
+                    block jsonb;
+                    kept text[] := ARRAY[]::text[];
+                    projected text := btrim(transcript, E' \t\r\n\f\013');
+                BEGIN
+                    IF strpos(transcript, '{{') <> 0 OR strpos(transcript, chr(10)) <> 0 THEN
+                        FOREACH line IN ARRAY string_to_array(transcript, chr(10)) LOOP
+                            trimmed := btrim(line, E' \t\r\n\f\013');
+                            IF trimmed = ANY({placeholders}::text[]) THEN
+                                CONTINUE;
+                            END IF;
+                            IF left(trimmed, 1) = '{{' AND right(trimmed, 1) = '}}' THEN
+                                BEGIN
+                                    block := trimmed::jsonb;
+                                    IF block->>'type' = ANY({block_types}::text[])
+                                        AND block ?| {payload_fields}::text[] THEN
+                                        CONTINUE;
+                                    END IF;
+                                EXCEPTION WHEN data_exception THEN
+                                    NULL;  -- Ordinary text can also start and end with braces.
+                                END;
+                            END IF;
+                            kept := array_append(kept, line);
+                        END LOOP;
+                        projected := btrim(array_to_string(kept, chr(10)), E' \t\r\n\f\013');
+                    END IF;
+                    IF projected = ANY({placeholders}::text[]) THEN
+                        RETURN '';
+                    END IF;
+                    RETURN projected;
+                END;
+                $raw_search$
+            """).format(
+                function_name=sql.Identifier(*_RAW_SEARCH_FUNCTION.split(".")),
+                block_types=sql.Literal(list(IMAGE_BLOCK_TYPES)),
+                payload_fields=sql.Literal(list(IMAGE_PAYLOAD_FIELDS)),
+                placeholders=sql.Literal(list(IMAGE_PLACEHOLDERS)),
+            )
+        )
 
     def _scope_fts_indexes_by_namespace(self, cur: Any) -> None:
         """Replace single-column FTS indexes with ``(namespace, tsv)`` ones.
@@ -541,8 +748,8 @@ class PostgresMemoryBackend:
         Runs under the caller's advisory lock, so concurrent instances cannot
         race the swap.
         """
-        scoped_names = {f"{table}_fts_ns" for table, _column in _FTS_INDEXES}
-        legacy_names = {f"{table}_fts" for table, _column in _FTS_INDEXES}
+        legacy_names = {index for _table, _column, index in _FTS_INDEXES}
+        scoped_names = {f"{index}_ns" for index in legacy_names}
         cur.execute(
             "SELECT indexname FROM pg_indexes WHERE schemaname = %s AND indexname = ANY(%s)",
             (SHARED_SCHEMA, list(scoped_names | legacy_names)),
@@ -554,9 +761,8 @@ class PostgresMemoryBackend:
             return
         if not self._enable_btree_gin():
             return
-        for table, column in _FTS_INDEXES:
-            scoped_name = f"{table}_fts_ns"
-            legacy_name = f"{table}_fts"
+        for table, column, legacy_name in _FTS_INDEXES:
+            scoped_name = f"{legacy_name}_ns"
             if scoped_name not in existing:
                 cur.execute(f"CREATE INDEX IF NOT EXISTS {scoped_name} ON {table} USING GIN (namespace, {column})")
             # Redundant now: every FTS query is namespace-scoped.
@@ -587,11 +793,22 @@ class PostgresMemoryBackend:
     # ------------------------------------------------------------------
 
     def _legacy_schema_exists(self, cur: Any) -> bool:
+        """A per-namespace schema: ``raw_events`` without a ``namespace`` column.
+
+        A table with that column belongs to a shared layout, never to one namespace.
+        """
         cur.execute(
             "SELECT 1 FROM information_schema.tables WHERE table_schema = %s AND table_name = 'raw_events'",
             (self._ns,),
         )
-        return cur.fetchone() is not None
+        if cur.fetchone() is None:
+            return False
+        cur.execute(
+            """SELECT 1 FROM information_schema.columns
+               WHERE table_schema = %s AND table_name = 'raw_events' AND column_name = 'namespace'""",
+            (self._ns,),
+        )
+        return cur.fetchone() is None
 
     def _legacy_has_uuid_ids(self, cur: Any) -> bool:
         """True when the legacy schema predates TEXT ids (data unusable)."""
@@ -638,10 +855,12 @@ class PostgresMemoryBackend:
         the legacy schema is renamed to ``{ns}__old`` as a backup — data is
         never dropped here.
         """
+        from ydsz_memory.storage.backends.postgres_legacy import LEGACY_SCHEMA
+
         ns = self._ns
-        if ns == SHARED_SCHEMA:
-            # A namespace literally named like the shared schema would make the
-            # legacy probe match the shared tables themselves — never migrate.
+        if ns in {SHARED_SCHEMA, LEGACY_SCHEMA}:
+            # A namespace named like a shared schema (current or pre-1.0) would
+            # make the legacy probe match shared tables themselves — never migrate.
             self._conn.commit()
             return
         with self._cursor() as cur:
@@ -696,6 +915,55 @@ class PostgresMemoryBackend:
         self._conn.commit()
         logger.info("migrated legacy memory schema %r into shared tables (%d rows)", ns, copied)
 
+    def _migrate_pre_rename_schema(self) -> None:
+        """Copy this namespace from the pre-1.0 ``harness_memory`` schema if still empty.
+
+        Databases without that schema pay one catalog lookup. The copy holds
+        only this namespace's lock, and every lock wait in it is bounded, so
+        neither other agents nor this one wait indefinitely; a timed-out copy
+        is retried on the next open. A failure is logged and rolled back rather than raised: the
+        rows stay in the old schema, and the store must still open.
+        """
+        from ydsz_memory.storage.backends import postgres_legacy
+
+        with self._cursor() as cur:
+            # Rows are filtered by ``namespace``, so namespaces named like either
+            # schema are safe here (unlike the per-namespace-schema migration).
+            present = postgres_legacy.legacy_present(cur)
+        self._conn.commit()
+        if not present:
+            return
+        try:
+            # Explicit: with ``autocommit=True`` an implicit transaction would
+            # commit each table on its own and release the lock immediately.
+            with self._conn.transaction(), self._conn.cursor() as cur:
+                postgres_legacy.lock_namespace(cur, self._ns)
+                # Our own transaction: bound every lock wait in it (e.g. on a
+                # legacy table someone holds), then give up and open anyway.
+                cur.execute(f"SET LOCAL lock_timeout = '{postgres_legacy.LOCK_TIMEOUT}'")
+                postgres_legacy.auto_migrate(cur, self._ns, _TABLES)
+        except psycopg.Error:
+            logger.exception("could not migrate namespace %r from the pre-1.0 schema", self._ns)
+
+    def legacy_schema_status(self) -> dict[str, Any]:
+        """Rows of this namespace in the pre-1.0 schema. See :mod:`postgres_legacy`."""
+        from ydsz_memory.storage.backends import postgres_legacy
+
+        with self._cursor() as cur:
+            return postgres_legacy.status(cur, self._ns, _TABLES)
+
+    def merge_legacy_schema(self, *, dry_run: bool) -> dict[str, Any]:
+        """Merge this namespace's pre-1.0 rows into its current tables in one transaction.
+
+        A dry run only reads and takes no lock.
+        """
+        from ydsz_memory.storage.backends import postgres_legacy
+
+        with self.transaction(), self._cursor() as cur:
+            if not dry_run:
+                postgres_legacy.lock_namespace(cur, self._ns)
+            return postgres_legacy.merge(cur, self._ns, _TABLES, dry_run=dry_run)
+
     def _rename_legacy_schema(self, cur: Any) -> None:
         # PG identifiers cap at 63 bytes; keep room for the suffix.
         backup = f"{self._ns[:56]}__old"
@@ -719,11 +987,19 @@ class PostgresMemoryBackend:
         Returns the total number of rows deleted. The shared tables and
         other namespaces are untouched.
         """
+        from ydsz_memory.storage.backends import postgres_legacy
+
         total = 0
-        with self._cursor() as cur:
+        with self.transaction(), self._cursor() as cur:
+            # Purging is a decision to discard this namespace's memory, including
+            # anything in the pre-1.0 schema: record it so that memory is never
+            # copied back on a later open. Recorded even when this role cannot
+            # see that schema, since access may be granted later.
+            postgres_legacy.lock_namespace(cur, self._ns)
+            postgres_legacy.mark_purged(cur, self._ns)
             # Children before parents: memory_nodes self-FK is the only one.
             cur.execute("SET CONSTRAINTS ALL DEFERRED")
-            for table in _TABLES:
+            for table in ("raw_capture_keys", *_TABLES):
                 cur.execute(f"DELETE FROM {table} WHERE namespace = %s", (self._ns,))
                 total += _rowcount(cur.rowcount)
         return total
@@ -981,6 +1257,37 @@ class PostgresMemoryBackend:
                 rows,
             )
 
+    def claim_capture_keys(
+        self, entries: dict[str, str], policy: str | None = None
+    ) -> dict[str, tuple[str, str | None]]:
+        if not entries:
+            return {}
+        with self._cursor() as cur:
+            cur.execute(
+                """INSERT INTO raw_capture_keys (namespace, capture_key, raw_id, policy)
+                   SELECT %s, k, v, %s FROM unnest(%s::text[], %s::text[]) AS t(k,v) ORDER BY k
+                   ON CONFLICT (namespace, capture_key) DO NOTHING RETURNING capture_key""",
+                (self._ns, policy, list(entries), list(entries.values())),
+            )
+            conflicts = entries.keys() - {row["capture_key"] for row in cur.fetchall()}
+            if not conflicts:
+                return {}
+            cur.execute(
+                "SELECT capture_key, raw_id, policy FROM raw_capture_keys "
+                "WHERE namespace = %s AND capture_key = ANY(%s)",
+                (self._ns, list(conflicts)),
+            )
+            return {row["capture_key"]: (row["raw_id"], row["policy"]) for row in cur.fetchall()}
+
+    def capture_history_pages(self, user: str, session: str) -> Iterator[list[RawEvent]]:
+        with self.transaction(), self._connection() as conn, conn.cursor(name="raw_capture_backfill") as cur:
+            cur.execute(
+                'SELECT * FROM raw_events WHERE namespace = %s AND "user" = %s AND session_id = %s ORDER BY id',
+                (self._ns, user, session),
+            )
+            while rows := cur.fetchmany(200):
+                yield [self._row_to_raw(row) for row in rows]
+
     def get_raw(self, event_id: str) -> RawEvent | None:
         with self._cursor() as cur:
             cur.execute(
@@ -1041,12 +1348,15 @@ class PostgresMemoryBackend:
         return [self._row_to_raw(r) for r in rows]
 
     def search_raw(self, query: str, *, limit: int = 10) -> list[RawEvent]:
+        """Match and rank projected raw text, returning the original events."""
         with self._cursor() as cur:
+            if not any(self._raw_search_indexes(cur).values()):
+                raise SearchIndexUpgradeRequired()
             cur.execute(
-                """SELECT * FROM raw_events
+                f"""SELECT * FROM raw_events
                     WHERE namespace = %s
-                      AND content_tsv @@ plainto_tsquery('simple', %s)
-                    ORDER BY ts_rank(content_tsv, plainto_tsquery('simple', %s)) DESC
+                      AND {_RAW_SEARCH_VECTOR} @@ plainto_tsquery('simple', %s)
+                    ORDER BY ts_rank({_RAW_SEARCH_VECTOR}, plainto_tsquery('simple', %s)) DESC
                     LIMIT %s""",
                 (self._ns, query, query, limit),
             )
@@ -1106,6 +1416,57 @@ class PostgresMemoryBackend:
             if existing and frozenset(existing) == target_ids:
                 return True
         return False
+
+    def codex_fact_targets(self, caller: str) -> list[dict[str, Any]]:
+        with self._cursor() as cur:
+            cur.execute(
+                """SELECT c.id AS candidate_id, coalesce(a.id,c.id) AS target_id,
+                   c.assertion AS candidate_assertion, coalesce(a.assertion,c.assertion) AS assertion,
+               c.payload->>'scope' AS scope,
+                   c.payload->>'aspect' AS aspect, c.payload->>'value' AS value, c.status, a.id AS atom_id
+            FROM candidates c JOIN raw_events r ON r.id=c.quote_event_id AND r.namespace=c.namespace
+            LEFT JOIN atoms a ON a.candidate_id=c.id AND a.namespace=c.namespace
+            WHERE c.namespace = %s AND ((r."user"=%s AND r.host='codex') OR (r.host='manual'
+                 AND r."user" IS NULL AND r.event_type='manual' AND r.payload->'metadata'->>'caller'=%s))
+              AND ((a.id IS NULL AND c.status IN ('pending','needs_review'))
+                OR (a.id IS NOT NULL AND a.deprecated_at IS NULL))
+            ORDER BY c.created_at DESC""",
+                (self._ns, caller, caller),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+    def append_codex_evidence(self, candidate: Candidate, atom: AtomCard | None, event_id: str, quote: str) -> None:
+        with self._cursor() as cur:
+            if event_id in candidate.raw_event_ids:
+                return
+            refs = [*candidate.raw_event_ids, event_id]
+            quotes = dict(candidate.payload.get("evidence_quotes") or {})
+            quotes.setdefault(candidate.quote_event_id, candidate.verbatim_quote)
+            quotes[event_id] = quote
+            payload = {**candidate.payload, "evidence_quotes": quotes}
+            cur.execute(
+                "UPDATE candidates SET raw_event_ids=%s, payload=%s WHERE namespace = %s AND id=%s AND status=%s",
+                (Jsonb(refs), Jsonb(payload), self._ns, candidate.id, candidate.status),
+            )
+            if cur.rowcount != 1:
+                raise ValueError("candidate was reviewed concurrently")
+            if atom is not None:
+                atom_refs = list(dict.fromkeys([*atom.raw_event_ids, event_id]))
+                cur.execute(
+                    "UPDATE atoms SET raw_event_ids=%s WHERE namespace = %s AND id=%s AND deprecated_at IS NULL",
+                    (Jsonb(atom_refs), self._ns, atom.id),
+                )
+                if cur.rowcount != 1:
+                    raise ValueError("memory was updated concurrently")
+
+    def retire_codex_draft(self, candidate_id: str, successor: str) -> bool:
+        with self._cursor() as cur:
+            cur.execute(
+                "UPDATE candidates SET status='rejected', promotion_reason=%s, decided_by='rule', decided_at=%s"
+                " WHERE namespace = %s AND id=%s AND status IN ('needs_review','pending','conflict')",
+                (f"superseded by {successor}", datetime.now(UTC), self._ns, candidate_id),
+            )
+            return bool(cur.rowcount == 1)
 
     def save_candidate(self, candidate: Candidate) -> None:
         """Insert a new candidate. Strict insert; duplicate id → UniqueViolation."""
@@ -1288,6 +1649,14 @@ class PostgresMemoryBackend:
             row = cur.fetchone()
         return self._row_to_atom(row) if row else None
 
+    def embedding_store_id(self, proposed: str) -> str:
+        key = self._meta_key("embedding.store_id")
+        with self._cursor() as cur:
+            cur.execute("INSERT INTO meta(key,value) VALUES (%s,%s) ON CONFLICT DO NOTHING", (key, proposed))
+            cur.execute("SELECT value FROM meta WHERE key=%s", (key,))
+            info = cur.connection.info
+            return json.dumps([self._ns, info.host, info.port, info.dbname, str(cur.fetchone()["value"])])
+
     def list_atoms(
         self,
         *,
@@ -1341,11 +1710,16 @@ class PostgresMemoryBackend:
     def deprecate_atom(self, atom_id: str, *, deprecated_at: datetime) -> bool:
         with self._cursor() as cur:
             cur.execute(
-                "UPDATE atoms SET deprecated_at = %s WHERE namespace = %s AND id = %s",
+                "UPDATE atoms SET deprecated_at = %s WHERE namespace = %s AND id = %s AND deprecated_at IS NULL",
                 (deprecated_at, self._ns, atom_id),
             )
-            count = _rowcount(cur.rowcount)
-        return count > 0
+            if not cur.rowcount:
+                return False
+            cur.execute(
+                "DELETE FROM memory_nodes WHERE namespace = %s AND level = 'leaf' AND atom_id = %s",
+                (self._ns, atom_id),
+            )
+        return True
 
     def search_atoms(
         self,
@@ -1367,6 +1741,64 @@ class PostgresMemoryBackend:
             )
             rows = cur.fetchall()
         return [self._row_to_atom(r) for r in rows]
+
+    def search_atom_terms(
+        self,
+        terms: Sequence[str],
+        *,
+        entity_ids: Sequence[str] = (),
+        start: datetime | None = None,
+        end: datetime | None = None,
+        limit: int = 20,
+    ) -> list[AtomCard]:
+        clauses = ["a.namespace = %s", "a.deprecated_at IS NULL"]
+        args: list[object] = [self._ns]
+        order = "a.occurred_at DESC"
+        join = ""
+        if terms:
+            # Existing tsvectors keep continuous Han text in a single lexeme. Match
+            # CJK phrases as literal substrings, and Latin words via the native index.
+            han = [term for term in terms if re.search(r"[㐀-鿿]", term)]
+            latin = [term for term in terms if term not in han]
+            query = " || ".join("phraseto_tsquery('simple', %s)" for _ in latin)
+            joins = []
+            scores = []
+            prefix: list[object] = []
+            matches = []
+            if latin:
+                joins.append(f"CROSS JOIN (SELECT {query} AS q) lexical")
+                prefix.extend(latin)
+                matches.append("a.fts_tsv @@ lexical.q")
+                scores.append("ts_rank(a.fts_tsv, lexical.q)")
+            if han:
+                joins.append("""CROSS JOIN LATERAL (
+                    SELECT coalesce(sum(length(t)),0) AS weight FROM unnest(%s::text[]) t
+                    WHERE strpos(a.assertion,t)>0 OR strpos(a.verbatim_quote,t)>0
+                       OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(a.search_terms) term WHERE strpos(term,t)>0)
+                ) cjk""")
+                prefix.append(han)
+                matches.append("cjk.weight > 0")
+                scores.append("cjk.weight")
+            join = " ".join(joins)
+            args = prefix + args
+            clauses.append("(" + " OR ".join(matches) + ")")
+            order = "(" + " + ".join(scores) + ") DESC"
+        if entity_ids:
+            clauses.append("a.entity_id = ANY(%s)")
+            args.append(list(entity_ids))
+        if start is not None:
+            clauses.append("a.occurred_at >= %s")
+            args.append(start)
+        if end is not None:
+            clauses.append("a.occurred_at < %s")
+            args.append(end)
+        with self._cursor() as cur:
+            cur.execute(
+                f"SELECT a.* FROM atoms a {join} WHERE {' AND '.join(clauses)} ORDER BY {order}, a.id LIMIT %s",
+                [*args, limit],
+            )
+            rows = cur.fetchall()
+        return [self._row_to_atom(row) for row in rows]
 
     def search_atoms_by_time_range(
         self,
@@ -1528,7 +1960,7 @@ class PostgresMemoryBackend:
                     """SELECT * FROM entities
                         WHERE namespace = %s
                           AND LOWER(canonical_name) = LOWER(%s) AND entity_type = %s
-                        LIMIT 1""",
+                        LIMIT 2""",
                     (self._ns, canonical_name, entity_type),
                 )
             else:
@@ -1536,11 +1968,11 @@ class PostgresMemoryBackend:
                     """SELECT * FROM entities
                         WHERE namespace = %s
                           AND LOWER(canonical_name) = LOWER(%s)
-                        LIMIT 1""",
+                        LIMIT 2""",
                     (self._ns, canonical_name),
                 )
-            row = cur.fetchone()
-        return self._row_to_entity(row) if row else None
+            rows = cur.fetchall()
+        return self._row_to_entity(rows[0]) if len(rows) == 1 else None
 
     def list_entities(
         self,
@@ -1624,17 +2056,59 @@ class PostgresMemoryBackend:
                 ),
             )
 
+    def scan_live_atoms(self, after_id: str, *, limit: int) -> list[AtomCard]:
+        with self._cursor() as cur:
+            cur.execute(
+                """SELECT * FROM atoms WHERE namespace = %s AND id > %s AND deprecated_at IS NULL
+                        ORDER BY id LIMIT %s""",
+                (self._ns, after_id, limit),
+            )
+            rows = cur.fetchall()
+        return [self._row_to_atom(row) for row in rows]
+
+    def similar_name_candidates(self, entity: Entity, prefix: str, *, limit: int) -> list[Entity]:
+        with self._cursor() as cur:
+            cur.execute(
+                """SELECT * FROM entities WHERE namespace = %s AND entity_type = %s AND id <> %s
+                    AND starts_with(lower(canonical_name), %s)
+                        ORDER BY lower(canonical_name), id LIMIT %s""",
+                (self._ns, entity.entity_type, entity.id, prefix, limit),
+            )
+            rows = cur.fetchall()
+        return [self._row_to_entity(row) for row in rows]
+
+    def match_entity_names(self, names: Sequence[str]) -> dict[str, list[Entity]]:
+        """Find all owners, including legacy canonical names without alias rows."""
+        if not names:
+            return {}
+        with self._cursor() as cur:
+            cur.execute(
+                """SELECT a.alias AS matched_name, e.* FROM aliases a JOIN entities e
+                       ON (e.namespace, e.id) = (a.namespace, a.entity_id)
+                   WHERE a.namespace = %s AND a.alias = ANY(%s)
+                   UNION ALL
+                   SELECT lower(canonical_name) AS matched_name, e.* FROM entities e
+                   WHERE namespace = %s AND lower(canonical_name) = ANY(%s)""",
+                (self._ns, list(names), self._ns, list(names)),
+            )
+            rows = cur.fetchall()
+        matches: dict[str, dict[str, Entity]] = {}
+        for row in rows:
+            entity = self._row_to_entity(row)
+            matches.setdefault(row["matched_name"], {})[entity.id] = entity
+        return {name: list(owners.values()) for name, owners in matches.items()}
+
     def find_entity_by_alias(self, alias: str) -> Entity | None:
         with self._cursor() as cur:
             cur.execute(
                 """SELECT e.* FROM aliases a
                     JOIN entities e ON e.namespace = a.namespace AND e.id = a.entity_id
                     WHERE a.namespace = %s AND a.alias = %s
-                    LIMIT 1""",
+                    LIMIT 2""",
                 (self._ns, alias),
             )
-            row = cur.fetchone()
-        return self._row_to_entity(row) if row else None
+            rows = cur.fetchall()
+        return self._row_to_entity(rows[0]) if len(rows) == 1 else None
 
     def list_aliases(
         self,
@@ -1682,6 +2156,7 @@ class PostgresMemoryBackend:
                         dirty = EXCLUDED.dirty,
                         regen_attempt_count = EXCLUDED.regen_attempt_count,
                         summary_version = EXCLUDED.summary_version,
+                        mutation_version = entity_pages.mutation_version + 1,
                         last_regen_at = EXCLUDED.last_regen_at,
                         last_user_edit_at = EXCLUDED.last_user_edit_at,
                         updated_at = EXCLUDED.updated_at
@@ -1711,6 +2186,45 @@ class PostgresMemoryBackend:
             )
             row = cur.fetchone()
         return self._row_to_entity_page(row) if row else None
+
+    def latest_codex_review_evidence(self, caller: str | None = None) -> CodexReviewEvidence | None:
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                WITH latest AS (
+                    SELECT namespace, id AS event_id, timestamp, session_id, "user" AS caller,
+                           payload->>'turn_id' AS turn_id, payload->>'source_model' AS model
+                    FROM raw_events
+                    WHERE namespace = %s AND host = 'codex' AND event_type = 'user_message'
+                      AND (%s::text IS NULL OR "user" = %s)
+                      AND session_id IS NOT NULL AND "user" IS NOT NULL AND payload->>'turn_id' != ''
+                      AND (payload->>'codex_review' = 'true' OR payload->>'source_model' != '')
+                      AND payload->>'content_redacted' IS DISTINCT FROM 'true'
+                    ORDER BY timestamp DESC, id DESC LIMIT 1
+                )
+                SELECT event_id, timestamp, session_id, caller, turn_id, model, (
+                    SELECT count(*) FROM candidates c JOIN raw_events r
+                      ON r.namespace = c.namespace AND r.id = c.quote_event_id
+                    WHERE c.namespace = latest.namespace AND c.extractor_version IN ('host-quote/v1', 'host-facts/v2')
+                      AND c.session_id = latest.session_id AND r.session_id = latest.session_id
+                      AND r."user" = latest.caller AND r.host = 'codex' AND r.payload->>'turn_id' = latest.turn_id
+                ) AS proposals FROM latest
+            """,
+                (self._ns, caller, caller),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        return CodexReviewEvidence(**{**row, "timestamp": as_utc(row["timestamp"])})
+
+    def advance_codex_review_cursor(self, cursor: str) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """INSERT INTO meta (key, value) VALUES (%s, %s)
+                   ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value
+                   WHERE EXCLUDED.value COLLATE "C" > meta.value COLLATE "C" """,
+                (self._meta_key("codex_review_finished"), cursor),
+            )
 
     def count_stats(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -1747,14 +2261,7 @@ class PostgresMemoryBackend:
     def mark_entity_page_dirty(self, entity_id: str, *, when: datetime) -> None:
         with self._cursor() as cur:
             cur.execute(
-                """UPDATE entity_pages
-                    SET dirty = TRUE, updated_at = %s
-                    WHERE namespace = %s AND entity_id = %s""",
-                (when, self._ns, entity_id),
-            )
-            if _rowcount(cur.rowcount) == 0:
-                cur.execute(
-                    """INSERT INTO entity_pages
+                """INSERT INTO entity_pages
                         (namespace, id, entity_id, summary_markdown, headline, topics,
                          dirty, regen_attempt_count, summary_version,
                          last_regen_at, last_user_edit_at,
@@ -1762,17 +2269,11 @@ class PostgresMemoryBackend:
                         VALUES (%s, %s, %s, '', '', %s, TRUE, 0, 0, NULL, NULL, %s, %s)
                         ON CONFLICT (namespace, entity_id) DO UPDATE SET
                             dirty = TRUE,
+                            mutation_version = entity_pages.mutation_version + 1,
                             updated_at = EXCLUDED.updated_at
                     """,
-                    (
-                        self._ns,
-                        f"page_{entity_id}",
-                        entity_id,
-                        Jsonb([]),
-                        when,
-                        when,
-                    ),
-                )
+                (self._ns, f"page_{entity_id}", entity_id, Jsonb([]), when, when),
+            )
 
     def apply_entity_page_regen(
         self,
@@ -1782,6 +2283,7 @@ class PostgresMemoryBackend:
         headline: str,
         topics: list[str],
         when: datetime,
+        expected_mutation_version: int | None = None,
     ) -> bool:
         with self._cursor() as cur:
             cur.execute(
@@ -1792,9 +2294,11 @@ class PostgresMemoryBackend:
                         dirty = FALSE,
                         regen_attempt_count = 0,
                         summary_version = summary_version + 1,
+                        mutation_version = mutation_version + 1,
                         last_regen_at = %s,
                         updated_at = %s
-                    WHERE namespace = %s AND entity_id = %s""",
+                    WHERE namespace = %s AND entity_id = %s
+                      AND (%s::bigint IS NULL OR mutation_version = %s)""",
                 (
                     summary_markdown,
                     headline,
@@ -1803,6 +2307,8 @@ class PostgresMemoryBackend:
                     when,
                     self._ns,
                     entity_id,
+                    expected_mutation_version,
+                    expected_mutation_version,
                 ),
             )
             count = _rowcount(cur.rowcount)
@@ -1813,6 +2319,7 @@ class PostgresMemoryBackend:
         entity_id: str,
         *,
         when: datetime,
+        expected_mutation_version: int | None = None,
     ) -> bool:
         with self._cursor() as cur:
             cur.execute(
@@ -1820,8 +2327,9 @@ class PostgresMemoryBackend:
                     SET regen_attempt_count = regen_attempt_count + 1,
                         dirty = TRUE,
                         updated_at = %s
-                    WHERE namespace = %s AND entity_id = %s""",
-                (when, self._ns, entity_id),
+                    WHERE namespace = %s AND entity_id = %s
+                      AND (%s::bigint IS NULL OR mutation_version = %s)""",
+                (when, self._ns, entity_id, expected_mutation_version, expected_mutation_version),
             )
             count = _rowcount(cur.rowcount)
         return count > 0
@@ -1838,6 +2346,7 @@ class PostgresMemoryBackend:
                 """UPDATE entity_pages
                     SET summary_markdown = %s,
                         summary_version = summary_version + 1,
+                        mutation_version = mutation_version + 1,
                         last_user_edit_at = %s,
                         updated_at = %s
                     WHERE namespace = %s AND entity_id = %s""",
@@ -1922,13 +2431,14 @@ class PostgresMemoryBackend:
     # ------------------------------------------------------------------
 
     def append_journal(self, entry: JournalEntry) -> None:
+        duplicate = "ON CONFLICT (namespace,id) DO NOTHING" if entry.action == "entity_review" else ""
         with self._cursor() as cur:
             cur.execute(
-                """INSERT INTO journal
+                f"""INSERT INTO journal
                     (namespace, id, timestamp, action, actor,
                      target_entity_id, target_atom_id, target_candidate_id,
                      before, after, note)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) {duplicate}""",
                 (
                     self._ns,
                     entry.id,
@@ -2000,7 +2510,7 @@ class PostgresMemoryBackend:
     ) -> int:
         if not actions or limit < 1:
             return 0
-        params = (self._ns, before, list(actions), limit)
+        params = (self._ns, as_utc(before), list(actions), limit)
         subquery = """
             SELECT namespace, id FROM journal
             WHERE namespace = %s AND timestamp < %s AND action = ANY(%s)
@@ -2014,6 +2524,138 @@ class PostgresMemoryBackend:
                 return int(row["n"]) if row else 0
             cur.execute(
                 f"DELETE FROM journal WHERE (namespace, id) IN ({subquery})",
+                params,
+            )
+            deleted = int(cur.rowcount)
+        return deleted
+
+    def delete_rejected_candidates(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        if limit < 1:
+            return 0
+        params = (self._ns, as_utc(before), limit)
+        subquery = """
+            SELECT namespace, id FROM candidates
+            WHERE namespace = %s
+              AND status = 'rejected'
+              AND decided_at IS NOT NULL
+              AND decided_at < %s
+            ORDER BY decided_at ASC, id ASC
+            LIMIT %s
+        """
+        with self._cursor() as cur:
+            if dry_run:
+                cur.execute(f"SELECT COUNT(*) AS n FROM ({subquery}) sub", params)
+                row = cur.fetchone()
+                return int(row["n"]) if row else 0
+            cur.execute(
+                f"DELETE FROM candidates WHERE (namespace, id) IN ({subquery})",
+                params,
+            )
+            deleted = int(cur.rowcount)
+        return deleted
+
+    def delete_deprecated_atoms(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        if limit < 1:
+            return 0
+        params = (self._ns, as_utc(before), limit)
+        subquery = """
+            SELECT namespace, id FROM atoms
+            WHERE namespace = %s
+              AND deprecated_at IS NOT NULL
+              AND deprecated_at < %s
+            ORDER BY deprecated_at ASC, id ASC
+            LIMIT %s
+        """
+        with self._cursor() as cur:
+            if dry_run:
+                cur.execute(f"SELECT COUNT(*) AS n FROM ({subquery}) sub", params)
+                row = cur.fetchone()
+                return int(row["n"]) if row else 0
+            cur.execute(
+                f"""WITH purged AS (
+                        DELETE FROM atoms WHERE (namespace, id) IN ({subquery}) RETURNING namespace, id
+                    ), unlinked AS (
+                        DELETE FROM memory_nodes n USING purged p
+                        WHERE n.namespace = p.namespace AND n.level = 'leaf' AND n.atom_id = p.id
+                    )
+                    SELECT count(*) AS n FROM purged""",
+                params,
+            )
+            return int(cur.fetchone()["n"])
+
+    def delete_stale_atom_leaves(self, *, limit: int, dry_run: bool = False) -> int:
+        victims = """
+            SELECT n.namespace, n.id FROM memory_nodes n
+            WHERE n.namespace = %s AND n.level = 'leaf' AND n.atom_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM atoms a
+                WHERE a.namespace = n.namespace AND a.id = n.atom_id AND a.deprecated_at IS NULL
+            ) ORDER BY n.id LIMIT %s
+        """
+        params = (self._ns, max(0, limit))
+        with self._cursor() as cur:
+            if dry_run:
+                cur.execute(f"SELECT COUNT(*) AS n FROM ({victims}) victims", params)
+                return int(cur.fetchone()["n"])
+            cur.execute(f"DELETE FROM memory_nodes WHERE (namespace, id) IN ({victims})", params)
+            return int(cur.rowcount)
+
+    def delete_orphan_raw_events(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        if limit < 1:
+            return 0
+        cutoff = as_utc(before)
+        params = (self._ns, self._ns, self._ns, self._ns, cutoff, limit)
+        cte = """
+            WITH citations AS (
+                SELECT quote_event_id, raw_event_ids FROM atoms WHERE namespace = %s
+                UNION ALL SELECT quote_event_id, raw_event_ids FROM candidates WHERE namespace = %s
+                UNION ALL SELECT quote_event_id, raw_event_ids FROM episodes WHERE namespace = %s
+            ), referenced AS (
+                SELECT quote_event_id AS raw_id FROM citations WHERE quote_event_id IS NOT NULL
+                UNION SELECT elem FROM citations, LATERAL jsonb_array_elements_text(
+                    CASE WHEN jsonb_typeof(raw_event_ids) = 'array' THEN raw_event_ids ELSE '[]'::jsonb END
+                ) AS elem
+            ),
+            victims AS (
+                SELECT r.namespace, r.id
+                FROM raw_events r
+                WHERE r.namespace = %s
+                  AND r.timestamp < %s
+                  AND NOT EXISTS (SELECT 1 FROM referenced ref WHERE ref.raw_id = r.id)
+                ORDER BY r.timestamp ASC, r.id ASC
+                LIMIT %s
+            )
+        """
+        with self._cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM raw_events WHERE namespace = %s AND timestamp < %s LIMIT 1",
+                (self._ns, cutoff),
+            )
+            if cur.fetchone() is None:
+                return 0
+            if dry_run:
+                cur.execute(f"{cte} SELECT COUNT(*) AS n FROM victims", params)
+                row = cur.fetchone()
+                return int(row["n"]) if row else 0
+            cur.execute(
+                f"{cte} DELETE FROM raw_events WHERE (namespace, id) IN (SELECT namespace, id FROM victims)",
                 params,
             )
             deleted = int(cur.rowcount)
@@ -2350,6 +2992,7 @@ class PostgresMemoryBackend:
             dirty=bool(row["dirty"]),
             regen_attempt_count=int(row.get("regen_attempt_count") or 0),
             summary_version=int(row.get("summary_version") or 0),
+            mutation_version=int(row["mutation_version"]),
             last_regen_at=row.get("last_regen_at"),
             last_user_edit_at=row.get("last_user_edit_at"),
             created_at=row["created_at"],

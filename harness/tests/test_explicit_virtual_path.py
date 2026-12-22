@@ -114,6 +114,9 @@ def test_explicit_execute_does_not_rewrite_command_env_or_output(tmp_path: Path)
     assert response.output == literal
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
+
+
 def test_explicit_flag_skips_same_drive_artifacts_shortcut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     host = (tmp_path / "host-root").resolve()
     workspace = host / "agents" / "id"

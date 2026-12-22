@@ -1,10 +1,13 @@
 # PROJECT_MAP.md
 
-当前模块、调用链和数据契约。架构变化时更新本文；设计原因见 [DECISIONS.md](DECISIONS.md)。
+Current modules, call chains, and data contracts. Design reasons are in [DECISIONS](DECISIONS.md),
+limitations in [KNOWN_RISKS](KNOWN_RISKS.md), and scoped validation in [TEST_MATRIX](TEST_MATRIX.md).
 
-发行包/CLI 为 `ydsz-memory`，宿主插件 ID 为 `ydszmemory`，bridge 为 `ydszmemory-bridge`。
-配置环境变量使用 `ydsz_memory_*` / `ydszmemory_*`；默认目录遵循新名称。
-Python 入口为 `from ydsz_memory import Memory, MemoryService`。
+## Entry points and layers
+
+The distribution/CLI is `ydsz-memory`, Python package `ydsz_memory`, plugin ID `ydszmemory`,
+and bridge `ydszmemory-bridge`. Configuration uses `ydsz_memory_*`/`ydszmemory_*` variables.
+Public Python imports are `from ydsz_memory import Memory, MemoryService`.
 
 ```text
 Python host → MemoryService ─────────┐
@@ -15,82 +18,460 @@ CLI → application / operations ───────────────�
                                                      └→ optional VectorIndex
 ```
 
-`MemoryService.recall()` 直接使用 recall pipeline，部分 CLI 直接调用 Memory/operations。
-现有 dashboard 直接访问 SQLite；它是源码工具，不是新 adapter 的分层模板。
+`MemoryService.recall()` uses the recall pipeline directly; some CLI operations call Memory/operations directly.
+Dependency constraints: pipeline/storage/domain do not import adapters, storage does not import pipeline,
+and service does not import bridge. Backend-specific SQL stays in storage.
+The source dashboard's direct SQLite access is an existing exception.
+`tests/test_architecture_boundaries.py` validates these import boundaries.
 
-| 阅读入口（相对 `src/ydsz_memory/`） | 职责 |
+### Module map
+
+Paths in this table are relative to `src/ydsz_memory/`.
+
+| Entry | Responsibility |
 |---|---|
-| `types.py`、`domain/` | 数据结构、alias 与 UTC 规则 |
-| `core.py` | `Memory` API、backend factory、可选 LangGraph saver |
-| `service.py`、`application/runtime.py` | typed host API 和共享 capture/search/get/extract/promote 编排 |
-| `application/config.py`、`host_files.py`、`path_projection.py` | policy、host Markdown 索引和 virtual path |
-| `storage/backends/__init__.py`、`sqlite.py`、`postgres.py`、`postgres_pool.py`、`storage/driver_errors.py` | `MemoryBackend` contract、SQL、FTS、事务、namespace；降级捕获的异常元组 |
-| `storage/vector/`、`ports/llm/` | 可选向量索引、embeddings 和 `LLMClient` |
-| `pipeline/` | extractor、promotion、page、episode、recall、lifecycle |
-| `adapters/` | JSON-RPC bridge、Click CLI、源码 dashboard |
-| `operations/migration/` | export/import、portable package、namespace migration、backfill |
-| `domain/retention.py`、`operations/retention.py` | 系统报错来源判定；存量预览和软停用；USER.md/MEMORY.md 原文核对、冲突软停用/替代候选/审计元数据 |
+| `types.py`, `domain/` | Data structures, aliases, UTC, and provenance rules |
+| `core.py` | `Memory` API, backend factory, optional LangGraph saver |
+| `service.py`, `application/runtime.py` | Typed host API; shared capture/search/get/extract/promote orchestration |
+| `application/config.py` | Runtime defaults and configuration conversion. OpenClaw expands profiles in TS; Python Runtime does not switch policy from a profile label |
+| `application/host_files.py`, `path_projection.py` | Host Markdown index and virtual paths |
+| `application/checkpoint_maintenance.py`, `storage/backends/sqlite_checkpoint*.py` | SQLite checkpoint content reuse, offline/online maintenance, reader compatibility |
+| `server/admin.py`, `server/control.py`, `server/registry.py` | Standalone space and token management. A token identifies one client installation in one space. Its ID owns request counts, capture attribution and revocation. Admin moves require permission for both the original and destination spaces. The CLI and admin API resolve storage through `server/config.py`. Registration confirms existing bindings and rejects a different target for the same ID within the control-store transaction. Opening rechecks the effective mappings, including configured spaces. SQLite reserves a normalized prefix per physical file and PostgreSQL reserves a normalized namespace across the control store. |
+| `server/mcp.py` | Standalone HTTP tools default to atom-only search through `MemoryRuntime`, expose explicit raw-event search through `Memory.search_raw`, and map paginated reads to the MCP response contract. |
+| `storage/backends/__init__.py`, `sqlite.py`, `postgres.py`, `postgres_pool.py` | `MemoryBackend` contract, SQL, FTS, transactions, namespaces, pools |
+| `storage/backends/postgres_legacy.py` | Pre-1.0 `harness_memory` schema: automatic copy on open, status, merge, purge marker (PG only) |
+| `storage/driver_errors.py` | Exception tuples allowed to degrade at each boundary |
+| `storage/vector/`, `ports/llm/` | Optional vector indexes, embeddings, `LLMClient` |
+| `pipeline/` | extractor, promotion, page, episode, recall, lifecycle pipelines |
+| `adapters/bridge/`, `adapters/cli/`, `adapters/dashboard/` | JSON-RPC, Click CLI, source dashboard |
+| `operations/migration/`, `operations/migration/portable/` | JSONL export/import, namespace migration, backfill, portable packages |
+| `operations/retention.py` | Historical runtime-error governance, semantic manual-document reconciliation, audit metadata |
 
-手动文档治理由 `MemoryService` / Bridge → `application.MemoryRuntime` → `operations.retention`
-共享实现。宿主提供当前文档/可选 freshness callback；save/自动 promotion 可注册 provider。
-`manual_documents/v1` 保存比较版本、已核对 assertion hash、未决候选和审计快照；小型
-`manual_documents/recall/v1` 保存召回抑制清单。原文不会批量导入 Atom/FTS。
-召回通过实际 session `manual_context` 去重，并屏蔽冲突旧 Atom 的 raw fallback 和待重建页面。
-审核候选校验对账版本；宿主还应在采纳时提供当前 `manual_documents`，拦截未重新核对的文件变化。
+Root `plugins/<host>/` contains external adapters: OpenClaw, Hermes, and the terminal client installer in `plugins/harness`. See the [integration guide](../integrations.md).
 
-portable 的 Agent 默认发现目录为 `~/.Ydsz/agents/*/memory.sqlite` 与 `~/.ydsz-harness/*/memory.sqlite`；
-其它位置由 `list_sources(extra_paths=...)` 显式加入，不自动搬移数据。
+MCP capture normalizes each source key in `domain/capture.py`. After admission and redaction,
+`Memory.capture_raw_batch` commits new raws and unique per-caller/session receipts together.
+On first delivery, an atomic marker guards a streamed backfill of legacy rows. Existing duplicate
+evidence IDs remain readable. Receipts survive raw pruning and database restarts. Low-level
+append and unkeyed native turn capture retain their existing semantics.
 
-外部 Agent 适配位于根目录 `plugins/<host>/`，当前包括 OpenClaw、Hermes；验证位于 `tests/`、`evals/`，示例位于 `examples/`。
-`examples/basic_usage.py` 合并基础读写、树和 prompt recall，仅通过公共 API 写入临时库；
-`evals/recall/run.py` 比较 raw FTS、atom/raw 和完整 recall，使用合成 corpus，不是正式质量基准。
-`scripts/` 提供插件构建、部署、真实宿主验收及本地维护启动器；个人诊断和工具配置不纳入公共源码。
-根目录 `.editorconfig` 固定 4 空格、LF、UTF-8，Python 行宽 120，与 `ruff` 一致。
-pipeline/storage/domain 不依赖 adapters，storage 不依赖 pipeline，service 不依赖 bridge。
-`tests/test_architecture_boundaries.py` 固化这些约束；SQL 留在 storage 内。
+The Codex installer registers a Streamable HTTP MCP server in `config.toml`. Its header helper reads the same
+local credential file as the hooks. Recall includes virtual paths for `memory_get`. Read-only setup exposes
+only `memory_get` and skips transcript capture. With `ydsz_CODEX_EXTRACTION=codex`, writable Codex captures
+pass `extract=false` and request evidenced user event IDs for the active turn. Stop can continue that turn once.
+The authenticated `memory_propose` tool checks the caller and matches the quote against the stored user event
+before storing one atomic batch of up to three separate assertions with their evidence. Redelivery returns the original candidate IDs for that turn. Legacy single-quote clients remain supported. The captured model slug is client-reported provenance.
+The review prompt asks the model to end with an empty final response for both submissions and skips.
+The continued Stop sends a completion receipt through `memory_capture`. Overview reads
+`last_codex_review` from eligible user events, the matching receipt and submitted quote candidates.
+`last_extract_run` continues to describe server extraction.
+`tests/` contains behavior tests, `evals/recall/` synthetic evaluation, and `examples/basic_usage.py` a public-API
+example of temporary-database writes, trees, and prompt recall. The [decision walkthrough](../../examples/decision_conflict_walkthrough.py)
+traces an explicit `replace_atom()` correction through recall, the original RawEvent, and the edit Journal. `scripts/` contains builds, deployments,
+real-host E2E, and maintenance launchers; deployments are not substitutes for unit tests.
 
-### 连接与并发
+Codex delegated review (`ydsz_CODEX_EXTRACTION=ydsz`) captures user evidence through the existing MCP and queues event IDs for the configured Ydsz review endpoint. The host uses `memory_codex_review_evidence` to verify the credential, space, turn and eligible source before calling its selected model. `memory_propose` validates each assertion's exact quote and uses the same transactional reconciliation as native review. Native review obtains policy and matching target IDs with `memory_codex_related`. Targets come from the same credential in the same space. Matching uses scoped attributes, values and target versions. Repetition appends evidence to the existing candidate and active atom. Explicit changes supersede a confirmed atom or retire an older draft. A conflicting suggestion leaves the old value active until a reviewer decides. Each turn receipt records the resulting IDs, including merges.
 
-SQLite 每个 backend 保留一条连接，完整 SQL 操作、结果读取和显式事务共用一把可重入锁；
-不再按线程缓存连接。单次失败写入在非显式事务中回滚，`close()` 等待操作结束后关闭且不重开。
-内部 vacuum、WAL truncate 与 export 的直接 SQL 也遵守此锁。不同 backend 的锁互不影响，
-LangGraph checkpoint 使用单独连接，不与业务 SQL 共用事务；SQLite 取舍见 ADR-039。
-PostgreSQL 的 `postgres_pool.py` 按进程、规范化 DSN 与驱动选项共享业务池（8）和 checkpoint/维护池（4）。
-`_cursor()` 借用短事务连接；显式事务持有同一连接及 backend 锁，失败不会重拨后续写。
-两类池均 `min_size=0`、`max_idle=600`，取连接时探测存活；排队上限 64、等待上限 30 秒。
-租约 `close()` 幂等且等待本实例操作，最后引用释放才销毁共享池；checkpoint DDL 按池串行初始化一次，失败释放租约并允许重试。
-导出通过 backend cursor，vacuum/check/compact 与 checkpoint 共用 autocommit 池；取舍见 ADR-040。
+### Public API responsibilities
 
-### 数据与写入
-
-| 数据 | 用途 |
+| Scenario | Entry and result |
 |---|---|
-| L0 `RawEvent` | 原始证据，受 capture/privacy 过滤 |
-| L1 `Candidate` | 抽取或手工构造的候选及 review 状态 |
-| L2 `AtomCard` | canonical fact、证据引用、置信度、替代关系 |
-| L2.5 `Episode` / digest | 事件与周期摘要 |
-| L3 `Entity` / `EntityPage` | 实体锚点、整合页面与 headline |
-| L4 journal | 明确的业务决策与 lifecycle 记录，不是全部 SQL mutation 日志 |
+| Explicitly save a fact | `Memory.store()` / `MemoryService.save()` → `MemoryNode` leaf |
+| Basic fact retrieval | `Memory.recall()` → atom-backed tree leaves |
+| Search archived chat messages | `Memory.search()` → conversation-message results |
+| Prompt context | `MemoryService.recall()` / `recall_for_prompt()` → `RecallResult.snippets`, `rendered` |
+| Host search/read tools | `MemoryService.search()` / `get()` → hits / path excerpt; Bridge methods are `memory_search` / `memory_get` |
+| Capture/extract a session | `MemoryService.capture_turn()` / `extract()`; without an LLM, capture/FTS work and extraction returns `failure_reason` |
+| Manual-document review | `reconcile_manual_documents()` explicitly reconciles; `review_new_memory()` is called by a host background worker |
 
-`capture → RawEvent → extraction → Candidate → promotion → AtomCard/Entity → dirty page → regeneration`。
-Candidate 可自动晋升、合并、丢弃或进入 conflict/needs_review，不能等同于全量人工审核队列。
-Episode 从 RawEvent 独立提炼；页面由 dirty 标记和 regeneration 触发更新，不承诺每次写入即时刷新。
-自动提炼使用注入的 `LLMClient`；无模型时 capture 和 FTS 可用，提炼返回不可用原因。
+Service configuration feeds Runtime tool search, capture, privacy, and extraction.
+`MemoryService.recall()` directly calls prompt recall without forwarding all Runtime recall configuration.
+Automatic injection is atom-only; Runtime raw/host-file configuration does not widen it.
+Tool search retains its multi-source policies and file sources.
 
-ydsz-harness 主路径使用 `on_failure="error"`，失败写入 checkpoint task error，不产生合成助手回复；团队自动失败通知使用 `configurable.ydsz_memory_capture_exclude=true` 排除整轮采集。自定义宿主仍合成错误时必须使用 `payload.Ydsz_runtime_error=true`。capture、Candidate/Episode extractor、promotion 及 raw prompt recall 只共用结构化来源规则，无记忆意图/排障价值关键词。Agent 自行调用 memory_save；后台采集只保留既有长度等策略，不为特定措辞放行短句。`audit_runtime_errors` 默认预览，显式 apply 也只在全部证据带错误标记时停用自动 Atom、拒绝未决 Candidate。旧版严格报错格式仅在 operations 层生成审核提示，缺失/混合来源返回 review_*_ids，原状态不改；原始证据不改写，人工保存/批准/编辑按来源保护。
+## Memory configuration
 
-`Memory.store()` 的 leaf 写入使用手工 RawEvent/Candidate/AtomCard 路径，无需 LLM。
-`root → branch → leaf` 是组织树，leaf 用 `atom_id` 投影事实正文，不复制第二份事实。
-人工 correction 创建 successor、active-only supersede 旧 atom 并写 `user_edit` journal；
-不伪造新对话证据。page regeneration 保护 `## My Notes`，绝对事件时间统一为 aware UTC。
+Antigravity uses the terminal installer for explicit MCP tools. Global registration uses Streamable HTTP; project registration starts a private stdio relay. The serving process owns embedding configuration for both transports.
 
-### 读取与隔离
+### Optional embedding configuration
 
-- `Memory.recall()` 返回 atom 对应的 tree leaf；`Memory.search()` 搜索归档 conversation messages。
-- `MemoryService.recall()` / `recall_for_prompt()` 返回 `RecallResult.snippets` 与 `rendered`。
-- 主召回：cache → parse → route → gather → raw policy → rerank → diversify → suppress → budget → render。
-  默认 atom/raw，entity anchor 加 page_headline，有 index 加 vector；tree 非独立 source。
-- 默认 raw fallback 在命中提炼结果时排除 raw；传入当前 session/thread 时排除本会话 raw。
-  工具搜索还可合并允许的 host Markdown，`memory_get` 按虚拟路径读取。
-- SQLite 使用 namespace 表名前缀；PostgreSQL 使用共享 `ydsz_memory` schema 和 namespace-first keys。
-  Chroma/Qdrant 仅增强检索，不能替代关系数据和事务。
+`embedding.enabled` defaults to false. Python accepts the section via `Memory(embedding_config=...)`.
+The CLI and standalone MCP SpaceRegistry pass the same section. Required fields are `model` and positive
+`dimensions`. The OpenAI-compatible `base_url` defaults to `https://api.openai.com/v1`. `api_key_env`
+defaults to `OPENAI_API_KEY`. The local Chroma `directory` defaults to `~/.ydsz-memory/chroma`.
+`revision` defaults to `"1"`. Store identity, model endpoint, name, dimension and revision select the collection.
+`min_similarity` is a cosine floor in [-1,1], default 0.75. `query_budget_ms` defaults to 1500 for the vector stage of an explicit tool search. Tool search adds this allowance to its
+200 ms lexical budget. Automatic prompt recall and host prefetch still clamp the vector stage to the remaining
+200 ms total budget. `timeout_seconds` defaults to 3 for the HTTP call itself.
+Reopen instances to apply settings. Inspect or reconcile with `db sync-embeddings`. Both SQL backends
+provide keyset scans and defer projection I/O until the outer transaction commits.
+[Setup and maintenance](../integrations.md#atom-embeddings)
+
+### Recall threshold and result limits
+
+`recall.min_token_coverage` sets the minimum fraction of distinct query terms a candidate must cover.
+The default `0.0` skips this filter and leaves automatic recall running. At `0.05`, matching one of 20 terms
+qualifies. Numbers count as terms, including a port written beside Han text. At `1.0`, a query for
+`port 8088` requires both terms. When a query resolves to one entity, its own facts and page already
+satisfy the name or alias. Coverage for those candidates uses the remaining query terms. Searching only
+the project name can therefore return its facts even when their text omits the name.
+
+Coverage is checked during gathering. Only eligible hits can use an entity slot, suppress a similar
+candidate, or block explicit raw fallback. A rejected atom leaves its cited raw evidence eligible for
+explicit search under the usual session and manual-document exclusions. Results can be empty, and a
+higher threshold can discard useful paraphrases.
+
+| Entry point | Where the threshold or limit comes from | When it takes effect |
+|---|---|---|
+| Standalone MCP `memory_search` | Set `recall.min_token_coverage` in the server JSON. The registry shares it across served spaces. Accepted range is `0.0`–`1.0` inclusive. Missing, invalid, or out-of-range runtime values use `0.0`. | Restart the memory service. The default `atom` search uses the floor. Explicit `raw` searches use a separate raw-event lookup. |
+| Python `MemoryService.search()` / bridge `memory_search` | Set `recall.min_token_coverage` in the configuration passed to the service or runtime. | Applies to that instance's recall pipeline. The thread cache distinguishes the effective threshold and result limit. |
+| Python `MemoryService.recall()` | Pass `min_token_coverage=0.05` on the call. Omitting it uses `0.0` even when a service search threshold is configured. | That call only. |
+| Result count | Standalone MCP defaults to `max_results=8`. The Codex prompt hook requests `corpus="atom"` and reads `ydsz_RECALL_MAX_RESULTS` from its environment, default `5`. Both counts are positive integers. | Per request. A higher cap allows more hits that qualify. |
+
+For standalone MCP, merge this field into the existing server configuration (by default
+`~/.ydsz-memory/config.json`, or the file selected by `--config`), then restart the service.
+
+```json
+{"recall": {"min_token_coverage": 0.05}}
+```
+
+To verify a change, run read-only `memory_search` calls before and after the restart with the same space,
+queries, `corpus="atom"`, and result cap. Compare the hit paths and count useful hits lost as well as
+irrelevant hits removed. The [threshold tests](../../tests/test_recall_token_coverage_floor.py) and
+[standalone MCP test](../../tests/test_server.py) cover the boundary and its wiring.
+
+### Embedded runtime settings
+
+Pass these groups when constructing `MemoryService(memory, config=...)` or starting the bridge with `--config-json`.
+Recreate the instance to load edited settings. The standalone JSON registry forwards the recall threshold and
+LLM settings. The other rows below describe the embedded runtime. Consult the
+[runtime defaults](../../src/ydsz_memory/application/config.py) and [runtime consumers](../../src/ydsz_memory/application/runtime.py).
+
+| Setting | Default | Effect and overrides |
+|---|---|---|
+| `recall.default_max_results`, `recall.default_corpus` | `5`, `"all"` | Bridge search defaults when a request omits the count or corpus. Python `MemoryService.search()` supplies its own arguments, which default to `5` and `"all"`. |
+| `recall.raw_policy`, `recall.host_files_policy` | `"fallback"`, `"include"` | Multi-source search can use raw events (`never`, `fallback`, `always`) and host files (`off`, `include`, `only`). Automatic prompt recall stays atom-only. |
+| `recall.layer_order` | `["atom", "host_file", "page", "raw"]` | Order result layers before applying the final tool search limit. Hits within a layer keep their relative order. |
+| `capture.include_roles`, `capture.min_message_chars`, `capture.skip_memory_echo` | `["user", "assistant"]`, `12`, `true` | Select eligible roles, set a minimum visible length (CJK-weighted), and skip messages containing recall-injection markers. |
+| `capture.include_tool_calls`, `capture.include_tool_results`, `privacy.store_tool_payloads` | All `false` | Keep tool-call fields, admit tool results, and retain tool payloads respectively. The standalone MCP loads the server capture/privacy sections at startup. Structured `tool_result` takes precedence over legacy payload roles. Capturing tool results also requires `tool` in `include_roles`. |
+| `privacy.redact_secrets`, `privacy.redact_patterns`, `privacy.store_raw_content` | `true`, `[]`, `true` | Apply built-in secret redaction, add regex patterns, and choose whether captured events retain raw text. These affect subsequent captures. |
+| `extraction.reasoning` | `inherit` | Stage preferences or explicit adapter-supported controls. See [host configuration](../integrations.md#extraction-budgets). |
+| `extraction.max_candidates`, `extraction.max_tokens` | `20`, `null` | Candidate count and completion budget. Omit the key or use `null` or `"auto"` for adaptive planning. Positive integers set a ceiling. |
+| `extraction.keep_rules`, `extraction.skip_rules` | Both `null` | Optional text for the extractor describing what to retain or skip. Each rule is trimmed to 2,000 characters. |
+| `extraction.promote`, `extraction.regen_pages`, `extraction.page_regen_limit` | `true`, `true`, `5` | Run candidate promotion and regenerate up to five dirty pages by default. Explicit extract arguments override the two switches. Python `MemoryService.extract()` supplies both switches. |
+
+### Codex extraction settings
+
+| Installer variable | Fresh-install default | Scope |
+|---|---|---|
+| `ydsz_CODEX_EXTRACTION` | `server` | With a writable token, `server` uses server extraction, `codex` uses the current chat model for review, and `ydsz` delegates review to the Ydsz-selected model. A setup prompt can select a mode explicitly. A same-URL upgrade defaults to the installed mode. |
+| `ydsz_CODEX_PANEL_SYNC` | `0` | Install with `1` and a writable token to follow the mode published for that terminal credential. A subsequent Stop hook checks the published selection. A same-credential upgrade preserves enabled sync unless overridden. |
+| `ydsz_CODEX_REVIEW_URL` | Unset | Required for writable delegated review or panel sync. Use the Ydsz `/api/memory-mcp/codex-review` endpoint over HTTPS or loopback HTTP. |
+
+The panel's **Apply to terminal** action publishes the extraction selection. The recall threshold is loaded by
+the memory service. See the [Codex integration guide](../integrations.md) and [installer](../../plugins/harness/ydszmemory_harness/installer.py).
+
+## Repository integration map
+
+The repositories are [ydsz-memory](https://github.com/TencentCloud/ydsz-memory),
+[ydsz-harness](https://github.com/TencentCloud/ydsz-harness), and [Ydsz](https://github.com/TencentCloud/Ydsz).
+Checkout directory names are not an interface; paths below belong to their named repository,
+without requiring fixed adjacent clone locations. This library offers runtime APIs, CLI, and bridge;
+Harness is the agent runtime library and Ydsz the application host.
+They release independently: changing a local library does not update installed applications automatically.
+
+### Chat and management paths
+
+```text
+Chat execution:
+Ydsz AgentManager._build_harness_config()
+  → HarnessAgentConfig → HarnessAgent / ydsz_harness.memory.MemoryRuntime
+  → MemoryMiddleware / memory tools → MemoryService
+  → ydsz_memory MemoryRuntime or prompt pipeline → Memory → backend
+
+Memory management:
+Ydsz dashboard/src/pages/Agent/Memory/ → dashboard/src/api/modules/memoryDashboard.ts
+  → api/routers/memory.py, agent_files.py → api/common/memory_client.py / AgentManager
+  → Bridge / MemoryService → library application/dashboard_data.py, Runtime, core/pipeline
+```
+
+`ydsz_memory.application.runtime.MemoryRuntime` orchestrates host-neutral memory behavior.
+`ydsz_harness.memory.runtime.MemoryRuntime` constructs/reuses library instances, injects models/document providers,
+binds tools/middleware, and manages resources. The classes are not interchangeable.
+Ydsz management APIs can open memory or temporarily assemble Harness Runtime while the agent is stopped;
+validating only a live chatting agent misses that path.
+
+### Code ownership by responsibility
+
+Memory/Harness Python paths in this table are relative to `src/ydsz_memory/` and `src/ydsz_harness/`.
+Ydsz Python paths are relative to `src/ydsz/`; `dashboard/` starts at the Ydsz repository root.
+
+| Responsibility | Repository | Entry points |
+|---|---|---|
+| Generic capture filtering, extraction orchestration/progress | memory | `application/runtime.py`, `domain/retention.py`, `pipeline/extractor/` |
+| Facts, conflict candidates, ranking, pages, event semantics | memory | `core.py`, `pipeline/promotion/`, `pipeline/recall/`, `pipeline/page/`, `pipeline/episode/`, `operations/retention.py` |
+| Schema, transactions, FTS, pools, vector indexes, checkpoint encoding/migration | memory | `storage/`, `application/checkpoint_maintenance.py`, `operations/migration/` |
+| Generic LLM protocol and standalone bridge model client | memory | `ports/llm/`; not provider/credential selection for Ydsz agents |
+| Management protocol/results and virtual paths | memory | `application/dashboard_data.py`, `application/path_projection.py`, `adapters/bridge/handlers.py`; Ydsz owns HTTP/frontend consumption |
+| Agent switches, field serialization, Runtime assembly/reuse | Harness | `config/__init__.py`, `memory/runtime.py`, `memory/store.py` |
+| Turn capture, recall injection/replay, extraction timers, background maintenance | Harness | `middleware/memory.py`, `middleware/memory_recall.py`; graph/session-end/checkpointer assembly in `agent.py` |
+| Model-visible memory_search/get/save tools and result adaptation | Harness | `builtin/tools/memory_tools.py`; delegates to Service, not another memory algorithm |
+| Ydsz auxiliary models, provider calls, retries, timeouts | Harness | `memory/llm_client.py`; generic protocol and standalone bridge client belong to memory |
+| USER.md/MEMORY.md session snapshots, runtime instructions, agent write protection | Harness | `agent.py`, `memory/policy.py`, `middleware/filesystem_guard.py`, `backends/workspace.py` |
+| Product settings, capability detection, namespace/DB paths, Harness configuration mapping | Ydsz | `_memory_extract_settings` / `_build_harness_config` in `infra/agents/manager.py`, plus `infra/agents/memory/backend.py` |
+| HTTP, owner permissions, manual editing, supplying current files for adoption | Ydsz | `api/routers/memory.py`, `api/routers/agent_files.py`, `api/common/memory_client.py`, `infra/agents/manager.py` |
+| Memory/settings/conflict/profile/storage/migration interfaces | Ydsz | `dashboard/src/pages/Agent/Memory/`, `dashboard/src/api/modules/memoryDashboard.ts`, `dashboard/src/api/modules/memoryPortable.ts` |
+| Agent stop/restore, backup/restore, online pause, thread/agent deletion, storage statistics | Ydsz | `infra/agents/memory/`, `infra/agents/manager.py`, `api/routers/memory_storage.py`, `api/routers/memory_portable.py` |
+| Episode-based reminders, proactive-care and cron product scheduling | Ydsz | `infra/proactive/`, `infra/cron/`; distinct from generic prompt-recall ranking |
+
+### Common coordination cases
+
+- **Inaccurate search:** inspect memory sources/filtering/ranking first. Correct results missing from the next prompt indicate
+  Harness injection/snapshot replay; correct API results rendered incorrectly indicate Ydsz. Do not treat all three as ranking fixes.
+- **Extraction models/budgets:** memory defines algorithm protocols/budgets, Harness chooses/calls models and forwards configuration,
+  and Ydsz accepts/persists/maps user settings. Trace a new setting through every affected layer; a successful UI save does not prove execution uses it.
+- **Manual files conflicting with facts:** memory handles quotations, soft deactivation, candidates, and audit;
+  Harness handles the provider, nonblocking scheduler, snapshots, and agent file policy;
+  Ydsz handles owner-authorized file saving, explicit reconciliation, and candidate review.
+  File editing, semantic governance, and the active session snapshot are distinct stages.
+- **Database/checkpoint formats:** algorithms/migration belong to memory; saver selection/reuse to Harness;
+  pause, restore, and user backup flows to Ydsz. Also inspect Ydsz's `infra/history/` reads/restoration.
+
+Ydsz's existing `infra/agents/memory/sqlite_storage.py`, `postgres_storage.py`, and `thread_cleanup.py`
+access memory tables directly. Audit those consumers when schema changes, even though algorithms belong to memory.
+Prefer library APIs for new generic SQL/data semantics; keep product ownership, runtime locks, and stop coordination in the host.
+This repository's `adapters/dashboard/` is a source diagnostic tool; edit Ydsz user memory pages in Ydsz's `dashboard/`.
+
+## Data and writes
+
+Lifecycle GC checks both `quote_event_id` and `raw_event_ids` on Episodes, Candidates and AtomCards
+in the namespace before removing expired L0 rows. Deprecation unlinks the L2 tree leaf in the same
+transaction as the audit and count updates. GC repairs old leaves pointing to missing or inactive
+atoms in bounded batches. The CLI reports this repair pass as `stale_leaves_deleted` in JSON.
+
+| Data | Purpose |
+|---|---|
+| L0 `RawEvent` | Original evidence, filtered by capture/privacy policy |
+| L1 `Candidate` | Extracted/manually constructed candidate, evidence, review state |
+| L2 `AtomCard` | Canonical fact, provenance, confidence, supersession |
+| L2.5 `Episode` / digest | Event memory and periodic summaries |
+| L3 `Entity` / `EntityPage` | Entity anchor, consolidated page, headline |
+| L4 journal | Business decisions and selected lifecycle records, not every SQL mutation |
+
+```text
+capture → RawEvent → extraction → Candidate → promotion → AtomCard → dirty page → regeneration
+              └──event extraction──→ Episode                 └────atom_id────→ tree leaf
+```
+
+Candidates may promote, merge, drop, or enter conflict/needs_review automatically; not every candidate needs a human.
+`Memory.store()` needs no LLM and creates manual RawEvent/Candidate/AtomCard plus a leaf reference.
+`Memory.store(kind=...)` and `MemoryService.save(kind=...)` preserve the caller's Fact/Preference/Decision/Task
+as Candidate.candidate_type; omission remains Fact. The manual path does not infer a kind or call an LLM.
+Topic/entity type remains independent. Non-Fact kinds on directory nodes and ConflictCandidate manual promotion
+are rejected before writes; conflict candidates still require the existing review path. Evidence, transaction,
+user provenance, and asynchronous review scheduling are preserved. Dashboard kind/filter/statistics already
+read the linked candidate. This additive API is unreleased; Harness must load a supporting memory version
+before sending typed saves. Existing stored facts are unchanged; Task storage is not reminder scheduling.
+`root → branch → leaf` is an organization tree; leaf `atom_id` projects the canonical assertion without a second fact copy.
+Manual correction creates a successor, supersedes an active old atom only, and journals `user_edit`, without fabricating conversation evidence.
+Absolute event times use aware UTC.
+
+### Extraction and durable progress
+
+Hosts can check `MemoryService.supports_extraction_rules` before forwarding `extraction.keep_rules` and `extraction.skip_rules`. Candidate v2.6 and Episode v2 apply these preferences to new extraction calls. Empty rules preserve the original prompt text.
+
+`CandidateExtractor` in `pipeline/extractor/__init__.py` has no persistence side effects.
+Defaults split at **100 events** and **20,000 estimated characters**: body length plus 200 characters per event,
+not a strict serialized-prompt character/token limit. A single oversized event gets its own batch and is not truncated/dropped.
+Constructor arguments can override the limits; they are not currently host JSON settings.
+`ports/llm/budget.py` selects the completion budget for each Candidate and Episode batch.
+Automatic mode starts at 2,048 for up to 2,048 event characters, adding 1,024 for each doubling
+of the input range up to 6,144. Each live client holds at most 64 route/stage/size/reasoning buckets with
+32 numeric observations per bucket. Four measured completions enable P95 × 1.25 with a floor
+of 1,024. An explicit truncation in the last eight observations raises the target to at least
+twice that attempted limit. Client disposal or process restart discards the samples. No text is stored.
+A configured positive limit bypasses training and growth. Automatic requests are capped at 8,192
+when output capacity is unknown, or 16,384 with known capacity. A model's smaller limit and the
+estimated remaining context always take precedence when supplied. These bounds apply per request.
+
+When all reported output tokens went to reasoning, the built-in handler stops without splitting. On other explicit length stops, a root batch can double its limit once if its retry budget allows.
+Candidate JSON repair and growth share the same retry allowance. A host opting into
+`supports_extraction_budget` receives the plan via `extraction_budget`, resolves each actual route,
+calls `plan` with its constraints, reports `success` or `truncated` and charges growth against
+its transport retry limit. Legacy clients receive ordinary integer `max_tokens`. Generic clients
+may expose `last_usage.completion_tokens` for calibrated samples.
+`pipeline/_length_recovery.py` splits after unresolved truncation or an input preflight failure.
+The OpenAI-compatible transport raises `LLMOutputLimitError` before parsing a partial completion or retrying
+a gateway length error. Adapters can raise this `LLMClientError` subclass directly. Legacy explicit length
+signals are recognized, but a parse error alone does not identify truncation.
+Regenerate inputs from ordered RawEvents, splitting on event boundaries first, then within a single text
+of at least 256 characters. Keep the original ID and timestamp, and validate each response against its own inputs.
+Each stage shares 15 split operations per extraction pass, up to depth four per initial batch. Each split
+adds at most two child attempts, each with its usual parse policy. `CandidateExtractor(max_retries=0)` also
+disables candidate growth and splitting. The Ydsz adapter disables both when host retries are zero.
+Merge successful children in order, retaining warnings and call counts (including failed parents).
+The Episode count cap also applies to the merged result of the original call. An
+unresolved child discards that subtree and stops the pass with `failure_reason`. A valid `__cap_warning__`
+is a model-reported candidate count cap and does not trigger recovery.
+
+Runtime reads at most 10,000 session raw events per call, then excludes extracted IDs.
+Backend meta persists `extracted_ids/v1/<session>`; the in-memory LRU holds at most 16 sessions.
+Eviction or Runtime reconstruction reloads meta, so progress is not process-local only.
+After all model batches succeed, candidates and cursor commit in one backend transaction, then update the in-memory set.
+Candidate/strict-cursor write failures roll back together. Model failures do not advance the cursor either;
+a later retry reruns this pass's input rather than persisting successful batches individually.
+
+These cursor/transaction guarantees belong to Runtime/Service/Bridge `extract`.
+Low-level `extract_session` returns no candidates and persists nothing on a failed pass. Backfill
+counts actual extraction attempts and skips promotion of a failed session, leaving it eligible for a retry.
+This helper has no incremental cursor. Backfill throttles session starts, not individual model calls.
+
+Promotion, page regeneration, and Episode extraction follow the candidate/cursor commit, outside that transaction.
+The cursor certifies candidate extraction, not every downstream stage. Pending candidates can resume through promote.
+Episodes use the same raw input and an independent prompt; their failures are nonfatal enrichment failures.
+`extract_run` overwrites `last_extract_run` meta only; it does not append journal rows, and the old heartbeat setting no longer controls writes.
+
+### Manual document governance
+
+MemoryService/Bridge → MemoryRuntime → operations.retention shares one implementation.
+Hosts supply current USER.md/MEMORY.md and an optional freshness callback; hosts still own file I/O and session-snapshot loading.
+`MemoryService.save()` stores and notifies the nonblocking callback registered with `set_manual_review_scheduler()`;
+it does not reconcile synchronously. A host worker/maintenance tick calls synchronous `review_new_memory(max_atoms=20)`
+and reads current files through the provider. Missing provider/empty files return `None`. Run model review outside the chat turn.
+Explicit `reconcile_manual_documents()` defaults to 100 atoms; total document length is capped at 100,000 characters.
+
+Only high-confidence mutually exclusive facts with explicit subject/scope and valid quotations can atomically
+soft-deactivate old atoms and create replacement Candidates/journal entries. Adoption follows review.
+Uncertainty/model failure does not force deactivation; partial work can continue.
+`manual_documents/v1` stores versions, compared assertion hashes, unresolved work, and audit snapshots;
+`manual_documents/recall/v1` stores a small suppression manifest. Full files are not bulk-imported into atoms/FTS.
+
+The audit `uncertain` dictionary tracks inconclusive active assertion hashes; compared is not verified.
+Without that dictionary in legacy records, checked progress is untrusted: status reads calculate pending work without mutation;
+next reconciliation performs a bounded re-audit and writes the resumable new format.
+An explicit empty dictionary is valid resolved state and does not restart review.
+Recall deduplicates against the actual session's `manual_context` and suppresses conflicting old-atom raw fallback and stale pages awaiting regeneration.
+Adoption checks the last reconciliation version; hosts should supply current `manual_documents` to catch changes not yet reconciled.
+
+### Runtime error isolation
+
+Online capture, Candidate/Episode extraction, promotion, and raw prompt recall exclude errors by structured provenance only,
+without intent/troubleshooting-value keyword lists. Agents choose when to call `memory_save`.
+Background capture retains length and other policy filters; explicit saving does not inherit the short-message length limit.
+Custom hosts synthesizing error replies mark `payload.ydsz_runtime_error=true`.
+Harness owns `on_failure="error"`, checkpoint task errors, and team-turn exclusion;
+this is not a promise that memory recognizes every error message by its wording.
+
+`audit_runtime_errors()` previews by default. Apply mode deactivates automatic atoms/rejects unresolved candidates only when
+all evidence is marked errors; provenance protects manual saves/approval/edits.
+Legacy fixed error text only creates review hints. Missing/mixed provenance returns `review_atom_ids`/`review_candidate_ids`
+without changing those records or raw evidence.
+
+### Page regeneration
+
+Dirty state triggers generation; not every write refreshes a page immediately. Regeneration preserves `## My Notes`.
+`summary_version` advances on body generation/editing. Storage-managed `mutation_version` advances on body upsert,
+dirty invalidation, manual editing, and successful generation. Regeneration ensures a dirty stub, then reads revision/atoms;
+model calls hold no database transaction.
+
+Success/failure writebacks compare the snapshot revision in the backend's conditional UPDATE.
+A stale result returns `stale_snapshot` or its original failure reason and logs a failure journal,
+without changing newer content, dirty state, or failure counts. A current-revision failure updates retry state only,
+not mutation_version. Failed conditional writes never fall back to unconditional upsert.
+Fact changes use the existing dirty chain; lower-level bypasses receive no additional governance.
+SQLite/PG schema 2 adds default-zero revision columns automatically. SQLite checks/adds under `BEGIN IMMEDIATE`;
+PG checks under the initialization advisory lock and ALTERs only if missing, avoiding no-op DDL exclusive locks.
+Ordinary page apply retains legacy backend signatures; explicit version conditions require a custom backend's conditional parameters and atomic checks.
+
+## Recall and reads
+
+`pipeline/recall/names.py` resolves the longest known name or alias at each mention using one batched lookup. An ambiguous mention suppresses automatic atom injection. With a unique anchor, `multi_source._gather_atoms` searches both the owner's atoms and the global topic index. A global hit owned elsewhere must explicitly mention the requested entity in its assertion or quotation. Reciprocal rank fusion combines both lists before existing reranking and budgeting. A topic without an anchor searches globally. Date restrictions apply before the backend candidate limit.
+
+`pipeline/recall/fields.py` identifies supported combinations of subject and requested value from the residual query. It expands the existing lexical searches and requires a matching value in the assertion. Scoped cross-owner field hits require a reference to the target in the evidence for that value. Extractor v2.5 accepts optional `search_phrases` in the candidate payload. Promotion copies bounded phrases into the atom index. Replacing an assertion discards its generated phrases.
+
+`pipeline/lifecycle/dreaming.py` audits a cursor-bounded page of active atoms. The idle worker, background `review_new_memory`, and CLI `entity dream` reuse it. Journal entries under `entity_review` identify the source atom, quote, owner and suggested matches. Inspect them with `journal list --action entity_review`. Name-only evidence cannot change ownership. Candidate approval accepts an explicit entity ID for reviewed ambiguities.
+
+Main pipeline: cache → parse → route → atom-only source restriction → gather with coverage check → raw policy → rerank → diversify → suppress → budget → render.
+`recall_for_prompt(atom_only=True)` is the automatic-injection default, gathering atom and optional vector atom hits only.
+No atom match returns empty; raw, page_headline, and episode cannot fill the prompt. Service, Hermes prefetch, and CLI use this default.
+Runtime `memory_search` explicitly passes `atom_only=False` for ordinary tools and preserves configurable raw fallback and host Markdown.
+OpenClaw hybrid prefetch sends `atomOnly: true`; Runtime then skips non-atom sources and host files. The plugin also filters
+host-prefetched/returned results and prompt rendering to canonical atom paths. Explicit tools keep existing sources.
+Cache scope includes the result limit, coverage floor, atom-only mode, raw policy, current session, and manual-document snapshots.
+With multi-source retrieval, raw fallback excludes raw when durable results exist rather than topping up the count;
+current session/thread scope excludes that conversation's raw.
+Both recall pipelines use the raw text projection for candidates and snippets. SQLite FTS5 and PostgreSQL GIN index
+that projection before matching, ranking, and limiting. Image-only events contribute no search text, and SQLite excludes
+them from BM25 statistics. Fresh stores install empty current indexes. `db upgrade-index` calls `Memory.upgrade_search_index()` for historical
+rows. Explicit tool search checks SQLite version markers or the versioned PostgreSQL index's validity, skips
+pending raw search and reports an upgrade hint alongside other hits. Low-level raw search raises
+`SearchIndexUpgradeRequired` until maintenance commits. `Memory.search_raw()` returns
+original records for matching captions. `memory_get` reads the original evidence through a virtual path.
+
+## Storage and connections
+
+SQLite isolates namespaces with table prefixes; PostgreSQL uses shared `ydsz_memory` schema and namespace-first keys.
+Chroma/Qdrant are optional indexes, not replacements for relational data/transactions; real vector-backend validation is still missing.
+LangGraph checkpoints optionally persist execution state; `checkpoint_ns` differs from the memory namespace.
+SQLite and PostgreSQL retention select checkpoints by count or age, then keep the ancestry and writes needed by each survivor.
+The saver serializes planning and deletion in a single transaction per thread. Only a survivor that can restore
+without its deleted parent loses that link. IDs, payloads and pending writes stay intact.
+Offline migration honors its caller's explicit `protected_ids` before evaluating replay dependencies.
+Harness uses scheduled SQLite cleanup with `skip_pending=True`, leaving checkpoints with pending head work intact.
+For root-only threads Harness also supplies its messages reducer. A retained boundary with only a message
+dependency can store a full DeltaChannel snapshot in the pruning transaction. The boundary keeps its ID,
+metadata and writes. The planner keeps dependencies for other channels and unrecognized checkpoint formats.
+PostgreSQL stores the message seed in the native versioned blob table and reserves existing checkpoint, blob
+and write rows for the target thread with NOWAIT before replanning in the apply transaction. Other threads
+can keep writing; preventing new target-thread inserts remains the host activity/offline contract. Consistent PG replay handles a reader that fetched the retained
+boundary before it was detached. PostgreSQL releases blob versions only when every surviving checkpoint
+in that namespace has stopped referencing them. Retained branches that can reuse an integer message
+version keep their replay ancestry. PostgreSQL uses the native saver to generate branch-safe versions
+for new writes. Its compatibility adapter normalizes legacy integer versions for LangGraph comparisons
+while preserving their original stored blob keys.
+The PostgreSQL dispatcher requires an explicit caller-verified thread ID and offline confirmation for writes.
+Generic scheduled maintenance has no ownership source and still skips PG pruning. A host with verified thread IDs can
+coordinate synchronous graph operations with `Memory.checkpoint_activity(thread_id)`, asynchronous operations
+with `Memory.acheckpoint_activity(thread_id)`, and try-exclusive
+`Memory.checkpoint_maintenance(thread_id)` across preview, thread-scoped backup, and apply. The storage implementation
+lives in `postgres_checkpoint_coordination.py`; locks use the actual saver schema plus thread ID, independent of
+memory namespace. Every writer must participate. Activity scopes share one separate session per process/configuration
+while active, with no saver pool checkout across a turn; maintenance uses a separate short-lived session. Each
+participating saver I/O takes a short shared transaction guard before validating the activity session, fencing
+stale graph reads/writes after connection loss. Async saver workers settle before cancellation reaches the host.
+Preview, thread-scoped backup and pruning reuse the exclusive maintenance connection in its owning context,
+so connection failure aborts maintenance. Thread-scoped backup statements time out after 30 seconds. SQLite
+coordinates the same activity and maintenance methods with `sqlite_checkpoint_coordination.py`: an in-process
+gate, then a reference-counted sidecar file lock, then the saver connection. Maintenance never waits and never
+upgrades a shared lease. Non-cooperating writers are outside this protocol. The backend-neutral
+`storage/checkpoint_activity.py` token tracks accepted asynchronous saver workers on both backends. Scope exit
+stops admission, drains its accepted workers and marks the token ended; inherited late child tasks fail closed.
+Async generator pulls and close must share the owning execution context.
+Opt-in subgraph removal preserves threads with stable or unrecognized namespaces and checks the reconstructed
+root reply when the caller supplies a messages DeltaChannel. SQLite can snapshot that messages channel even when
+completed task subgraphs will be removed. Other incremental channels keep their replay ancestors.
+
+Each SQLite backend has one connection and a reentrant lock across complete SQL/results, transactions, maintenance, and close.
+Failed standalone writes roll back; close waits for operations and never reopens. Different backends have independent locks;
+checkpoints use a separate connection and transaction. See ADR-039.
+
+PG shares business (8) and checkpoint/maintenance (4) pools by process, normalized DSN, and driver options, not namespace.
+Ordinary cursors lease short transactions; explicit transactions hold one connection and backend lock, without reconnecting later writes
+in a broken transaction. Pools use `min_size=0`, `max_idle=600`, liveness checks, at most 64 waiters, and a 30-second timeout.
+Lease close is idempotent; only the last release closes the pool. Checkpoint DDL initializes once per pool under serialization;
+failure releases the lease and permits retry. Maintenance shares the autocommit pool. See ADR-040.
+
+## Host files and migration
+
+`HostFilesIndex` is a separate SQLite file index even with PG memory.
+When enabled, it scans MEMORY.md, USER.md, DREAMS.md, date-named `memory/*.md`, and default `topics/*.md`/`projects/*.md`
+or an explicit allowlist, not the whole workspace. Only safe relative Markdown globs are accepted;
+anchors, hidden paths, and `..` are rejected. Reads use indexed snapshots rather than rereading live files.
+File indexing and semantic document governance are separate; a hit does not prove reconciliation occurred.
+
+Portable agent discovery defaults to `~/.ydsz/agents/*/memory.sqlite` and `~/.ydsz-harness/*/memory.sqlite`.
+Use `list_sources(extra_paths=...)` elsewhere; no data moves automatically.
+JSONL export/import and `.hmpkg` handle cross-database/host migration. Checkpoint format maintenance supports SQLite only;
+see [CONTRIBUTING](../../CONTRIBUTING.md#checkpoint-maintenance).
+For old-name configuration/path/schema migration, see the
+[integration guide](../integrations.md#renaming-and-migrating-existing-installations).

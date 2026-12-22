@@ -46,7 +46,7 @@ def _seed_memory(memory: Memory) -> None:
         [
             RawEvent(
                 id=raw_id,
-                host="Ydsz",
+                host="ydsz",
                 session_id="s1",
                 thread_id=None,
                 user="alice",

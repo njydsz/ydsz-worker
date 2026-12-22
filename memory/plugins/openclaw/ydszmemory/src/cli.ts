@@ -1,4 +1,4 @@
-﻿// Native OpenClaw CLI commands for the ydszmemory plugin.
+// Native OpenClaw CLI commands for the ydszmemory plugin.
 //
 // The user-facing commands (`status`, `search`, `show`, `reindex`) call
 // the long-lived Python bridge directly. Heavy admin operations that

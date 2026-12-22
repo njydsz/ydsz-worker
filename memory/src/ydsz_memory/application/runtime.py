@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import uuid
@@ -17,6 +19,7 @@ from ydsz_memory.application.config import (
     DEFAULT_RECALL_CFG,
     MemoryRuntimeConfig,
     coerce_runtime_config,
+    normalize_extraction_rule,
 )
 from ydsz_memory.application.host_files import HostFilesIndex
 from ydsz_memory.application.path_projection import (
@@ -36,8 +39,11 @@ from ydsz_memory.pipeline.promotion import PromotionWorker
 from ydsz_memory.pipeline.promotion.llm_hook import ModelEscalationHook
 from ydsz_memory.pipeline.recall import recall_for_prompt
 from ydsz_memory.pipeline.recall.cache import RecallCache
+from ydsz_memory.pipeline.recall.timeout import DEFAULT_TOTAL_BUDGET_MS
 from ydsz_memory.ports.llm import LLMClient, NoopLLMClient, OpenAICompatClient
 from ydsz_memory.ports.llm._protocol import LLMClientError
+from ydsz_memory.ports.llm.reasoning import configure_reasoning
+from ydsz_memory.storage.backends import SearchIndexUpgradeRequired
 from ydsz_memory.storage.driver_errors import REPORTABLE_ERRORS
 from ydsz_memory.types import RawEvent
 
@@ -60,6 +66,13 @@ The TS shell triggers ``extract`` after every agent_end, so the same
 session is re-extracted many times; tracking which raw event ids each
 session has already fed through the extractor makes repeat calls cheap
 (``no_new_events``) instead of burning an LLM call per turn."""
+
+_EXTRACTED_IDS_META_PREFIX = "extracted_ids/v1/"
+"""Meta key prefix for the durable per-session extracted-event-id cursor.
+
+The in-memory ``_extracted_ids`` LRU is lost on restart; persisting each
+session's set in ``{ns}_meta`` lets extraction resume incrementally instead of
+re-feeding the whole backlog after every restart (#25)."""
 
 
 SECRET_PATTERNS = [
@@ -105,6 +118,8 @@ class MemoryRuntime:
         self._config = coerce_runtime_config(config)
         self._llm = llm if llm is not None else _build_llm_client(self._config.llm)
         self._llm_configured = not isinstance(self._llm, NoopLLMClient)
+        if self._llm_configured:
+            self._llm = configure_reasoning(self._llm, self._extraction_cfg().get("reasoning"))
         self._manual_documents_provider = manual_documents_provider
         # session_id → ids of raw events already fed to the extractor.
         # See _MAX_TRACKED_SESSIONS for why this exists.
@@ -138,8 +153,15 @@ class MemoryRuntime:
             not isinstance(k, str) or not isinstance(v, str) for k, v in documents.items()
         ):
             raise ValueError("documents must map filenames to text")
+        raw_limit = params.get("maxAtoms", 100)
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
+            raise ValueError("maxAtoms must be a positive integer")
         return reconcile_manual_documents(
-            self._memory, documents, llm=self._llm if self._llm_configured else None, is_current=is_current
+            self._memory,
+            documents,
+            llm=self._llm if self._llm_configured else None,
+            is_current=is_current,
+            max_atoms=raw_limit,
         )
 
     def manual_document_review_status(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -153,8 +175,19 @@ class MemoryRuntime:
             raise ValueError("documents must map filenames to text")
         return manual_document_review_status(self._memory, documents)
 
-    def review_new_memory(self) -> dict[str, Any] | None:
-        """Check writes against current owner files without refreshing chat snapshots."""
+    def review_new_memory(self, *, max_atoms: int = 20) -> dict[str, Any] | None:
+        """Audit entity assignments and check one background batch against current owner files.
+
+        Callers on a chat turn must not wait for this. The host drains a
+        bounded batch after the save returns. An explicit
+        ``reconcile_manual_documents`` call still uses its own limit.
+        """
+        from ydsz_memory.pipeline.lifecycle.dreaming import run_entity_dreaming
+
+        try:
+            run_entity_dreaming(self._memory, limit=max_atoms)
+        except REPORTABLE_ERRORS:
+            logger.warning("Entity review after memory write is unavailable", exc_info=True)
         provider = self._manual_documents_provider
         if provider is None:
             return None
@@ -162,7 +195,10 @@ class MemoryRuntime:
             documents = provider()
             if not any(body.strip() for body in documents.values()):
                 return None
-            return self.reconcile_manual_documents({"documents": documents}, is_current=lambda: provider() == documents)
+            return self.reconcile_manual_documents(
+                {"documents": documents, "maxAtoms": max_atoms},
+                is_current=lambda: provider() == documents,
+            )
         except REPORTABLE_ERRORS:
             logger.warning("Manual-document review after memory write is unavailable", exc_info=True)
             return {"status": "unavailable"}
@@ -207,7 +243,7 @@ class MemoryRuntime:
             "host_files": self._host_files.stats(),
         }
 
-    def memory_search(self, params: dict[str, Any]) -> dict[str, Any]:
+    def memory_search(self, params: dict[str, Any], *, active_search: bool = False) -> dict[str, Any]:
         """Run multi-source recall and return ``memory_search``-shaped hits.
 
         OpenClaw schema (memory-core/index.ts MemorySearchSchema), plus
@@ -215,12 +251,15 @@ class MemoryRuntime:
 
             { query: string!, maxResults?: int>=1, minScore?: number,
               corpus?: "memory" | "wiki" | "all" | "sessions",
-              thread_id?: string }
+              thread_id?: string, atomOnly?: boolean }
 
         ``thread_id`` enables the M4 thread features: co-reference
         resolution against the active-entity stack ("那个项目怎么样")
         and the per-thread recall cache. The TS shell passes the
         session key it received at tool-registration time.
+
+        Automatic prefetch sets ``atomOnly=True`` to restrict retrieval to
+        canonical atoms and skip host-file results. Explicit tools omit it.
 
         We project our :class:`RecallResult` snippets onto::
 
@@ -253,23 +292,40 @@ class MemoryRuntime:
         if thread_id is not None and not isinstance(thread_id, str):
             raise ValueError("memory_search: 'thread_id' must be a string or null")
         thread_id = thread_id or None
+        atom_only = params.get("atomOnly", False)
+        if not isinstance(atom_only, bool):
+            raise ValueError("memory_search: 'atomOnly' must be a boolean")
 
         hits: list[dict[str, Any]] = []
 
         host_files_policy = recall_cfg["host_files_policy"]
         raw_policy = recall_cfg["raw_policy"]
 
+        upgrade_hint = None
+
         # Layer 1: SQLite-backed atom / raw recall. Skipped when
         # the agent explicitly asks for sessions/host files, or when the
         # profile forces host_files_policy="only".
         if corpus in {"all", "memory"} and host_files_policy != "only":
+            if not atom_only and raw_policy != "never" and not self._memory.raw_search_index_ready():
+                upgrade_hint = str(SearchIndexUpgradeRequired())
+                raw_policy = "never"
+            # Tool callers may wait for network inference. Automatic prefetch
+            # keeps the prompt path's original deadline, including when atomOnly.
+            budget_ms = DEFAULT_TOTAL_BUDGET_MS
+            managed = self._memory.managed_embedding
+            if managed is not None and (active_search or not atom_only):
+                budget_ms += managed.query_budget_ms
             result = recall_for_prompt(
                 self._memory,
                 query,
                 thread_id=thread_id,
                 limit=max_results * 3,
                 cache=self._recall_cache,
+                total_budget_ms=budget_ms,
                 raw_policy=raw_policy,
+                atom_only=atom_only,
+                min_token_coverage=_coerce_ratio(recall_cfg.get("min_token_coverage")),
             )
             for snip in result.snippets:
                 hits.append(
@@ -290,7 +346,12 @@ class MemoryRuntime:
         # AFTER the SQLite layer so highly-ranked atoms still come
         # first; budget enforcement happens on the TS side via the
         # tool's max_results.
-        if self._host_files is not None and host_files_policy != "off" and corpus in {"all", "sessions", "memory"}:
+        if (
+            not atom_only
+            and self._host_files is not None
+            and host_files_policy != "off"
+            and corpus in {"all", "sessions", "memory"}
+        ):
             for hit in self._host_files.search(query, limit=max_results * 3):
                 hits.append(
                     {
@@ -315,7 +376,8 @@ class MemoryRuntime:
         return {
             "hits": hits,
             "total": len(hits),
-            "empty_reason": None if hits else "no_matches",
+            "empty_reason": None if hits else (upgrade_hint or "no_matches"),
+            **({"warning": upgrade_hint} if upgrade_hint else {}),
         }
 
     def memory_get(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -351,7 +413,7 @@ class MemoryRuntime:
             **meta,
         }
 
-    def capture(self, params: dict[str, Any]) -> dict[str, Any]:
+    def capture(self, params: dict[str, Any], *, idempotent: bool = False) -> dict[str, Any]:
         """D52-C: TS ``agent_end`` hook → write raw events into SQLite.
 
         Params shape (mirrored by TS shell)::
@@ -385,7 +447,8 @@ class MemoryRuntime:
 
         capture_cfg = self._capture_cfg()
         privacy_cfg = self._privacy_cfg()
-        accepted = 0
+        source_keys: list[str] = []
+        skipped_tool_bytes = 0
         skipped_marker = 0
         skipped_short = 0
         skipped_role = 0
@@ -404,13 +467,16 @@ class MemoryRuntime:
                 event_type = "user_message"
             raw_payload = raw.get("payload")
             payload: dict[str, Any] = dict(raw_payload) if isinstance(raw_payload, dict) else {}
+            if event_type == "tool_result":
+                # Older terminal clients labelled structured tool output as user text.
+                if not capture_cfg["include_tool_results"]:
+                    skipped_tool_result += 1
+                    skipped_tool_bytes += len(content.encode("utf-8", errors="replace"))
+                    continue
+                payload["role"] = "tool"
             role = _event_role(event_type, payload)
-
             if role not in capture_cfg["include_roles"]:
                 skipped_role += 1
-                continue
-            if role == "tool" and event_type == "tool_result" and not capture_cfg["include_tool_results"]:
-                skipped_tool_result += 1
                 continue
             # Strip reasoning blocks first so subsequent length / echo
             # checks see the user-visible body, not the model's scratchpad.
@@ -448,18 +514,49 @@ class MemoryRuntime:
             if privacy_cfg.get("store_raw_content") is False:
                 event.payload["content_redacted"] = True
             events_to_write.append(event)
-            accepted += 1
+            if idempotent:
+                # Keep the pre-redaction source key only for the hashed receipt.
+                source_keys.append(payload["ydsz_event_key"])
 
-        # Single batch write = single fsync regardless of event count.
-        if events_to_write:
+        accepted = len(events_to_write)
+        duplicates = 0
+        if events_to_write and idempotent:
+            if user is None or session_id is None:
+                raise ValueError("idempotent capture requires caller and session")
+            # Compare admitted bodies only under the same redaction settings.
+            policy = ""
+            if privacy_cfg != DEFAULT_PRIVACY_CFG:
+                policy = hashlib.sha256(json.dumps(privacy_cfg, sort_keys=True).encode()).hexdigest()
+            accepted, events_to_write = self._memory.capture_raw_batch(
+                user, session_id, events_to_write, source_keys, policy=policy
+            )
+            duplicates = len(source_keys) - accepted
+        elif events_to_write:
             self._memory.add_raw_batch(events_to_write)
 
         return {
             "accepted": accepted,
+            **({"skipped_duplicates": duplicates} if idempotent else {}),
+            **(
+                {
+                    "user_event_ids": [
+                        event.id
+                        for event in events_to_write
+                        if event.event_type == "user_message"
+                        and privacy_cfg.get("store_raw_content") is not False
+                        and not event.payload.get("content_redacted")
+                        and event.payload.get("turn_id") == params["evidence_for_turn"]
+                        and (not params.get("ydsz_model_review") or event.payload.get("ydsz_model_review"))
+                    ]
+                }
+                if params.get("evidence_for_turn")
+                else {}
+            ),
             "skipped_recall_marker": skipped_marker,
             "skipped_too_short": skipped_short,
             "skipped_role": skipped_role,
             "skipped_tool_result": skipped_tool_result,
+            "skipped_tool_result_bytes": skipped_tool_bytes,
             "skipped_runtime_error": skipped_runtime_error,
         }
 
@@ -527,7 +624,20 @@ class MemoryRuntime:
         swallowed so it can never fail the extraction it is recording.
         """
         promotion = response.get("promotion") or {}
+        stages = [response, response.get("episodes") or {}]
+        recovery = [
+            warning
+            for stage in stages
+            if not stage.get("failure_reason")
+            for warning in stage.get("warnings", [])
+            if warning.startswith(
+                ("output length limit: budget ", "output length limit: split ", "input context limit: split ")
+            )
+        ]
         stats: dict[str, Any] = {
+            "budget_retries": sum(": budget " in item for item in recovery),
+            "batch_splits": sum(": split " in item for item in recovery),
+            "episode_failed": bool(stages[1].get("failure_reason")),
             "session_id": response.get("session_id"),
             "events_considered": response.get("events_considered", 0),
             "events_extracted": response.get("events_extracted", 0),
@@ -562,11 +672,10 @@ class MemoryRuntime:
             name="max_candidates",
         )
         cfg_max_tokens = extraction_cfg.get("max_tokens")
-        max_tokens = (
-            _coerce_positive_int(params.get("max_tokens"), default=int(cfg_max_tokens), name="max_tokens")
-            if cfg_max_tokens is not None
-            else _coerce_positive_int_or_none(params.get("max_tokens"), name="max_tokens")
-        )
+        requested = params.get("max_tokens")
+        if requested in (None, "auto"):
+            requested = cfg_max_tokens
+        max_tokens = _coerce_positive_int_or_none(None if requested == "auto" else requested, name="max_tokens")
 
         events = self._memory.list_raw(session_id=session_id, limit=10_000)
         seen = self._seen_ids_for(session_id)
@@ -587,7 +696,16 @@ class MemoryRuntime:
         if not new_events:
             return response
 
-        extractor = CandidateExtractor(llm=self._llm, max_candidates=max_candidates, max_tokens=max_tokens)
+        keep_rules = normalize_extraction_rule(extraction_cfg.get("keep_rules"))
+        skip_rules = normalize_extraction_rule(extraction_cfg.get("skip_rules"))
+
+        extractor = CandidateExtractor(
+            llm=self._llm,
+            max_candidates=max_candidates,
+            max_tokens=max_tokens,
+            keep_rules=keep_rules,
+            skip_rules=skip_rules,
+        )
         result = extractor.extract(new_events, session_id=session_id)
         response["warnings"] = result.warnings
         response["cap_warning"] = result.cap_warning
@@ -598,10 +716,17 @@ class MemoryRuntime:
             response["failure_reason"] = result.failure_reason
             return response
 
-        seen.update(e.id for e in new_events)
+        # Candidates and the extraction cursor must commit in ONE transaction.
+        # Previously the cursor was persisted first, so a failed candidate write
+        # left those events marked as extracted: they were skipped forever and a
+        # plain retry could not recover them (#25 review, P1).
+        next_seen = seen | {e.id for e in new_events}
+        with self._memory.backend.transaction():
+            if result.candidates:
+                self._memory.add_candidates(result.candidates)
+            self._persist_seen_ids(session_id, next_seen, strict=True)
+        seen.update(next_seen)
         response["candidates"] = len(result.candidates)
-        if result.candidates:
-            self._memory.add_candidates(result.candidates)
 
         if promote and result.candidates:
             worker = PromotionWorker(
@@ -618,8 +743,6 @@ class MemoryRuntime:
                 "llm_calls": promo.llm_calls,
             }
             response["llm_calls"] += promo.llm_calls
-            if promo.promoted or promo.merged:
-                response["manual_documents"] = self.review_new_memory()
 
         # Page regen needs the heavy tier — pointless against a Noop
         # client (every page would just record a regen failure).
@@ -643,7 +766,12 @@ class MemoryRuntime:
         # are an enrichment layer, not load-bearing for atom recall.
         if self._llm_configured:
             try:
-                ep_extractor = EpisodeExtractor(llm=self._llm, max_tokens=max_tokens)
+                ep_extractor = EpisodeExtractor(
+                    llm=self._llm,
+                    max_tokens=max_tokens,
+                    keep_rules=keep_rules,
+                    skip_rules=skip_rules,
+                )
                 ep_result = ep_extractor.extract(new_events, session_id=session_id)
                 if ep_result.episodes:
                     self._memory.add_episodes(ep_result.episodes)
@@ -694,8 +822,6 @@ class MemoryRuntime:
             "llm_calls": promo.llm_calls,
             "pages": None,
         }
-        if promo.promoted or promo.merged:
-            response["manual_documents"] = self.review_new_memory()
         if regen_pages and self._llm_configured:
             extraction_cfg = self._extraction_cfg()
             batch = regenerate_dirty(
@@ -715,11 +841,48 @@ class MemoryRuntime:
         if session_id in self._extracted_ids:
             self._extracted_ids.move_to_end(session_id)
             return self._extracted_ids[session_id]
-        seen: set[str] = set()
+        seen = self._load_seen_ids(session_id)
         self._extracted_ids[session_id] = seen
         while len(self._extracted_ids) > _MAX_TRACKED_SESSIONS:
             self._extracted_ids.popitem(last=False)
         return seen
+
+    def _load_seen_ids(self, session_id: str) -> set[str]:
+        """Restore the persisted extracted-id set for a session (empty if none)."""
+        try:
+            raw = self._memory.get_meta(f"{_EXTRACTED_IDS_META_PREFIX}{session_id}")
+        except REPORTABLE_ERRORS:  # pragma: no cover - best-effort persistence
+            logger.warning("failed to load extracted ids; treating as empty", exc_info=True)
+            return set()
+        if not raw:
+            return set()
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return set()
+        if not isinstance(data, list):
+            return set()
+        return {item for item in data if isinstance(item, str)}
+
+    def _persist_seen_ids(self, session_id: str, seen: set[str], *, strict: bool = False) -> None:
+        """Persist the extracted-id set so a restart resumes incrementally.
+
+        ``strict`` is used on the incremental extraction path: there the write
+        must fail loudly so the surrounding transaction also rolls back the
+        candidate writes, instead of advancing the cursor past events that were
+        never stored (#25 review).
+        """
+        try:
+            self._memory.set_meta(
+                f"{_EXTRACTED_IDS_META_PREFIX}{session_id}",
+                json.dumps(sorted(seen), ensure_ascii=False),
+            )
+        except REPORTABLE_ERRORS:
+            if strict:
+                raise
+            # Non-strict callers treat persistence as an optimization: the
+            # in-memory set still advances, and a restart simply re-extracts.
+            logger.warning("failed to persist extracted ids", exc_info=True)
 
     def _recall_cfg(self) -> dict[str, Any]:
         return {**DEFAULT_RECALL_CFG, **self._config.recall}
@@ -854,6 +1017,17 @@ def _coerce_positive_int(value: Any, *, default: int, name: str) -> int:
     if ivalue < 1:
         raise ValueError(f"{name}: must be >= 1, got {ivalue}")
     return ivalue
+
+
+def _coerce_ratio(value: Any) -> float:
+    """Coerce a configured 0..1 ratio; anything unusable falls back to 0.0."""
+    if value is None:
+        return 0.0
+    try:
+        ratio = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return ratio if 0.0 <= ratio <= 1.0 else 0.0
 
 
 def _coerce_positive_int_or_none(value: Any, *, name: str) -> int | None:

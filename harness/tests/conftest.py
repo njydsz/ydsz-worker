@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -35,6 +36,9 @@ def _isolate_home_for_runtime_logs(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     home = tmp_path.parent / f"{tmp_path.name}_isolated_home"
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
+    if os.name == "nt":
+        # ``Path.expanduser`` reads USERPROFILE on Windows, not HOME.
+        monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     # init caches this path at import time, before this fixture changes HOME.
     # Overwrite tests must never write the developer's real provider template.

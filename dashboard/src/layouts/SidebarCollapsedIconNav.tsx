@@ -64,7 +64,7 @@ export default function SidebarCollapsedIconNav({
                 if (!active) {
                   e.currentTarget.style.background =
                     "var(--fn-sidebar-item-hover)";
-                  e.currentTarget.style.color = "#ffffff";
+                  e.currentTarget.style.color = "var(--fn-sidebar-hover-text)";
                 }
               }}
               onMouseLeave={(e) => {

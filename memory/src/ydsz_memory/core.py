@@ -9,12 +9,24 @@ import logging
 import os
 import threading
 import uuid
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from ydsz_memory.storage.backends import _UNSET, MemoryBackend, _Unset
-from ydsz_memory.storage.driver_errors import DRIVER_ERRORS, VECTOR_ERRORS
+from ydsz_memory.domain import codex_review
+from ydsz_memory.domain.capture import receipt_key, stored_event_key, verify_capture_revision
+from ydsz_memory.storage.backends import (
+    _UNSET,
+    CodexReviewBackend,
+    MemoryBackend,
+    RawCaptureBackend,
+    SearchIndexMaintenance,
+    _Unset,
+)
+from ydsz_memory.storage.checkpoint_activity import ActivityScope, current_scope
+from ydsz_memory.storage.driver_errors import DRIVER_ERRORS, vector_errors
+from ydsz_memory.storage.vector.managed import ManagedEmbedding, revision
 from ydsz_memory.types import (
     ActiveEntity,
     Alias,
@@ -22,6 +34,7 @@ from ydsz_memory.types import (
     Candidate,
     CandidateStatus,
     CandidateType,
+    CodexFact,
     ConfidenceLevel,
     DigestPeriod,
     DigestRecord,
@@ -41,6 +54,7 @@ from ydsz_memory.types import (
 
 if TYPE_CHECKING:
     from ydsz_memory.pipeline.promotion import PromotionResult
+    from ydsz_memory.storage.backends.postgres import PostgresMemoryBackend
     from ydsz_memory.storage.vector import EmbeddingProvider, VectorIndex
 
 logger = logging.getLogger("ydsz_memory")
@@ -49,6 +63,7 @@ MemoryLevel = Literal["root", "branch", "leaf"]
 _VALID_LEVELS: frozenset[str] = frozenset({"root", "branch", "leaf"})
 _ENTITY_TYPES: frozenset[str] = frozenset({"User", "Person", "Project", "Decision", "Task", "Fact"})
 _ATOM_KINDS: frozenset[str] = frozenset({"Fact", "Decision", "Task", "Preference", "ConflictCandidate"})
+_MANUAL_ATOM_KINDS = _ATOM_KINDS - {"ConflictCandidate"}
 _LEVELS: frozenset[str] = frozenset({"low", "medium", "high"})
 
 # ---------------------------------------------------------------------------
@@ -63,6 +78,58 @@ try:
 except ImportError:  # pragma: no cover
     _LANGGRAPH_AVAILABLE = False
     _CheckpointerBase = object
+
+
+async def _run_checkpoint_io[T](operation: Callable[..., T], /, *args: Any, _activity: Any = None, **kwargs: Any) -> T:
+    """Settle even a queued saver worker before a cancelled host releases its guard."""
+    if _activity is not None and not _activity.accepting:
+        raise RuntimeError("checkpoint activity scope has ended")
+
+    async def run() -> T:
+        if _activity is None:
+            return await asyncio.to_thread(operation, *args, **kwargs)
+        with _activity.accepted_io():
+            return await asyncio.to_thread(operation, *args, **kwargs)
+
+    worker = asyncio.create_task(run())
+    if _activity is not None:
+        _activity.pending.add(worker)
+        worker.add_done_callback(_activity.pending.discard)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+        worker.result()
+        raise
+
+
+async def _drain_checkpoint_activity(scope: Any) -> bool:
+    """Close new admission and settle only this invocation's accepted saver I/O."""
+    scope.accepting = False
+    cancelled = False
+    while scope.pending:
+        # A worker may be done before its discard callback gets a loop turn.
+        # gather(done_tasks) can also finish immediately: remove them here so
+        # the drain cannot spin forever and starve the callbacks it awaits.
+        finished = {worker for worker in scope.pending if worker.done()}
+        for worker in finished:
+            if not worker.cancelled():
+                worker.exception()
+        scope.pending.difference_update(finished)
+        if not scope.pending:
+            break
+        batch = asyncio.gather(*tuple(scope.pending), return_exceptions=True)
+        while not batch.done():
+            try:
+                await asyncio.shield(batch)
+            except asyncio.CancelledError:
+                cancelled = True
+        batch.result()
+    return cancelled
 
 
 class Memory(_CheckpointerBase):  # type: ignore[misc]
@@ -92,10 +159,17 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         *,
         vector_index: VectorIndex | None = None,
         embedding_provider: EmbeddingProvider | None = None,
+        embedding_config: dict[str, Any] | None = None,
     ) -> None:
         if _LANGGRAPH_AVAILABLE:
             super().__init__()
 
+        settings = embedding_config if embedding_config is not None else {}
+        if not isinstance(settings, dict) or not isinstance(settings.get("enabled", False), bool):
+            raise ValueError("embedding config must be an object with a boolean enabled field")
+        enabled = settings.get("enabled", False)
+        if enabled and (vector_index is not None or embedding_provider is not None):
+            raise ValueError("supply either embedding_config or injected vector components")
         self._namespace = namespace
         if isinstance(backend, str):
             self._backend = _resolve_memory_backend(backend, namespace, backend_config or {})
@@ -103,6 +177,17 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             self._backend = backend
 
         # Vector-search enhancement layer (optional)
+        try:
+            self.managed_embedding = ManagedEmbedding.open(self._backend, settings) if enabled else None
+        except BaseException:
+            if isinstance(backend, str):
+                close = getattr(self._backend, "close", None)
+                if close is not None:
+                    close()
+            raise
+        if self.managed_embedding:
+            vector_index = self.managed_embedding.index
+            embedding_provider = self.managed_embedding.provider
         self._vector_index = vector_index
         self._embedding_provider = embedding_provider
 
@@ -111,6 +196,22 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         # the lock keeps concurrent checkpoint calls from opening two pools.
         self._checkpointer_lock = threading.Lock()
         self._checkpointer = self._create_checkpointer()
+
+    def close(self) -> None:
+        """Release the configured projection, checkpoint handles and business backend."""
+        try:
+            if self.managed_embedding is not None:
+                self.managed_embedding.index.close()
+        finally:
+            try:
+                if self._checkpointer_pool is not None:
+                    self._checkpointer_pool.close()
+                elif self._checkpointer is not None:
+                    self._checkpointer.conn.close()
+            finally:
+                close = getattr(self._backend, "close", None)
+                if close is not None:
+                    close()
 
     @property
     def backend(self) -> MemoryBackend:
@@ -131,6 +232,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         content: str,
         *,
         topic: str | None = None,
+        kind: CandidateType = "Fact",
         level: MemoryLevel = "leaf",
         parent_id: str | None = None,
         conversation_id: str | None = None,
@@ -155,10 +257,18 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
           dedicated API (not via ``update``, which is intentionally
           immutable for ``level``).
 
-        ``metadata`` defaults to ``{}`` and is organizational only.
+        ``kind`` classifies leaf content as Fact, Preference, Decision or Task;
+        it is independent of topic/entity type and never invokes a model.
+        Omitted kinds retain the legacy Fact default. Organizational nodes
+        accept only the default; ConflictCandidate requires review instead of
+        direct manual promotion. ``metadata`` is organizational only.
         """
+        if kind not in _MANUAL_ATOM_KINDS:
+            raise ValueError(f"kind must be one of {sorted(_MANUAL_ATOM_KINDS)}")
         if level not in _VALID_LEVELS:
             raise ValueError(f"Invalid level {level!r}; must be one of {sorted(_VALID_LEVELS)}")
+        if level != "leaf" and kind != "Fact":
+            raise ValueError("kind only classifies leaf memories")
 
         if level == "root":
             if parent_id is not None:
@@ -176,6 +286,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             return self._store_manual_atom(
                 content,
                 topic=topic,
+                kind=kind,
                 parent_id=parent_id,
                 conversation_id=conversation_id,
                 metadata=metadata,
@@ -261,6 +372,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             if atom is None:
                 continue
             self._backend.deprecate_atom(atom.id, deprecated_at=now)
+            self._drop_atom_vector(atom.id)
             self._backend.bump_entity_atom_count(atom.entity_id, delta=-1)
             self._backend.mark_entity_page_dirty(atom.entity_id, when=now)
             self._backend.append_journal(
@@ -333,6 +445,48 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         """
         self._backend.save_raw_batch(events)
 
+    def capture_raw_batch(
+        self, caller: str, session: str, events: list[RawEvent], source_keys: list[str], *, policy: str = ""
+    ) -> tuple[int, list[RawEvent]]:
+        """Persist one MCP batch and return evidence in delivery order, including retries."""
+        backend = self._backend
+        if not isinstance(backend, RawCaptureBackend):
+            raise NotImplementedError("Backend does not support durable capture receipts")
+        if len(events) > 200 or any(e.user != caller or e.session_id != session for e in events):
+            raise ValueError("Capture batch must be scoped to one caller/session and at most 200 events")
+        keyed: dict[str, RawEvent] = {}
+        for key, event in zip(source_keys, events, strict=True):
+            previous = keyed.setdefault(receipt_key(caller, session, key), event)
+            verify_capture_revision(previous, event)
+        marker = receipt_key(caller, session)
+        with backend.transaction():
+            # The marker and backfill commit together. The first operation takes
+            # the writer lock on SQLite before any reads; PostgreSQL contenders
+            # wait on the unique key if another process is still bootstrapping.
+            if not backend.claim_capture_keys({marker: ""}):
+                for page in backend.capture_history_pages(caller, session):
+                    legacy: dict[str, str] = {}
+                    for row in page:
+                        legacy.setdefault(receipt_key(caller, session, stored_event_key(row)), row.id)
+                    backend.claim_capture_keys(legacy)
+
+            existing = backend.claim_capture_keys({key: e.id for key, e in keyed.items()}, policy)
+            fresh = [e for key, e in keyed.items() if key not in existing]
+            # A receipt outlives a pruned raw. A late retry cannot resurrect
+            # deleted content or return an evidence ID that no longer resolves.
+            saved = {e.id: e for e in backend.get_raw_events_by_ids([raw_id for raw_id, _ in existing.values()])}
+            evidence = []
+            for key, event in keyed.items():
+                if key not in existing:
+                    evidence.append(event)
+                    continue
+                raw_id, prior_policy = existing[key]
+                if prior := saved.get(raw_id):
+                    verify_capture_revision(prior, event, compare_content=prior_policy == policy)
+                    evidence.append(prior)
+            backend.save_raw_batch(fresh)
+            return len(fresh), evidence
+
     def get_raw(self, event_id: str) -> RawEvent | None:
         """Fetch a raw event by id, or ``None`` if not found."""
         return self._backend.get_raw(event_id)
@@ -361,8 +515,18 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             limit=limit,
         )
 
+    def raw_search_index_ready(self) -> bool:
+        """Custom backends without versioned indexes manage their own search."""
+        return not isinstance(self._backend, SearchIndexMaintenance) or self._backend.raw_search_index_ready()
+
+    def upgrade_search_index(self) -> bool:
+        """Run the built-in backend's offline search index upgrade."""
+        if not isinstance(self._backend, SearchIndexMaintenance):
+            raise NotImplementedError("This backend does not provide a search index upgrade")
+        return self._backend.upgrade_search_index()
+
     def search_raw(self, query: str, *, limit: int = 10) -> list[RawEvent]:
-        """FTS5 full-text search over raw event content."""
+        """Search the text of raw events and return the original records."""
         return self._backend.search_raw(query, limit=limit)
 
     def get_raw_events_by_ids(self, event_ids: list[str]) -> list[RawEvent]:
@@ -391,6 +555,226 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
 
     def get_candidate(self, candidate_id: str) -> Candidate | None:
         return self._backend.get_candidate(candidate_id)
+
+    def propose_quote(
+        self,
+        event_id: str,
+        quote: str,
+        *,
+        caller: str,
+        kind: Literal["Preference", "Decision", "Fact"],
+        review_model: str | None = None,
+    ) -> Candidate:
+        """Queue an exact excerpt from the caller's stored user message for review."""
+        fact = CodexFact(event_id, kind, quote.strip(), quote.strip())
+        event = self._proposal_evidence(fact, caller)
+        candidate_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"ydsz:proposal:{event.id}:{fact.quote}"))
+        existing = self.get_candidate(candidate_id)
+        if existing:
+            return existing
+        proposal = self._quote_candidate(fact, event, candidate_id, "host-quote/v1", review_model)
+        try:
+            with self._backend.transaction():
+                self.add_candidate(proposal)
+        except DRIVER_ERRORS:
+            # Another server process may have committed the same quote first.
+            if existing := self.get_candidate(candidate_id):
+                return existing
+            raise
+        return proposal
+
+    def _proposal_evidence(self, fact: CodexFact, caller: str) -> RawEvent:
+        event = self.get_raw(fact.event_id)
+        if not caller or event is None or event.user != caller or event.event_type != "user_message":
+            raise ValueError("user evidence is unavailable")
+        if (
+            event.payload.get("content_redacted")
+            or not fact.quote.strip()
+            or len(fact.quote) > 200
+            or fact.quote not in event.content
+        ):
+            raise ValueError("quote must match the stored user evidence")
+        return event
+
+    def propose_codex_facts(
+        self, facts: list[CodexFact], *, caller: str, review_model: str | None = None
+    ) -> list[Candidate]:
+        """Accept one atomic batch per captured Codex turn; retry returns the first batch."""
+        if not 1 <= len(facts) <= 3:
+            raise ValueError("expected one to three facts")
+        events = [self._proposal_evidence(fact, caller) for fact in facts]
+        first = events[0]
+        turn = first.payload.get("turn_id")
+        if (
+            not turn
+            or not first.session_id
+            or any(
+                event.host != "codex"
+                or event.session_id != first.session_id
+                or event.payload.get("turn_id") != turn
+                or not (event.payload.get("codex_review") or event.payload.get("ydsz_model_review"))
+                for event in events
+            )
+        ):
+            raise ValueError("facts must cite eligible user evidence from the same Codex turn")
+        assertions = [fact.assertion.strip() for fact in facts]
+        if len(set(assertions)) != len(facts) or any(not 1 <= len(text) <= 400 for text in assertions):
+            raise ValueError("each fact needs a distinct, non-empty assertion of at most 400 characters")
+
+        sentence_endings = " .!?。！？"  # noqa: RUF001 — includes Chinese sentence punctuation
+        if any(
+            assertion.rstrip(sentence_endings) == fact.quote.strip().rstrip(sentence_endings)
+            for assertion, fact in zip(assertions, facts, strict=True)
+        ):
+            raise ValueError(
+                "write an independent statement for assertion; preserve the user's exact words only in quote"
+            )
+
+        # Fixed slots identify a complete turn even if a model rephrases facts on redelivery.
+        key = json.dumps([caller, first.session_id, turn], ensure_ascii=False)
+        slots = [str(uuid.uuid5(uuid.NAMESPACE_URL, f"ydsz:codex-facts:{key}:{i}")) for i in range(3)]
+
+        def existing_batch() -> list[Candidate]:
+            first_candidate = self.get_candidate(slots[0])
+            if first_candidate is None:
+                return []
+            return [first_candidate, *(c for slot in slots[1:] if (c := self.get_candidate(slot)) is not None)]
+
+        receipt = "codex.facts." + slots[0]
+        with self._backend.transaction():
+            # Acquire the same writer lock before reading a turn or any of its targets.
+            self.set_meta("codex.writer." + caller, "1")
+            prior = self.get_meta(receipt)
+            if prior is not None:
+                return [c for cid in json.loads(prior) if (c := self.get_candidate(cid))]
+            if existing := existing_batch():
+                return existing  # turns captured before reconciliation receipts
+            accepted = []
+            for fact, event, slot in zip(facts, events, slots, strict=False):
+                eligible, explicit = codex_review.classify_evidence(event.content, fact.quote)
+                if eligible:
+                    accepted.append(self._apply_codex_fact(fact, event, slot, caller, review_model, explicit))
+            self.set_meta(receipt, json.dumps([c.id for c in accepted]))
+            return accepted
+
+    def related_codex_facts(self, caller: str, texts: list[str]) -> list[dict[str, Any]]:
+        return codex_review.related(self._codex_fact_targets(caller), texts)
+
+    def _codex_fact_targets(self, caller: str) -> list[dict[str, Any]]:
+        records = self._backend.codex_fact_targets(caller)
+        for record in records:
+            if record.pop("candidate_assertion") != record["assertion"]:
+                # A dashboard edit may change even the subject of this atom.
+                record.update(scope=None, aspect=None, value=None)
+        return records
+
+    def _apply_codex_fact(
+        self, fact: CodexFact, event: RawEvent, slot: str, caller: str, review_model: str | None, explicit: bool
+    ) -> Candidate:
+        from ydsz_memory.pipeline.promotion import PromotionWorker
+
+        labels = {k: getattr(fact, k).strip() for k in ("scope", "aspect", "value")}
+        if any(len(label) > 160 for label in labels.values()):
+            raise ValueError("fact labels must be at most 160 characters")
+        candidate = self._quote_candidate(fact, event, slot, "host-facts/v2", review_model)
+        candidate.payload.update(labels)
+        records = self._codex_fact_targets(caller)
+        choices = codex_review.related(records, [event.content])
+        norm = codex_review.normalized
+        same_slot = [
+            row
+            for row in records
+            if labels["scope"]
+            and labels["aspect"]
+            and all(norm(row[k] or "") == norm(labels[k]) for k in ("scope", "aspect"))
+        ]
+        target = next((r for r in choices if r["target_id"] == fact.target_id), None)
+        relation = fact.relation
+        if target is None and not fact.target_id:
+            exact = [r for r in choices if norm(r["assertion"]) == norm(candidate.assertion)]
+            if len(same_slot) == 1:
+                target = same_slot[0]
+            elif len(exact) == 1:
+                target = exact[0]
+        if target:
+            original = self.get_candidate(target["candidate_id"])
+            atom = self.get_atom(target["atom_id"]) if target["atom_id"] else None
+            assert original is not None
+            known_slot = bool(target["scope"] and target["aspect"])
+            matches_scope = not known_slot or target in same_slot
+            old_value = norm(target["value"] or "")
+            new_value = norm(labels["value"])
+            if (
+                relation != "conflict"
+                and matches_scope
+                and (len(same_slot) <= 1)
+                and (
+                    (old_value and old_value == new_value)
+                    or norm(target["assertion"]) == norm(candidate.assertion)
+                    or (relation == "repeat" and not (old_value and new_value and old_value != new_value))
+                )
+            ):
+                self._backend.append_codex_evidence(original, atom, event.id, fact.quote)
+                return original
+            if not matches_scope and relation == "new":
+                target = None
+            else:
+                if matches_scope and len(same_slot) <= 1:
+                    candidate.payload["codex_target"] = target["target_id"]
+                # An out-of-order turn cannot replace a later decision.
+                sources = self.get_raw_events_by_ids(atom.raw_event_ids if atom else original.raw_event_ids)
+                newer = all(src.timestamp <= event.timestamp for src in sources)
+                if (
+                    relation == "change"
+                    and fact.target_id == target["target_id"]
+                    and explicit
+                    and matches_scope
+                    and len(same_slot) <= 1
+                    and newer
+                    and (not atom or original.assertion == atom.assertion or atom.created_at <= event.timestamp)
+                ):
+                    self.add_candidate(candidate)
+                    if atom:
+                        PromotionWorker(self).replace_from_evidence(candidate, atom, actor="auto")
+                    elif not self._backend.retire_codex_draft(original.id, candidate.id):
+                        raise ValueError("draft changed during review")
+                    return self.get_candidate(candidate.id) or candidate
+        if target or fact.target_id or len(same_slot) > 1 or relation != "new":
+            candidate.status = "conflict"
+            candidate.promotion_reason = "Review the possible change against the previous fact."
+        self.add_candidate(candidate)
+        return candidate
+
+    @staticmethod
+    def _quote_candidate(
+        fact: CodexFact, event: RawEvent, candidate_id: str, version: str, review_model: str | None
+    ) -> Candidate:
+        assertion = fact.assertion.strip()
+        return Candidate(
+            id=candidate_id,
+            raw_event_ids=[event.id],
+            candidate_type=fact.kind,
+            status="needs_review",
+            title=assertion[:80],
+            assertion=assertion,
+            verbatim_quote=fact.quote,
+            quote_event_id=event.id,
+            subject_name="User" if fact.kind == "Preference" else assertion[:80],
+            subject_entity_type="User" if fact.kind == "Preference" else fact.kind,
+            target_entity_id=None,
+            confidence="medium",
+            importance="medium",
+            recommended_action="needs_review",
+            promotion_reason="Proposed by the conversation model for human review",
+            extractor_version=version,
+            created_at=datetime.now(UTC),
+            session_id=event.session_id,
+            payload={
+                "source_model": review_model
+                if event.payload.get("ydsz_model_review")
+                else event.payload.get("source_model")
+            },
+        )
 
     def list_candidates(
         self,
@@ -439,8 +823,12 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
     # ------------------------------------------------------------------
 
     def add_atom(self, atom: AtomCard, *, parent_id: str | None = None) -> None:
-        self._backend.save_atom(atom)
-        self._link_atom_to_tree(atom, parent_id=parent_id)
+        with self._backend.transaction():
+            self._backend.save_atom(atom)
+            if atom.deprecated_at is None:
+                self._link_atom_to_tree(atom, parent_id=parent_id)
+        if atom.deprecated_at is None:
+            self._index_atom_vector(atom)
 
     def get_atom(self, atom_id: str) -> AtomCard | None:
         return self._backend.get_atom(atom_id)
@@ -481,6 +869,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             for node in self._backend.get_tree():
                 if node.atom_id == old_atom_id:
                     self._backend.delete_node(node.id)
+            self._drop_atom_vector(old_atom_id)
         return updated
 
     def deprecate_atom(
@@ -501,7 +890,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
 
         Side effects performed atomically with the backend update:
 
-        * ``deprecated_at`` is set on the atom row.
+        * ``deprecated_at`` is set and the atom's tree leaf is removed.
         * The owning entity's ``atom_count`` is decremented by 1.
         * The owning entity page is marked dirty so the next regen
           picks up the loss of evidence.
@@ -518,25 +907,27 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             return False
 
         timestamp = when or datetime.now(UTC)
-        updated = self._backend.deprecate_atom(atom_id, deprecated_at=timestamp)
-        if not updated:
-            return False
+        with self._backend.transaction():
+            updated = self._backend.deprecate_atom(atom_id, deprecated_at=timestamp)
+            if not updated:
+                return False
 
-        self._backend.bump_entity_atom_count(atom.entity_id, delta=-1)
-        self._backend.mark_entity_page_dirty(atom.entity_id, when=timestamp)
-        self._backend.append_journal(
-            JournalEntry(
-                id=str(uuid.uuid4()),
-                timestamp=timestamp,
-                action="deprecate",
-                actor=actor,
-                target_entity_id=atom.entity_id,
-                target_atom_id=atom.id,
-                target_candidate_id=atom.candidate_id,
-                before={"assertion": atom.assertion},
-                note=note or "Atom deprecated without replacement.",
+            self._backend.bump_entity_atom_count(atom.entity_id, delta=-1)
+            self._backend.mark_entity_page_dirty(atom.entity_id, when=timestamp)
+            self._backend.append_journal(
+                JournalEntry(
+                    id=str(uuid.uuid4()),
+                    timestamp=timestamp,
+                    action="deprecate",
+                    actor=actor,
+                    target_entity_id=atom.entity_id,
+                    target_atom_id=atom.id,
+                    target_candidate_id=atom.candidate_id,
+                    before={"assertion": atom.assertion},
+                    note=note or "Atom deprecated without replacement.",
+                )
             )
-        )
+        self._drop_atom_vector(atom_id)
         return True
 
     def create_atom(
@@ -641,7 +1032,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             self.mark_entity_page_dirty(entity.id, when=now)
             if created_entity:
                 normalized = normalize_alias(entity.canonical_name)
-                if normalized and self.find_entity_by_alias(normalized) is None:
+                if normalized:
                     self.add_alias(
                         Alias(
                             alias=normalized,
@@ -700,6 +1091,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         deprecated.
         """
         from ydsz_memory.domain.alias import normalize_alias
+        from ydsz_memory.domain.search_terms import search_phrases
 
         text = assertion.strip()
         if not text:
@@ -718,6 +1110,14 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         now = datetime.now(UTC)
         new_atom: AtomCard
         with self._backend.transaction():
+            # A correction can change the topic. Discard inferred phrases from the
+            # previous assertion and retain its subject and imported index terms.
+            source = self.get_candidate(old.candidate_id)
+            inferred = (
+                set(search_phrases(source.payload.get("search_phrases"), subject=source.subject_name))
+                if source
+                else set()
+            )
             new_atom = AtomCard(
                 id=str(uuid.uuid4()),
                 entity_id=old.entity_id,
@@ -726,7 +1126,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
                 assertion=text,
                 verbatim_quote=old.verbatim_quote,
                 quote_event_id=old.quote_event_id,
-                search_terms=list(old.search_terms),
+                search_terms=[term for term in old.search_terms if term not in inferred],
                 occurred_at=old.occurred_at,
                 confidence=old.confidence,
                 importance=old.importance,
@@ -752,7 +1152,6 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
                 )
             )
         self._index_atom_vector(new_atom)
-        self._drop_atom_vector(old.id)
         logger.info(
             "memory.trigger replace_atom ns=%s old=%s new=%s",
             self._namespace,
@@ -769,6 +1168,17 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         limit: int = 10,
     ) -> list[AtomCard]:
         return self._backend.search_atoms(query, include_deprecated=include_deprecated, limit=limit)
+
+    def search_atom_terms(
+        self,
+        terms: Sequence[str],
+        *,
+        entity_ids: Sequence[str] = (),
+        start: datetime | None = None,
+        end: datetime | None = None,
+        limit: int = 20,
+    ) -> list[AtomCard]:
+        return self._backend.search_atom_terms(terms, entity_ids=entity_ids, start=start, end=end, limit=limit)
 
     def search_atoms_by_time_range(
         self,
@@ -900,14 +1310,29 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         headline: str,
         topics: list[str],
         when: datetime | None = None,
+        expected_mutation_version: int | None = None,
     ) -> bool:
-        """Apply a successful regen result to the page row."""
+        """Apply regen, optionally refusing a stale page mutation version.
+
+        Unconditional calls keep the legacy backend signature. Guarded
+        calls require a backend that implements mutation revisions; a
+        backend error must never fall back to an unconditional write.
+        """
+        if expected_mutation_version is None:
+            return self._backend.apply_entity_page_regen(
+                entity_id,
+                summary_markdown=summary_markdown,
+                headline=headline,
+                topics=topics,
+                when=when or datetime.now(UTC),
+            )
         return self._backend.apply_entity_page_regen(
             entity_id,
             summary_markdown=summary_markdown,
             headline=headline,
             topics=topics,
             when=when or datetime.now(UTC),
+            expected_mutation_version=expected_mutation_version,
         )
 
     def record_entity_page_regen_failure(
@@ -915,10 +1340,15 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         entity_id: str,
         *,
         when: datetime | None = None,
+        expected_mutation_version: int | None = None,
     ) -> bool:
+        """Record failure, preserving a newer page when a revision is supplied."""
+        if expected_mutation_version is None:
+            return self._backend.record_entity_page_regen_failure(entity_id, when=when or datetime.now(UTC))
         return self._backend.record_entity_page_regen_failure(
             entity_id,
             when=when or datetime.now(UTC),
+            expected_mutation_version=expected_mutation_version,
         )
 
     def apply_entity_page_user_edit(
@@ -977,6 +1407,10 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
     def add_alias(self, alias: Alias) -> None:
         self._backend.save_alias(alias)
 
+    def match_entity_names(self, names: Sequence[str]) -> dict[str, list[Entity]]:
+        """Return every owner of each normalized name or alias within this namespace."""
+        return self._backend.match_entity_names(names)
+
     def find_entity_by_alias(self, alias: str) -> Entity | None:
         """Look up the entity that the given (already-normalized) alias resolves to."""
         return self._backend.find_entity_by_alias(alias)
@@ -1015,11 +1449,159 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             dry_run=dry_run,
         )
 
+    def delete_rejected_candidates(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        """Delete expired rejected candidates."""
+        return self._backend.delete_rejected_candidates(
+            before=before,
+            limit=limit,
+            dry_run=dry_run,
+        )
+
+    def delete_deprecated_atoms(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        """Delete expired deprecated atoms."""
+        return self._backend.delete_deprecated_atoms(
+            before=before,
+            limit=limit,
+            dry_run=dry_run,
+        )
+
+    def delete_orphan_raw_events(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        """Delete expired unreferenced raw events without hydrating payloads."""
+        return self._backend.delete_orphan_raw_events(
+            before=before,
+            limit=limit,
+            dry_run=dry_run,
+        )
+
     def get_meta(self, key: str) -> str | None:
         return self._backend.get_meta(key)
 
+    def legacy_schema_status(self) -> dict[str, Any]:
+        """Memory of this namespace left in the pre-1.0 ``harness_memory`` schema.
+
+        PostgreSQL only: SQLite never used that schema and reports
+        ``{"supported": False, "pending": False}``. ``pending`` means old rows
+        exist but were not copied, because this namespace already had new
+        memory when it was opened; :meth:`merge_legacy_schema` merges them.
+        """
+        backend = self._postgres_backend()
+        if backend is None:
+            return {"supported": False, "pending": False}
+        return backend.legacy_schema_status()
+
+    def merge_legacy_schema(self, *, dry_run: bool = True) -> dict[str, Any]:
+        """Merge this namespace's pre-1.0 PostgreSQL memory into the current tables.
+
+        ``dry_run`` (the default) only reports per table how many rows would be
+        inserted and how many skipped because a row with the same key exists.
+        Otherwise copies in one transaction and records that the namespace is
+        migrated. Similar entities or branches may then exist twice. Raises
+        ``NotImplementedError`` on SQLite, which has nothing to merge.
+        """
+        backend = self._postgres_backend()
+        if backend is None:
+            raise NotImplementedError("merge_legacy_schema applies only to the PostgreSQL backend")
+        return backend.merge_legacy_schema(dry_run=dry_run)
+
     def set_meta(self, key: str, value: str) -> None:
         self._backend.set_meta(key, value)
+
+    def get_last_codex_review(self, caller: str | None = None) -> dict[str, Any] | None:
+        """Project the last eligible turn, distinguishing delivery, completion and submission."""
+        if not isinstance(self._backend, CodexReviewBackend):
+            return None
+        evidence = self._backend.latest_codex_review_evidence(caller)
+        if evidence is None:
+            return None
+        status = "captured"
+        key = json.dumps([evidence.caller, evidence.session_id, evidence.turn_id], ensure_ascii=False)
+        first_slot = uuid.uuid5(uuid.NAMESPACE_URL, f"ydsz:codex-facts:{key}:0")
+        reconciled = json.loads(self.get_meta("codex.facts." + str(first_slot)) or "[]")
+        proposals = max(evidence.proposals, len(reconciled))
+        if proposals:
+            status = "proposed"
+        elif self.get_meta("codex_review_finished") == evidence.cursor:
+            status = "finished_without_proposal"
+        return {
+            "timestamp": evidence.timestamp.isoformat(),
+            "model": evidence.model,
+            "proposals": proposals,
+            "status": status,
+        }
+
+    def get_codex_terminal_status(self, caller: str) -> dict[str, Any]:
+        """Return only mode, model and time for one terminal credential."""
+        observed = json.loads(self.get_meta(f"codex_terminal_mode.{caller}") or "null")
+        last_run = json.loads(self.get_meta(f"codex_terminal_run.{caller}") or "null")
+        historical = self.get_last_codex_review(caller=caller)
+        if historical:
+            local = {"mode": "codex", "timestamp": historical["timestamp"]}
+            if observed is None:
+                observed = local
+            if historical["status"] in {"proposed", "finished_without_proposal"}:
+                if not last_run or datetime.fromisoformat(local["timestamp"]) > datetime.fromisoformat(
+                    last_run["timestamp"]
+                ):
+                    last_run = {**local, "model": historical["model"]}
+            elif not last_run:
+                # An older installation has one completion cursor per space. A newer
+                # pending turn must not hide that receipt or attribute it to another token.
+                cursor = self.get_meta("codex_review_finished")
+                if cursor:
+                    _, _, event_id = cursor.rpartition("/")
+                    event = self.get_raw(event_id)
+                    if (
+                        event
+                        and event.user == caller
+                        and event.host == "codex"
+                        and not event.payload.get("content_redacted")
+                    ):
+                        last_run = {
+                            "mode": "codex",
+                            "timestamp": event.timestamp.astimezone(UTC).isoformat(),
+                            "model": event.payload.get("source_model"),
+                        }
+        return {"observed": observed, "last_run": last_run}
+
+    def finish_codex_review(self, *, session_id: str, turn_id: str, caller: str) -> None:
+        """A repeated or late Stop receipt must never mark a different turn complete."""
+        if not caller or not isinstance(self._backend, CodexReviewBackend):
+            return
+        evidence = self._backend.latest_codex_review_evidence(caller)
+        if evidence and (evidence.session_id, evidence.turn_id, evidence.caller) == (session_id, turn_id, caller):
+            self._backend.advance_codex_review_cursor(evidence.cursor)
+            # A repeated Stop from a local run may arrive after a newer server run.
+            previous = json.loads(self.get_meta(f"codex_terminal_run.{caller}") or "null")
+            if previous and datetime.fromisoformat(previous["timestamp"]) >= evidence.timestamp:
+                return
+            self.set_meta(
+                f"codex_terminal_run.{caller}",
+                json.dumps(
+                    {
+                        "mode": "codex",
+                        "model": evidence.model,
+                        "timestamp": evidence.timestamp.isoformat(),
+                    }
+                ),
+            )
 
     def get_last_extract_run(self) -> dict[str, Any] | None:
         """Latest extract pass summary (meta, not journal). ``None`` if never run."""
@@ -1172,10 +1754,227 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
     # Checkpointer delegation (BaseCheckpointSaver protocol)
     # ------------------------------------------------------------------
 
+    def get_next_version(self, current: Any, channel: Any) -> Any:
+        """Use native branch-safe versions on PostgreSQL."""
+        if self._checkpointer_pool is not None or self._is_postgres_backend():
+            self._ensure_checkpointer()
+            return self._checkpointer.get_next_version(current, channel)
+        return super().get_next_version(current, channel)
+
+    @contextmanager
+    def checkpoint_activity(self, thread_id: str) -> Iterator[None]:
+        """Protect a complete graph read/execute/update operation from PG pruning.
+
+        Every host accessing a checkpoint thread must hold this guard from
+        before its first read until its final write, including resume and
+        historical forks. PostgreSQL uses an advisory lock. SQLite uses an
+        in-process gate plus a sidecar file lock shared by every instance of
+        the same file and by other processes running this module. Older hosts
+        and raw saver calls do not take the lease; automatic pruning is not
+        safe while those writers run. Async hosts must enter/exit off the
+        event loop and finish exiting on cancellation. Neither the saver pool
+        nor the SQLite connection is held across yield.
+        """
+        backend = self._postgres_backend()
+        if backend is None:
+            from ydsz_memory.storage.backends.sqlite_checkpoint_coordination import (
+                acquire_shared,
+                release_lease,
+                sqlite_db_key,
+            )
+
+            db_key = sqlite_db_key(self)
+            if db_key is None:
+                yield
+                return
+            lease = acquire_shared(db_key, thread_id, id(self))
+            try:
+                yield
+            finally:
+                release_lease(lease)
+            return
+        self._ensure_checkpointer()
+        from ydsz_memory.storage.backends.postgres_checkpoint_coordination import checkpoint_activity
+
+        with checkpoint_activity(backend._dsn, backend._connect_kwargs, thread_id):
+            yield
+
+    @asynccontextmanager
+    async def acheckpoint_activity(self, thread_id: str) -> AsyncIterator[None]:
+        """Guard an async graph and its saver tasks, including cancellation.
+
+        Child tasks inherit a scope token. Exit stops new I/O, drains accepted
+        saver workers, then releases the PostgreSQL or SQLite guard. A late
+        child cannot fall back to unguarded storage after its owner ends.
+        SQLite's guard is the same shared lease as :meth:`checkpoint_activity`;
+        it does not hold the database connection across the turn. Writers that
+        skip the lease are not covered. Keep async generator pulls and close
+        in the same execution context.
+        """
+        backend = self._postgres_backend()
+        context = None
+        sqlite_lease = None
+        if backend is None:
+            from ydsz_memory.storage.backends.sqlite_checkpoint_coordination import (
+                acquire_shared,
+                sqlite_db_key,
+            )
+
+            scope = ActivityScope((id(self), thread_id))
+            db_key = sqlite_db_key(self)
+            if db_key is not None:
+                held: list[Any] = []
+
+                def _acquire() -> Any:
+                    lease = acquire_shared(db_key, thread_id, id(self))
+                    held.append(lease)
+                    return lease
+
+                try:
+                    sqlite_lease = await _run_checkpoint_io(_acquire)
+                except asyncio.CancelledError:
+                    if held:
+                        from ydsz_memory.storage.backends.sqlite_checkpoint_coordination import release_lease
+
+                        await _run_checkpoint_io(release_lease, held[0])
+                    raise
+                scope.session = sqlite_lease
+        else:
+            await _run_checkpoint_io(self._ensure_checkpointer)
+            from ydsz_memory.storage.backends.postgres_checkpoint_coordination import checkpoint_activity
+
+            context = checkpoint_activity(backend._dsn, backend._connect_kwargs, thread_id)
+            try:
+                scope = await _run_checkpoint_io(context.__enter__)
+            except asyncio.CancelledError:
+                await _run_checkpoint_io(context.__exit__, None, None, None)
+                raise
+        with scope.bind():
+            try:
+                yield
+            finally:
+                cancelled = await _drain_checkpoint_activity(scope)
+                if context is not None:
+                    try:
+                        await _run_checkpoint_io(context.__exit__, None, None, None)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                elif sqlite_lease is not None:
+                    from ydsz_memory.storage.backends.sqlite_checkpoint_coordination import release_lease
+
+                    try:
+                        await _run_checkpoint_io(release_lease, sqlite_lease)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                    scope.active = False
+                else:
+                    scope.active = False
+                if cancelled:
+                    raise asyncio.CancelledError
+
+    def _checkpoint_activity_scope(self, config: Any) -> Any:
+        backend = self._postgres_backend()
+        thread_id = (config or {}).get("configurable", {}).get("thread_id")
+        if backend is None:
+            return current_scope((id(self), thread_id))
+        from ydsz_memory.storage.backends.postgres_checkpoint_coordination import current_activity_scope
+
+        return current_activity_scope(backend._dsn, backend._connect_kwargs, thread_id)
+
+    @contextmanager
+    def checkpoint_maintenance(self, thread_id: str) -> Iterator[bool]:
+        """Try to reserve a caller-verified thread for backup and retention.
+
+        PostgreSQL yields False when another activity/maintenance guard exists.
+        SQLite does the same when this process, another instance of the same
+        file, or another cooperating process holds the thread's activity lease.
+        When True, keep this scope open across preview, backup and pruning.
+        ``offline=True`` does not create the pause. Callers that cannot take
+        the lease must not run automatic maintenance. Non-cooperating writers
+        are not detected.
+
+        Backup and pruning reuse the exclusive connection, so connection loss
+        aborts maintenance instead of silently continuing without its lock.
+        Offload the complete synchronous scope together from async hosts; do
+        not enter it on one worker and call maintenance from unrelated contexts.
+        """
+        backend = self._postgres_backend()
+        if backend is None:
+            from ydsz_memory.storage.backends.sqlite_checkpoint_coordination import (
+                release_lease,
+                sqlite_db_key,
+                try_acquire_exclusive,
+            )
+
+            db_key = sqlite_db_key(self)
+            if db_key is None:
+                yield False
+                return
+            lease, _created = try_acquire_exclusive(db_key, thread_id, id(self))
+            if lease is None:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                release_lease(lease)
+            return
+        self._ensure_checkpointer()
+        from ydsz_memory.storage.backends.postgres_checkpoint_coordination import checkpoint_maintenance
+
+        with checkpoint_maintenance(backend._dsn, backend._connect_kwargs, thread_id) as acquired:
+            yield acquired
+
     def get_tuple(self, config: Any) -> Any:
         """Get a checkpoint tuple by config. Delegates to internal checkpointer."""
+        with self._checkpoint_operation(config) as saver:
+            return saver.get_tuple(config)
+
+    @contextmanager
+    def _checkpoint_operation(self, config: Any, *, repeatable_read: bool = False) -> Iterator[Any]:
+        """Use a short fenced transaction when a PG activity guard is active."""
+        scope = self._checkpoint_activity_scope(config)
+        if scope is not None:
+            scope.assert_usable()
         self._ensure_checkpointer()
-        return self._checkpointer.get_tuple(config)
+        backend = self._postgres_backend()
+        thread_id = (config or {}).get("configurable", {}).get("thread_id")
+        if backend is None or thread_id is None:
+            yield self._checkpointer
+            return
+        from ydsz_memory.storage.backends.postgres_checkpoint import CompatiblePostgresSaver
+        from ydsz_memory.storage.backends.postgres_checkpoint_coordination import guarded_connection
+
+        assert self._checkpointer_pool is not None
+        with guarded_connection(
+            backend._dsn,
+            backend._connect_kwargs,
+            self._checkpointer_pool,
+            thread_id,
+            repeatable_read=repeatable_read,
+        ) as conn:
+            yield self._checkpointer if conn is None else CompatiblePostgresSaver(conn, serde=self._checkpointer.serde)
+
+    def get_delta_channel_history(self, *, config: Any, channels: Sequence[str]) -> Any:
+        """Replay PostgreSQL ancestry in one consistent read transaction."""
+        if self._checkpointer_pool is None:
+            return super().get_delta_channel_history(config=config, channels=channels)
+
+        from ydsz_memory.storage.backends.postgres_checkpoint_retention import read_delta_history
+
+        with self._checkpoint_operation(config, repeatable_read=True) as saver:
+            return read_delta_history(saver, config, channels)
+
+    async def aget_delta_channel_history(self, *, config: Any, channels: Sequence[str]) -> Any:
+        """Use the same PostgreSQL replay view for async graph readers."""
+        if self._checkpointer_pool is None:
+            return await super().aget_delta_channel_history(config=config, channels=channels)
+        return await _run_checkpoint_io(
+            self.get_delta_channel_history,
+            config=config,
+            channels=channels,
+            _activity=self._checkpoint_activity_scope(config),
+        )
 
     def put(
         self,
@@ -1185,8 +1984,8 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         new_versions: Any,
     ) -> Any:
         """Persist a checkpoint. Delegates to internal checkpointer."""
-        self._ensure_checkpointer()
-        return self._checkpointer.put(config, checkpoint, metadata, new_versions)
+        with self._checkpoint_operation(config) as saver:
+            return saver.put(config, checkpoint, metadata, new_versions)
 
     def put_writes(
         self,
@@ -1196,8 +1995,8 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         task_path: str = "",
     ) -> None:
         """Persist intermediate writes. Delegates to internal checkpointer."""
-        self._ensure_checkpointer()
-        self._checkpointer.put_writes(config, writes, task_id, task_path)
+        with self._checkpoint_operation(config) as saver:
+            saver.put_writes(config, writes, task_id, task_path)
 
     def list(
         self,
@@ -1208,8 +2007,8 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         limit: int | None = None,
     ) -> Iterator[Any]:
         """List checkpoints. Delegates to internal checkpointer."""
-        self._ensure_checkpointer()
-        yield from self._checkpointer.list(config, filter=filter, before=before, limit=limit)
+        with self._checkpoint_operation(config) as saver:
+            yield from saver.list(config, filter=filter, before=before, limit=limit)
 
     # ------------------------------------------------------------------
     # Async checkpointer delegation
@@ -1217,8 +2016,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
 
     async def aget_tuple(self, config: Any) -> Any:
         """Async version of get_tuple. Wraps sync call via asyncio.to_thread."""
-        self._ensure_checkpointer()
-        return await asyncio.to_thread(self._checkpointer.get_tuple, config)
+        return await _run_checkpoint_io(self.get_tuple, config, _activity=self._checkpoint_activity_scope(config))
 
     async def aput(
         self,
@@ -1228,8 +2026,9 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         new_versions: Any,
     ) -> Any:
         """Async version of put. Wraps sync call via asyncio.to_thread."""
-        self._ensure_checkpointer()
-        return await asyncio.to_thread(self._checkpointer.put, config, checkpoint, metadata, new_versions)
+        return await _run_checkpoint_io(
+            self.put, config, checkpoint, metadata, new_versions, _activity=self._checkpoint_activity_scope(config)
+        )
 
     async def aput_writes(
         self,
@@ -1239,8 +2038,9 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         task_path: str = "",
     ) -> None:
         """Async version of put_writes. Wraps sync call via asyncio.to_thread."""
-        self._ensure_checkpointer()
-        await asyncio.to_thread(self._checkpointer.put_writes, config, writes, task_id, task_path)
+        await _run_checkpoint_io(
+            self.put_writes, config, writes, task_id, task_path, _activity=self._checkpoint_activity_scope(config)
+        )
 
     async def alist(
         self,
@@ -1251,9 +2051,9 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         limit: int | None = None,
     ) -> AsyncIterator[Any]:
         """Async version of list. Wraps sync iteration via asyncio.to_thread."""
-        self._ensure_checkpointer()
-        results = await asyncio.to_thread(
-            lambda: builtins.list(self._checkpointer.list(config, filter=filter, before=before, limit=limit))
+        results = await _run_checkpoint_io(
+            lambda: builtins.list(self.list(config, filter=filter, before=before, limit=limit)),
+            _activity=self._checkpoint_activity_scope(config),
         )
         for item in results:
             yield item
@@ -1286,9 +2086,8 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
 
     def get_thread_state(self, thread_id: str) -> ThreadState | None:
         """Get the latest state for a thread."""
-        self._ensure_checkpointer()
         config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
-        result = self._checkpointer.get_tuple(config)
+        result = self.get_tuple(config)
         if result is None:
             return None
         ts = result.checkpoint.get("ts")
@@ -1307,17 +2106,21 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         delete support — silently keeping data the caller asked to
         delete is not an acceptable fallback (privacy/retention).
         """
-        self._ensure_checkpointer()
-        if not hasattr(self._checkpointer, "delete_thread"):
-            raise NotImplementedError(
-                f"checkpointer {type(self._checkpointer).__name__!r} does not support "
-                f"delete_thread; thread {thread_id!r} was NOT deleted"
-            )
-        self._checkpointer.delete_thread(thread_id)
+        with self._checkpoint_operation({"configurable": {"thread_id": thread_id}}) as saver:
+            if not hasattr(saver, "delete_thread"):
+                raise NotImplementedError(
+                    f"checkpointer {type(saver).__name__!r} does not support "
+                    f"delete_thread; thread {thread_id!r} was NOT deleted"
+                )
+            saver.delete_thread(thread_id)
 
     async def adelete_thread(self, thread_id: str) -> None:
         """Async version of delete_thread. Wraps sync call via asyncio.to_thread."""
-        await asyncio.to_thread(self.delete_thread, thread_id)
+        await _run_checkpoint_io(
+            self.delete_thread,
+            thread_id,
+            _activity=self._checkpoint_activity_scope({"configurable": {"thread_id": thread_id}}),
+        )
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -1328,6 +2131,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         content: str,
         *,
         topic: str | None,
+        kind: CandidateType,
         parent_id: str | None,
         conversation_id: str | None,
         metadata: dict[str, Any] | None,
@@ -1352,7 +2156,11 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
                 payload={"metadata": dict(metadata) if metadata else {}},
             )
 
-            entity = self.find_entity_by_name(entity_name, entity_type="Fact")
+            key = normalize_alias(entity_name)
+            owners = [e for e in self.match_entity_names([key]).get(key, []) if e.entity_type == "Fact"]
+            if len(owners) > 1:
+                raise ValueError("ambiguous topic; supply entity_id through create_atom")
+            entity = owners[0] if owners else None
             if entity is None:
                 entity = Entity(
                     id=str(uuid.uuid4()),
@@ -1378,7 +2186,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             candidate = Candidate(
                 id=str(uuid.uuid4()),
                 raw_event_ids=[raw.id],
-                candidate_type="Fact",
+                candidate_type=kind,
                 status="promoted",
                 title=topic or content[:80],
                 assertion=content,
@@ -1449,6 +2257,13 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         )
         return leaf
 
+    def _after_vector_commit(self, action: Callable[[], None]) -> None:
+        after_commit = getattr(self._backend, "after_commit", None)
+        if after_commit is None:
+            action()
+        else:
+            after_commit(action)
+
     def _index_atom_vector(
         self,
         atom: AtomCard,
@@ -1466,37 +2281,54 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
         if self._vector_index is None:
             return
 
+        def action() -> None:
+            self._write_atom_vector(atom, embedding)
+
+        self._after_vector_commit(action)
+
+    def _write_atom_vector(self, atom: AtomCard, embedding: builtins.list[float] | None) -> None:
+        if self._vector_index is None:
+            return
         vec = embedding
         if vec is None:
             if self._embedding_provider is None:
                 return  # No vector source available, silently skip
             try:
                 vec = self._embedding_provider.embed(atom.assertion)
-            except VECTOR_ERRORS:
+            except vector_errors():
                 # embedding_provider is a user-supplied plugin; its concrete exception
                 # types are unknown. Degrade the vector index, not the caller's write.
                 logger.warning("atom embedding failed for %s", atom.id, exc_info=True)
                 return
 
         payload: dict[str, object] = {
+            "revision": revision(atom.assertion),
             "entity_id": atom.entity_id or "",
             "occurred_at": atom.occurred_at.isoformat(),
             "importance": atom.importance,
             "confidence": atom.confidence,
         }
         try:
-            self._vector_index.upsert(atom.id, vec, payload)
-        except VECTOR_ERRORS:
+            if self.managed_embedding:
+                self.managed_embedding.publish(atom, vec)
+            else:
+                self._vector_index.upsert(atom.id, vec, payload)
+        except vector_errors():
             logger.warning("vector upsert failed for %s", atom.id, exc_info=True)
 
     def _drop_atom_vector(self, atom_id: str) -> None:
         """Remove an atom from the vector index when one is configured."""
         if self._vector_index is None:
             return
-        try:
-            self._vector_index.delete(atom_id)
-        except VECTOR_ERRORS:
-            logger.warning("vector delete failed for %s", atom_id, exc_info=True)
+
+        def action() -> None:
+            assert self._vector_index is not None
+            try:
+                self._vector_index.delete(atom_id)
+            except vector_errors():
+                logger.warning("vector delete failed for %s", atom_id, exc_info=True)
+
+        self._after_vector_commit(action)
 
     def _find_live_duplicate(
         self,
@@ -1547,13 +2379,11 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
                 return existing_users[0], False
 
         normalized = normalize_alias(name)
-        if normalized:
-            aliased = self.find_entity_by_alias(normalized)
-            if aliased is not None:
-                return aliased, False
-        by_name = self.find_entity_by_name(name, entity_type=entity_type)
-        if by_name is not None:
-            return by_name, False
+        owners = [e for e in self.match_entity_names([normalized]).get(normalized, []) if e.entity_type == entity_type]
+        if len(owners) > 1:
+            raise ValueError("ambiguous entity name; supply entity_id")
+        if owners:
+            return owners[0], False
 
         now = datetime.now(UTC)
         entity = Entity(
@@ -1680,6 +2510,13 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             return False
         return isinstance(self._backend, PostgresMemoryBackend)
 
+    def _postgres_backend(self) -> PostgresMemoryBackend | None:
+        try:
+            from ydsz_memory.storage.backends.postgres import PostgresMemoryBackend
+        except ImportError:
+            return None
+        return self._backend if isinstance(self._backend, PostgresMemoryBackend) else None
+
     def _ensure_checkpointer(self) -> None:
         """Resolve the checkpointer on first use, or raise a precise error.
 
@@ -1754,7 +2591,8 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
 
             conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
             # The switch changes new writes only; both formats remain readable.
-            compact = os.environ.get("ydsz_memory_CHECKPOINT_DEDUP", "1") != "0"
+            # Legacy lowercase name kept for compatibility with the ydsz fork rename.
+            compact = os.environ.get("ydsz_memory_CHECKPOINT_DEDUP", "1") != "0"  # noqa: SIM112
             saver = CompactSqliteSaver(conn=conn, compact=compact)
             saver.setup()
             return saver
@@ -1772,9 +2610,8 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
             return None
 
         try:
-            from langgraph.checkpoint.postgres import PostgresSaver
-
             from ydsz_memory.storage.backends.postgres import PostgresMemoryBackend
+            from ydsz_memory.storage.backends.postgres_checkpoint import CompatiblePostgresSaver
             from ydsz_memory.storage.backends.postgres_pool import acquire_pool
         except ImportError:
             return None
@@ -1787,7 +2624,7 @@ class Memory(_CheckpointerBase):  # type: ignore[misc]
 
         pool = acquire_pool(backend._dsn, purpose="checkpoint", connect_kwargs=backend._connect_kwargs)
         try:
-            saver = PostgresSaver(pool)
+            saver = CompatiblePostgresSaver(pool)
 
             def initialize() -> None:
                 saver.setup()
@@ -1819,11 +2656,12 @@ def _resolve_memory_backend(
 ) -> MemoryBackend:
     """Resolve a backend type string to a MemoryBackend instance."""
     if backend_type == "sqlite":
+        from ydsz_memory.storage.backends.namespace import sqlite_database_path
         from ydsz_memory.storage.backends.sqlite import SqliteMemoryBackend
 
         return SqliteMemoryBackend(
             namespace=namespace,
-            db_path=config.get("db_path", "~/.ydsz-memory/session.sqlite"),
+            db_path=sqlite_database_path(config),
         )
     if backend_type == "postgres":
         try:

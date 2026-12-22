@@ -102,7 +102,7 @@
 
   &:hover {
     background: var(--fn-sidebar-item-hover);
-    color: #ffffff;
+    color: var(--fn-sidebar-hover-text);
   }
 }
 
@@ -172,7 +172,7 @@
   &:hover {
     opacity: 0.9;
     background: var(--fn-sidebar-item-hover);
-    color: #ffffff;
+    color: var(--fn-sidebar-hover-text);
   }
 }
 
@@ -205,7 +205,7 @@
 
   &:hover {
     background: var(--fn-sidebar-item-hover);
-    color: #ffffff;
+    color: var(--fn-sidebar-hover-text);
   }
 }
 
@@ -288,7 +288,7 @@
   &:hover {
     opacity: 0.85;
     background: var(--fn-sidebar-item-hover);
-    color: #ffffff;
+    color: var(--fn-sidebar-hover-text);
   }
 }
 
@@ -315,7 +315,7 @@
 
   &:hover {
     background: var(--fn-sidebar-item-hover);
-    color: #ffffff;
+    color: var(--fn-sidebar-hover-text);
   }
 }
 
@@ -332,9 +332,16 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  /* Embedded session list lives on the dark rail — retint text tokens for
-     descendants that consume --fn-text-* (chat partial styles). */
   color: var(--fn-sidebar-text);
+
+  &[hidden] {
+    display: none !important;
+  }
+}
+
+/* Embedded session list sits on the dark rail in dark mode — retint text
+   tokens for descendants that consume --fn-text-* (chat partial styles). */
+html[data-theme="dark"] .minimalRecordsPane {
   --fn-text-primary: #eef1f6;
   --fn-text-secondary: #c6cedb;
   --fn-text-tertiary: #9aa3b5;
@@ -343,8 +350,4 @@
   --fn-bg-container: #232a3d;
   --fn-bg-secondary: #1f2536;
   --fn-border-primary: rgba(255, 255, 255, 0.1);
-
-  &[hidden] {
-    display: none !important;
-  }
 }

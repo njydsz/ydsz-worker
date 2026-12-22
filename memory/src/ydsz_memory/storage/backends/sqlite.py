@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import sqlite3
 import threading
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import wraps
@@ -15,12 +14,15 @@ from pathlib import Path
 from typing import Any, Concatenate
 
 from ydsz_memory.domain.datetime import as_utc, parse_datetime_utc
-from ydsz_memory.storage.backends import _UNSET, _Unset
+from ydsz_memory.storage.backends import _UNSET, CodexReviewEvidence, SearchIndexUpgradeRequired, _Unset
 from ydsz_memory.storage.backends.fts_text import (
     FTS_TEXT_VERSION,
+    RAW_FTS_TEXT_VERSION,
+    fts_index_value,
     fts_match_phrase,
     register_fts_functions,
 )
+from ydsz_memory.storage.backends.namespace import DEFAULT_SQLITE_DB_PATH, normalize_namespace
 from ydsz_memory.types import (
     ActiveEntity,
     Alias,
@@ -43,10 +45,12 @@ from ydsz_memory.types import (
 
 logger = logging.getLogger(__name__)
 
+_FTS_VERSIONS = {"fts_text_version": FTS_TEXT_VERSION, "raw_fts_text_version": RAW_FTS_TEXT_VERSION}
+
 # Stamped into {ns}_meta on every open. External tools (portable doctor,
 # portable list-sources) read it to distinguish a healthy ydsz-memory
 # store from a foreign/corrupt SQLite file. Bump when the DDL changes shape.
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "3"
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 """Wait this long on a locked connection before raising ``database is locked``.
 
@@ -94,13 +98,14 @@ class SqliteMemoryBackend:
     def __init__(
         self,
         namespace: str,
-        db_path: str | Path = "~/.ydsz-memory/session.sqlite",
+        db_path: str | Path = DEFAULT_SQLITE_DB_PATH,
     ) -> None:
-        self._ns = re.sub(r"[^a-z0-9_]", "_", namespace.lower())
+        self._ns = normalize_namespace(namespace)
         self._db_path = Path(db_path).expanduser()
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._closed = False
         self._conn_lock = threading.RLock()
+        self._after_commit: list[Callable[[], None]] = []
         self._in_transaction = False
         self._connection = self._new_connection()
         try:
@@ -140,6 +145,14 @@ class SqliteMemoryBackend:
             self._closed = True
             self._connection.close()
 
+    def after_commit(self, action: Callable[[], None]) -> None:
+        """Run projection work outside the lock and only after an outer transaction commits."""
+        with self._conn_lock:
+            if self._in_transaction:
+                self._after_commit.append(action)
+                return
+        action()
+
     @contextmanager
     def transaction(self) -> Generator[None, None, None]:
         """Wrap multiple writes in a single atomic SQLite transaction.
@@ -164,6 +177,9 @@ class SqliteMemoryBackend:
                         self._conn.execute("ROLLBACK")
                 finally:
                     self._in_transaction = False
+                    actions, self._after_commit = self._after_commit, []
+        for action in actions:
+            action()
 
     def _commit(self) -> None:
         """Commit only when not inside an explicit transaction block.
@@ -181,6 +197,19 @@ class SqliteMemoryBackend:
 
     def _init_schema(self) -> None:
         ns = self._ns
+        # A new namespace starts with current empty indexes. Existing stores
+        # (including old layouts without metadata) require explicit maintenance.
+        meta_exists = "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?"
+        if self._conn.execute(meta_exists, (f"{ns}_meta",)).fetchone() is None:
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.execute(f"CREATE TABLE IF NOT EXISTS {ns}_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                existing = self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN (?, ?)",
+                    (f"{ns}_raw_events", f"{ns}_memory_nodes"),
+                ).fetchone()
+                if existing is None:
+                    self._conn.executemany(f"INSERT OR IGNORE INTO {ns}_meta VALUES (?, ?)", _FTS_VERSIONS.items())
         self._conn.executescript(f"""
             CREATE TABLE IF NOT EXISTS {ns}_memory_nodes (
                 id TEXT PRIMARY KEY,
@@ -209,6 +238,11 @@ class SqliteMemoryBackend:
                 content TEXT NOT NULL,
                 payload TEXT NOT NULL DEFAULT '{{}}'
             );
+            CREATE TABLE IF NOT EXISTS {ns}_raw_capture_keys (
+                capture_key TEXT PRIMARY KEY,
+                raw_id TEXT NOT NULL,
+                policy TEXT
+            ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS {ns}_raw_events_time
                 ON {ns}_raw_events(timestamp);
             CREATE INDEX IF NOT EXISTS {ns}_raw_events_session
@@ -318,6 +352,7 @@ class SqliteMemoryBackend:
                 dirty INTEGER NOT NULL DEFAULT 1,
                 regen_attempt_count INTEGER NOT NULL DEFAULT 0,
                 summary_version INTEGER NOT NULL DEFAULT 0,
+                mutation_version INTEGER NOT NULL DEFAULT 0,
                 last_regen_at TEXT,
                 last_user_edit_at TEXT,
                 created_at TEXT NOT NULL,
@@ -525,30 +560,33 @@ class SqliteMemoryBackend:
     )
 
     def _create_fts_triggers(self) -> None:
-        """(Re)create the FTS-sync triggers with CJK-segmented bodies."""
+        """Create the FTS-sync triggers without committing the caller's transaction."""
         ns = self._ns
-        statements: list[str] = []
         for prefix, base_suffix, fts_suffix, rowid_expr, columns, with_update in self._FTS_SYNC_SPECS:
             base = f"{ns}_{base_suffix}"
             fts = f"{ns}_{fts_suffix}"
+            raw = base_suffix == "raw_events"
             col_list = ", ".join(name for name, _ in columns)
-            new_vals = ", ".join(f"hm_cjk_seg({expr.format(row='new')})" for _, expr in columns)
-            old_vals = ", ".join(f"hm_cjk_seg({expr.format(row='old')})" for _, expr in columns)
-            statements.append(
+            new_vals = ", ".join(fts_index_value(expr.format(row="new"), raw=raw) for _, expr in columns)
+            old_vals = ", ".join(fts_index_value(expr.format(row="old"), raw=raw) for _, expr in columns)
+            # Omitting empty raw documents also keeps them out of FTS5's BM25 statistics.
+            insert_when = f"WHEN {new_vals} <> '' " if raw else ""
+            delete_when = f"WHEN {old_vals} <> '' " if raw else ""
+            self._conn.execute(
                 f"CREATE TRIGGER IF NOT EXISTS {ns}_{prefix}_ai "
-                f"AFTER INSERT ON {base} BEGIN "
+                f"AFTER INSERT ON {base} {insert_when}BEGIN "
                 f"INSERT INTO {fts}(rowid, {col_list}) VALUES (new.{rowid_expr}, {new_vals}); "
                 f"END;"
             )
-            statements.append(
+            self._conn.execute(
                 f"CREATE TRIGGER IF NOT EXISTS {ns}_{prefix}_ad "
-                f"AFTER DELETE ON {base} BEGIN "
+                f"AFTER DELETE ON {base} {delete_when}BEGIN "
                 f"INSERT INTO {fts}({fts}, rowid, {col_list}) "
                 f"VALUES ('delete', old.{rowid_expr}, {old_vals}); "
                 f"END;"
             )
             if with_update:
-                statements.append(
+                self._conn.execute(
                     f"CREATE TRIGGER IF NOT EXISTS {ns}_{prefix}_au "
                     f"AFTER UPDATE ON {base} BEGIN "
                     f"INSERT INTO {fts}({fts}, rowid, {col_list}) "
@@ -556,49 +594,57 @@ class SqliteMemoryBackend:
                     f"INSERT INTO {fts}(rowid, {col_list}) VALUES (new.{rowid_expr}, {new_vals}); "
                     f"END;"
                 )
-        self._conn.executescript("\n".join(statements))
 
-    def _migrate_fts_text_version(self) -> None:
-        """Rebuild FTS triggers + index when the segmentation version changes.
-
-        Pre-v2 databases indexed raw text with unicode61, which collapses
-        a contiguous Han run into a single token — Chinese queries matched
-        almost nothing. The rebuild drops the old triggers (CREATE TRIGGER
-        IF NOT EXISTS would keep them), recreates them with hm_cjk_seg()
-        bodies, and re-derives every FTS row from its base table.
-        """
-        ns = self._ns
-        self._conn.execute(f"CREATE TABLE IF NOT EXISTS {ns}_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        row = self._conn.execute(f"SELECT value FROM {ns}_meta WHERE key = 'fts_text_version'").fetchone()
-        if row is not None and row[0] == FTS_TEXT_VERSION:
-            return
-
-        for prefix, base_suffix, _fts, _rowid, _cols, _wu in self._FTS_SYNC_SPECS:
-            # Drop both naming schemes: _init_schema uses the trigger
-            # prefix ({ns}_memory_ai), operations/migration/rename.py historically
-            # used the base-table suffix ({ns}_memory_nodes_ai). Leaving
-            # either behind would double-insert into FTS.
-            for name in {prefix, base_suffix}:
-                for suffix in ("ai", "ad", "au"):
-                    self._conn.execute(f"DROP TRIGGER IF EXISTS {ns}_{name}_{suffix}")
-        self._create_fts_triggers()
-
-        for _prefix, base_suffix, fts_suffix, rowid_expr, columns, _wu in self._FTS_SYNC_SPECS:
-            base = f"{ns}_{base_suffix}"
-            fts = f"{ns}_{fts_suffix}"
-            col_list = ", ".join(name for name, _ in columns)
-            col_select = ", ".join(f"hm_cjk_seg({expr.format(row=base)})" for _, expr in columns)
-            self._conn.execute(f"INSERT INTO {fts}({fts}) VALUES ('delete-all')")
+    def _fts_versions(self) -> dict[str, str]:
+        return dict(
             self._conn.execute(
-                f"INSERT INTO {fts}(rowid, {col_list}) SELECT {base}.{rowid_expr}, {col_select} FROM {base}"
+                f"SELECT key, value FROM {self._ns}_meta WHERE key IN ('fts_text_version', 'raw_fts_text_version')"
             )
-
-        self._conn.execute(
-            f"INSERT INTO {ns}_meta (key, value) VALUES ('fts_text_version', ?) "
-            f"ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (FTS_TEXT_VERSION,),
         )
-        self._commit()
+
+    @locked_sqlite_operation
+    def raw_search_index_ready(self) -> bool:
+        return self._fts_versions() == _FTS_VERSIONS
+
+    @locked_sqlite_operation
+    def upgrade_search_index(self) -> bool:
+        """Replace old triggers, rebuild their FTS rows and publish versions atomically."""
+        ns = self._ns
+        if self._in_transaction:
+            raise RuntimeError("Run the index upgrade outside a business transaction")
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            stored = self._fts_versions()
+            if stored == _FTS_VERSIONS:
+                return False
+
+            specs = self._FTS_SYNC_SPECS
+            if stored.get("fts_text_version") == FTS_TEXT_VERSION:
+                specs = tuple(spec for spec in specs if spec[1] == "raw_events")
+            for prefix, base_suffix, _fts, _rowid, _cols, _wu in specs:
+                # Drop both canonical and historical rename trigger names.
+                for name in {prefix, base_suffix}:
+                    for suffix in ("ai", "ad", "au"):
+                        self._conn.execute(f"DROP TRIGGER IF EXISTS {ns}_{name}_{suffix}")
+            self._create_fts_triggers()
+
+            for _prefix, base_suffix, fts_suffix, rowid_expr, columns, _wu in specs:
+                base = f"{ns}_{base_suffix}"
+                fts = f"{ns}_{fts_suffix}"
+                raw = base_suffix == "raw_events"
+                col_list = ", ".join(name for name, _ in columns)
+                col_select = ", ".join(fts_index_value(expr.format(row=base), raw=raw) for _, expr in columns)
+                where = f" WHERE {col_select} <> ''" if raw else ""
+                self._conn.execute(f"INSERT INTO {fts}({fts}) VALUES ('delete-all')")
+                self._conn.execute(
+                    f"INSERT INTO {fts}(rowid, {col_list}) SELECT {base}.{rowid_expr}, {col_select} FROM {base}{where}"
+                )
+            self._conn.executemany(
+                f"INSERT INTO {ns}_meta (key, value) VALUES (?, ?) "
+                f"ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                _FTS_VERSIONS.items(),
+            )
+        return True
 
     def _migrate_schema(self) -> None:
         """Apply incremental schema migrations for existing databases.
@@ -621,9 +667,15 @@ class SqliteMemoryBackend:
         self._conn.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {ns}_memory_nodes_atom ON {nodes_table}(atom_id)")
         self._commit()
 
-        # CJK FTS segmentation (fts_text v2): rebuild triggers + index
-        # for databases created before the segmentation fix.
-        self._migrate_fts_text_version()
+        page_table = f"{ns}_entity_pages"
+        # Schema initialization only: take the write reservation before
+        # inspecting columns, so independent openers cannot both ALTER.
+        # The connection context commits/rolls back this short migration.
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            page_cols = {row[1] for row in self._conn.execute(f"PRAGMA table_info({page_table})").fetchall()}
+            if "mutation_version" not in page_cols:
+                self._conn.execute(f"ALTER TABLE {page_table} ADD COLUMN mutation_version INTEGER NOT NULL DEFAULT 0")
 
         # RISK-026 / ADR-024: journal target_* indexes → partial.
         self._migrate_journal_target_indexes_to_partial()
@@ -953,6 +1005,41 @@ class SqliteMemoryBackend:
         self._commit()
 
     @locked_sqlite_operation
+    def claim_capture_keys(
+        self, entries: dict[str, str], policy: str | None = None
+    ) -> dict[str, tuple[str, str | None]]:
+        if not entries:
+            return {}
+        table = f"{self._ns}_raw_capture_keys"
+        placeholders = ",".join("(?, ?, ?)" for _ in entries)
+        inserted = self._conn.execute(
+            f"INSERT INTO {table}(capture_key, raw_id, policy) VALUES {placeholders} "
+            "ON CONFLICT(capture_key) DO NOTHING RETURNING capture_key",
+            [value for key, raw_id in entries.items() for value in (key, raw_id, policy)],
+        ).fetchall()
+        conflicts = list(entries.keys() - {row[0] for row in inserted})
+        existing: dict[str, tuple[str, str | None]] = {}
+        if conflicts:
+            marks = ",".join("?" for _ in conflicts)
+            rows = self._conn.execute(
+                f"SELECT capture_key, raw_id, policy FROM {table} WHERE capture_key IN ({marks})", conflicts
+            )
+            existing = {row[0]: (row[1], row[2]) for row in rows}
+        self._commit()
+        return existing
+
+    def capture_history_pages(self, user: str, session: str) -> Iterator[list[RawEvent]]:
+        with self.transaction():
+            cur = self._conn.execute(
+                f"SELECT * FROM {self._ns}_raw_events WHERE user = ? AND session_id = ? ORDER BY id", (user, session)
+            )
+            try:
+                while rows := cur.fetchmany(200):
+                    yield [self._row_to_raw(row) for row in rows]
+            finally:
+                cur.close()
+
+    @locked_sqlite_operation
     def get_raw(self, event_id: str) -> RawEvent | None:
         ns = self._ns
         row = self._conn.execute(f"SELECT * FROM {ns}_raw_events WHERE id = ?", (event_id,)).fetchone()
@@ -1027,8 +1114,10 @@ class SqliteMemoryBackend:
 
     @locked_sqlite_operation
     def search_raw(self, query: str, *, limit: int = 10) -> list[RawEvent]:
-        """FTS5 full-text search over raw event content."""
+        """Match and rank projected raw text, returning the original events."""
         ns = self._ns
+        if not self.raw_search_index_ready():
+            raise SearchIndexUpgradeRequired()
         # Wrap as phrase so operators like '-' don't trigger NOT.
         safe_query = fts_match_phrase(query)
         rows = self._conn.execute(
@@ -1089,6 +1178,69 @@ class SqliteMemoryBackend:
             if existing_ids == target_ids:
                 return True
         return False
+
+    @locked_sqlite_operation
+    def codex_fact_targets(self, caller: str) -> list[dict[str, Any]]:
+        cur = self._conn
+        rows = cur.execute(
+            f"""SELECT c.id AS candidate_id, coalesce(a.id,c.id) AS target_id,
+               c.assertion AS candidate_assertion, coalesce(a.assertion,c.assertion) AS assertion,
+               json_extract(c.payload, '$.scope') AS scope,
+               json_extract(c.payload, '$.aspect') AS aspect,
+               json_extract(c.payload, '$.value') AS value, c.status, a.id AS atom_id
+        FROM {self._ns}_candidates c JOIN {self._ns}_raw_events r ON r.id=c.quote_event_id
+        LEFT JOIN {self._ns}_atoms a ON a.candidate_id=c.id
+        WHERE ((r.user=? AND r.host='codex') OR (r.host='manual' AND r.user IS NULL
+             AND r.event_type='manual' AND json_extract(r.payload,'$.metadata.caller')=?))
+          AND ((a.id IS NULL AND c.status IN ('pending','needs_review'))
+            OR (a.id IS NOT NULL AND a.deprecated_at IS NULL))
+        ORDER BY c.created_at DESC""",
+            (caller, caller),
+        )
+        return [dict(row) for row in rows.fetchall()]
+
+    @locked_sqlite_operation
+    def append_codex_evidence(self, candidate: Candidate, atom: AtomCard | None, event_id: str, quote: str) -> None:
+        cur = self._conn.cursor()
+        if event_id in candidate.raw_event_ids:
+            return
+        refs = [*candidate.raw_event_ids, event_id]
+        quotes = dict(candidate.payload.get("evidence_quotes") or {})
+        quotes.setdefault(candidate.quote_event_id, candidate.verbatim_quote)
+        quotes[event_id] = quote
+        payload = {**candidate.payload, "evidence_quotes": quotes}
+        cur.execute(
+            f"UPDATE {self._ns}_candidates SET raw_event_ids=?, payload=? WHERE id=? AND status=?",
+            (
+                json.dumps(refs, ensure_ascii=False),
+                json.dumps(payload, ensure_ascii=False),
+                candidate.id,
+                candidate.status,
+            ),
+        )
+        if cur.rowcount != 1:
+            raise ValueError("candidate was reviewed concurrently")
+        if atom is not None:
+            atom_refs = list(dict.fromkeys([*atom.raw_event_ids, event_id]))
+            cur.execute(
+                f"UPDATE {self._ns}_atoms SET raw_event_ids=? WHERE id=? AND deprecated_at IS NULL",
+                (json.dumps(atom_refs, ensure_ascii=False), atom.id),
+            )
+            if cur.rowcount != 1:
+                raise ValueError("memory was updated concurrently")
+        self._commit()
+
+    @locked_sqlite_operation
+    def retire_codex_draft(self, candidate_id: str, successor: str) -> bool:
+        cur = self._conn.cursor()
+        cur.execute(
+            f"UPDATE {self._ns}_candidates SET status='rejected', promotion_reason=?, decided_by='rule', decided_at=?"
+            " WHERE id=? AND status IN ('needs_review','pending','conflict')",
+            (f"superseded by {successor}", datetime.now(UTC).isoformat(), candidate_id),
+        )
+        changed = cur.rowcount == 1
+        self._commit()
+        return changed
 
     @locked_sqlite_operation
     def save_candidate(self, candidate: Candidate) -> None:
@@ -1280,6 +1432,14 @@ class SqliteMemoryBackend:
         return self._row_to_atom(row) if row else None
 
     @locked_sqlite_operation
+    def embedding_store_id(self, proposed: str) -> str:
+        table = f"{self._ns}_meta"
+        self._conn.execute(f"INSERT OR IGNORE INTO {table}(key, value) VALUES ('embedding.store_id', ?)", (proposed,))
+        self._commit()
+        store_id = self._conn.execute(f"SELECT value FROM {table} WHERE key='embedding.store_id'").fetchone()[0]
+        return json.dumps([self._ns, str(self._db_path.resolve()), store_id])
+
+    @locked_sqlite_operation
     def list_atoms(
         self,
         *,
@@ -1334,12 +1494,15 @@ class SqliteMemoryBackend:
     @locked_sqlite_operation
     def deprecate_atom(self, atom_id: str, *, deprecated_at: datetime) -> bool:
         ns = self._ns
-        cur = self._conn.execute(
-            f"UPDATE {ns}_atoms SET deprecated_at = ? WHERE id = ?",
-            (deprecated_at.isoformat(), atom_id),
-        )
-        self._commit()
-        return cur.rowcount > 0
+        with self.transaction():
+            cur = self._conn.execute(
+                f"UPDATE {ns}_atoms SET deprecated_at = ? WHERE id = ? AND deprecated_at IS NULL",
+                (deprecated_at.isoformat(), atom_id),
+            )
+            if not cur.rowcount:
+                return False
+            self._conn.execute(f"DELETE FROM {ns}_memory_nodes WHERE level = 'leaf' AND atom_id = ?", (atom_id,))
+            return True
 
     @locked_sqlite_operation
     def find_atom_by_signature(self, sig: str) -> AtomCard | None:
@@ -1471,6 +1634,41 @@ class SqliteMemoryBackend:
         return [self._row_to_atom(r) for r in rows]
 
     @locked_sqlite_operation
+    def search_atom_terms(
+        self,
+        terms: Sequence[str],
+        *,
+        entity_ids: Sequence[str] = (),
+        start: datetime | None = None,
+        end: datetime | None = None,
+        limit: int = 20,
+    ) -> list[AtomCard]:
+        ns = self._ns
+        clauses = ["a.deprecated_at IS NULL"]
+        params: list[object] = []
+        table = f"{ns}_atoms a"
+        order = "a.occurred_at DESC"
+        if terms:
+            table += f" JOIN {ns}_atoms_fts f ON a.rowid = f.rowid"
+            clauses.append(f"f.{ns}_atoms_fts MATCH ?")
+            params.append(" OR ".join(fts_match_phrase(term) for term in terms))
+            order = "rank"
+        if entity_ids:
+            clauses.append("a.entity_id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(list(entity_ids)))
+        if start is not None:
+            clauses.append("a.occurred_at >= ?")
+            params.append(start.isoformat())
+        if end is not None:
+            clauses.append("a.occurred_at < ?")
+            params.append(end.isoformat())
+        rows = self._conn.execute(
+            f"SELECT a.* FROM {table} WHERE {' AND '.join(clauses)} ORDER BY {order}, a.id LIMIT ?",
+            [*params, limit],
+        ).fetchall()
+        return [self._row_to_atom(row) for row in rows]
+
+    @locked_sqlite_operation
     def search_atoms_by_time_range(
         self,
         *,
@@ -1548,20 +1746,20 @@ class SqliteMemoryBackend:
     ) -> Entity | None:
         ns = self._ns
         if entity_type is not None:
-            row = self._conn.execute(
+            rows = self._conn.execute(
                 f"""SELECT * FROM {ns}_entities
                     WHERE canonical_name = ? COLLATE NOCASE AND entity_type = ?
-                    LIMIT 1""",
+                    LIMIT 2""",
                 (canonical_name, entity_type),
-            ).fetchone()
+            ).fetchall()
         else:
-            row = self._conn.execute(
+            rows = self._conn.execute(
                 f"""SELECT * FROM {ns}_entities
                     WHERE canonical_name = ? COLLATE NOCASE
-                    LIMIT 1""",
+                    LIMIT 2""",
                 (canonical_name,),
-            ).fetchone()
-        return self._row_to_entity(row) if row else None
+            ).fetchall()
+        return self._row_to_entity(rows[0]) if len(rows) == 1 else None
 
     @locked_sqlite_operation
     def list_entities(
@@ -1648,6 +1846,47 @@ class SqliteMemoryBackend:
         self._commit()
 
     @locked_sqlite_operation
+    def scan_live_atoms(self, after_id: str, *, limit: int) -> list[AtomCard]:
+        rows = self._conn.execute(
+            f"""SELECT * FROM {self._ns}_atoms WHERE id > ? AND deprecated_at IS NULL
+                        ORDER BY id LIMIT ?""",
+            (after_id, limit),
+        ).fetchall()
+        return [self._row_to_atom(row) for row in rows]
+
+    @locked_sqlite_operation
+    def similar_name_candidates(self, entity: Entity, prefix: str, *, limit: int) -> list[Entity]:
+        rows = self._conn.execute(
+            f"""SELECT * FROM {self._ns}_entities WHERE entity_type = ? AND id <> ?
+                    AND instr(lower(canonical_name), ?) = 1
+                        ORDER BY lower(canonical_name), id LIMIT ?""",
+            (entity.entity_type, entity.id, prefix, limit),
+        ).fetchall()
+        return [self._row_to_entity(row) for row in rows]
+
+    @locked_sqlite_operation
+    def match_entity_names(self, names: Sequence[str]) -> dict[str, list[Entity]]:
+        """Find all owners, including legacy canonical names without alias rows."""
+        if not names:
+            return {}
+        ns = self._ns
+        keys = json.dumps(list(names))
+        rows = self._conn.execute(
+            f"""SELECT a.alias AS matched_name, e.* FROM {ns}_aliases a
+                JOIN {ns}_entities e ON e.id = a.entity_id
+                WHERE a.alias IN (SELECT value FROM json_each(?))
+                UNION ALL
+                SELECT lower(canonical_name) AS matched_name, e.* FROM {ns}_entities e
+                WHERE canonical_name COLLATE NOCASE IN (SELECT value FROM json_each(?))""",
+            (keys, keys),
+        ).fetchall()
+        matches: dict[str, dict[str, Entity]] = {}
+        for row in rows:
+            entity = self._row_to_entity(row)
+            matches.setdefault(row["matched_name"], {})[entity.id] = entity
+        return {name: list(owners.values()) for name, owners in matches.items()}
+
+    @locked_sqlite_operation
     def find_entity_by_alias(self, alias: str) -> Entity | None:
         """Resolve a (normalized) alias to its entity, or ``None`` if not found.
 
@@ -1656,14 +1895,14 @@ class SqliteMemoryBackend:
         can decide their own normalization scheme.
         """
         ns = self._ns
-        row = self._conn.execute(
+        rows = self._conn.execute(
             f"""SELECT e.* FROM {ns}_aliases a
                 JOIN {ns}_entities e ON a.entity_id = e.id
                 WHERE a.alias = ?
-                LIMIT 1""",
+                LIMIT 2""",
             (alias,),
-        ).fetchone()
-        return self._row_to_entity(row) if row else None
+        ).fetchall()
+        return self._row_to_entity(rows[0]) if len(rows) == 1 else None
 
     @locked_sqlite_operation
     def list_aliases(
@@ -1719,6 +1958,7 @@ class SqliteMemoryBackend:
                     dirty = excluded.dirty,
                     regen_attempt_count = excluded.regen_attempt_count,
                     summary_version = excluded.summary_version,
+                    mutation_version = mutation_version + 1,
                     last_regen_at = excluded.last_regen_at,
                     last_user_edit_at = excluded.last_user_edit_at,
                     updated_at = excluded.updated_at
@@ -1748,6 +1988,44 @@ class SqliteMemoryBackend:
             (entity_id,),
         ).fetchone()
         return self._row_to_entity_page(row) if row else None
+
+    @locked_sqlite_operation
+    def latest_codex_review_evidence(self, caller: str | None = None) -> CodexReviewEvidence | None:
+        ns = self._ns
+        row = self._conn.execute(
+            f"""
+            WITH latest AS (
+                SELECT id AS event_id, timestamp, session_id, user AS caller,
+                       json_extract(payload, '$.turn_id') AS turn_id, json_extract(payload, '$.source_model') AS model
+                FROM {ns}_raw_events
+                WHERE host = 'codex' AND event_type = 'user_message' AND session_id IS NOT NULL AND user IS NOT NULL
+                  AND (? IS NULL OR user = ?)
+                  AND json_extract(payload, '$.turn_id') != ''
+                  AND (json_extract(payload, '$.codex_review') = 1 OR json_extract(payload, '$.source_model') != '')
+                  AND coalesce(json_extract(payload, '$.content_redacted'), 0) = 0
+                ORDER BY timestamp DESC, id DESC LIMIT 1
+            )
+            SELECT latest.*, (
+                SELECT count(*) FROM {ns}_candidates c JOIN {ns}_raw_events r ON r.id = c.quote_event_id
+                WHERE c.extractor_version IN ('host-quote/v1', 'host-facts/v2') AND c.session_id = latest.session_id
+                  AND r.session_id = latest.session_id AND r.user = latest.caller AND r.host = 'codex'
+                  AND json_extract(r.payload, '$.turn_id') = latest.turn_id
+            ) AS proposals FROM latest
+        """,
+            (caller, caller),
+        ).fetchone()
+        if row is None:
+            return None
+        return CodexReviewEvidence(**{**dict(row), "timestamp": parse_datetime_utc(row["timestamp"])})
+
+    @locked_sqlite_operation
+    def advance_codex_review_cursor(self, cursor: str) -> None:
+        self._conn.execute(
+            f"""INSERT INTO {self._ns}_meta (key, value) VALUES ('codex_review_finished', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE excluded.value > value""",
+            (cursor,),
+        )
+        self._commit()
 
     @locked_sqlite_operation
     def count_stats(self) -> dict[str, int]:
@@ -1782,33 +2060,22 @@ class SqliteMemoryBackend:
 
     @locked_sqlite_operation
     def mark_entity_page_dirty(self, entity_id: str, *, when: datetime) -> None:
-        """Mark dirty (or insert a stub row + dirty if absent). Idempotent."""
+        """Mark dirty and advance the revision, or insert a dirty stub."""
         ns = self._ns
-        cur = self._conn.execute(
-            f"""UPDATE {ns}_entity_pages
-                SET dirty = 1, updated_at = ?
-                WHERE entity_id = ?""",
-            (when.isoformat(), entity_id),
-        )
-        if cur.rowcount == 0:
-            # No existing row → insert a dirty stub. Page id is just
-            # the entity_id with a stable prefix so collisions are
-            # impossible across entities.
-            self._conn.execute(
-                f"""INSERT INTO {ns}_entity_pages
+        self._conn.execute(
+            f"""INSERT INTO {ns}_entity_pages
                     (id, entity_id, summary_markdown, headline, topics,
                      dirty, regen_attempt_count, summary_version,
                      last_regen_at, last_user_edit_at,
                      created_at, updated_at)
                     VALUES (?, ?, '', '', '[]', 1, 0, 0, NULL, NULL, ?, ?)
+                    ON CONFLICT(entity_id) DO UPDATE SET
+                        dirty = 1,
+                        mutation_version = mutation_version + 1,
+                        updated_at = excluded.updated_at
                 """,
-                (
-                    f"page_{entity_id}",
-                    entity_id,
-                    when.isoformat(),
-                    when.isoformat(),
-                ),
-            )
+            (f"page_{entity_id}", entity_id, when.isoformat(), when.isoformat()),
+        )
         self._commit()
 
     @locked_sqlite_operation
@@ -1820,6 +2087,7 @@ class SqliteMemoryBackend:
         headline: str,
         topics: list[str],
         when: datetime,
+        expected_mutation_version: int | None = None,
     ) -> bool:
         ns = self._ns
         cur = self._conn.execute(
@@ -1830,9 +2098,11 @@ class SqliteMemoryBackend:
                     dirty = 0,
                     regen_attempt_count = 0,
                     summary_version = summary_version + 1,
+                    mutation_version = mutation_version + 1,
                     last_regen_at = ?,
                     updated_at = ?
-                WHERE entity_id = ?""",
+                WHERE entity_id = ?
+                  AND (? IS NULL OR mutation_version = ?)""",
             (
                 summary_markdown,
                 headline,
@@ -1840,6 +2110,8 @@ class SqliteMemoryBackend:
                 when.isoformat(),
                 when.isoformat(),
                 entity_id,
+                expected_mutation_version,
+                expected_mutation_version,
             ),
         )
         self._commit()
@@ -1851,6 +2123,7 @@ class SqliteMemoryBackend:
         entity_id: str,
         *,
         when: datetime,
+        expected_mutation_version: int | None = None,
     ) -> bool:
         ns = self._ns
         cur = self._conn.execute(
@@ -1858,8 +2131,9 @@ class SqliteMemoryBackend:
                 SET regen_attempt_count = regen_attempt_count + 1,
                     dirty = 1,
                     updated_at = ?
-                WHERE entity_id = ?""",
-            (when.isoformat(), entity_id),
+                WHERE entity_id = ?
+                  AND (? IS NULL OR mutation_version = ?)""",
+            (when.isoformat(), entity_id, expected_mutation_version, expected_mutation_version),
         )
         self._commit()
         return cur.rowcount > 0
@@ -1877,6 +2151,7 @@ class SqliteMemoryBackend:
             f"""UPDATE {ns}_entity_pages
                 SET summary_markdown = ?,
                     summary_version = summary_version + 1,
+                    mutation_version = mutation_version + 1,
                     last_user_edit_at = ?,
                     updated_at = ?
                 WHERE entity_id = ?""",
@@ -1972,13 +2247,14 @@ class SqliteMemoryBackend:
     @locked_sqlite_operation
     def append_journal(self, entry: JournalEntry) -> None:
         """Append a journal entry. Pipeline rows are expired by ``delete_journal``."""
+        duplicate = "ON CONFLICT(id) DO NOTHING" if entry.action == "entity_review" else ""
         ns = self._ns
         self._conn.execute(
             f"""INSERT INTO {ns}_journal
                 (id, timestamp, action, actor,
                  target_entity_id, target_atom_id, target_candidate_id,
                  before, after, note)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) {duplicate}""",
             (
                 entry.id,
                 entry.timestamp.isoformat(),
@@ -2053,7 +2329,7 @@ class SqliteMemoryBackend:
             return 0
         ns = self._ns
         placeholders = ",".join("?" * len(actions))
-        params: list[Any] = [before.isoformat(), *actions, limit]
+        params: list[Any] = [as_utc(before).isoformat(), *actions, limit]
         subquery = f"""
             SELECT id FROM {ns}_journal
             WHERE timestamp < ? AND action IN ({placeholders})
@@ -2064,6 +2340,125 @@ class SqliteMemoryBackend:
             row = self._conn.execute(f"SELECT COUNT(*) FROM ({subquery})", params).fetchone()
             return int(row[0]) if row else 0
         cur = self._conn.execute(f"DELETE FROM {ns}_journal WHERE id IN ({subquery})", params)
+        self._commit()
+        return int(cur.rowcount)
+
+    @locked_sqlite_operation
+    def delete_rejected_candidates(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        if limit < 1:
+            return 0
+        ns = self._ns
+        params: list[Any] = [as_utc(before).isoformat(), limit]
+        subquery = f"""
+            SELECT id FROM {ns}_candidates
+            WHERE status = 'rejected'
+              AND decided_at IS NOT NULL
+              AND decided_at <> ''
+              AND decided_at < ?
+            ORDER BY decided_at ASC, id ASC
+            LIMIT ?
+        """
+        if dry_run:
+            row = self._conn.execute(f"SELECT COUNT(*) FROM ({subquery})", params).fetchone()
+            return int(row[0]) if row else 0
+        cur = self._conn.execute(f"DELETE FROM {ns}_candidates WHERE id IN ({subquery})", params)
+        self._commit()
+        return int(cur.rowcount)
+
+    @locked_sqlite_operation
+    def delete_deprecated_atoms(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        if limit < 1:
+            return 0
+        ns = self._ns
+        params: list[Any] = [as_utc(before).isoformat(), limit]
+        subquery = f"""
+            SELECT id FROM {ns}_atoms
+            WHERE deprecated_at IS NOT NULL
+              AND deprecated_at <> ''
+              AND deprecated_at < ?
+            ORDER BY deprecated_at ASC, id ASC
+            LIMIT ?
+        """
+        if dry_run:
+            row = self._conn.execute(f"SELECT COUNT(*) FROM ({subquery})", params).fetchone()
+            return int(row[0]) if row else 0
+        with self.transaction():
+            self._conn.execute(
+                f"DELETE FROM {ns}_memory_nodes WHERE level = 'leaf' AND atom_id IN ({subquery})", params
+            )
+            cur = self._conn.execute(f"DELETE FROM {ns}_atoms WHERE id IN ({subquery})", params)
+            return int(cur.rowcount)
+
+    @locked_sqlite_operation
+    def delete_stale_atom_leaves(self, *, limit: int, dry_run: bool = False) -> int:
+        ns = self._ns
+        victims = f"""
+            SELECT n.id FROM {ns}_memory_nodes n
+            WHERE n.level = 'leaf' AND n.atom_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM {ns}_atoms a WHERE a.id = n.atom_id AND a.deprecated_at IS NULL
+            ) ORDER BY n.id LIMIT ?
+        """
+        params = (max(0, limit),)
+        if dry_run:
+            return int(self._conn.execute(f"SELECT COUNT(*) FROM ({victims})", params).fetchone()[0])
+        cur = self._conn.execute(f"DELETE FROM {ns}_memory_nodes WHERE id IN ({victims})", params)
+        self._commit()
+        return int(cur.rowcount)
+
+    @locked_sqlite_operation
+    def delete_orphan_raw_events(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        if limit < 1:
+            return 0
+        ns = self._ns
+        cutoff_iso = as_utc(before).isoformat()
+        if (
+            self._conn.execute(
+                f"SELECT 1 FROM {ns}_raw_events WHERE timestamp < ? LIMIT 1",
+                (cutoff_iso,),
+            ).fetchone()
+            is None
+        ):
+            return 0
+
+        # The reference snapshot and deletion share one SQL statement across all writers.
+        victims = f"""
+            WITH citations AS (
+                SELECT quote_event_id, raw_event_ids FROM {ns}_atoms
+                UNION ALL SELECT quote_event_id, raw_event_ids FROM {ns}_candidates
+                UNION ALL SELECT quote_event_id, raw_event_ids FROM {ns}_episodes
+            ), referenced(id) AS (
+                SELECT quote_event_id FROM citations WHERE quote_event_id IS NOT NULL
+                UNION SELECT j.value FROM citations, json_each(
+                    CASE WHEN json_valid(raw_event_ids) THEN
+                        CASE WHEN json_type(raw_event_ids) = 'array' THEN raw_event_ids END
+                    END
+                ) j WHERE j.type = 'text'
+            )
+            SELECT id FROM {ns}_raw_events WHERE timestamp < ? AND id NOT IN (SELECT id FROM referenced)
+            ORDER BY timestamp, id LIMIT ?
+        """
+        params = (cutoff_iso, limit)
+        if dry_run:
+            return int(self._conn.execute(f"SELECT COUNT(*) FROM ({victims})", params).fetchone()[0])
+        cur = self._conn.execute(f"DELETE FROM {ns}_raw_events WHERE id IN ({victims})", params)
         self._commit()
         return int(cur.rowcount)
 
@@ -2398,6 +2793,7 @@ class SqliteMemoryBackend:
             dirty=bool(row["dirty"]),
             regen_attempt_count=int(row["regen_attempt_count"]),
             summary_version=int(row["summary_version"]),
+            mutation_version=int(row["mutation_version"]),
             last_regen_at=datetime.fromisoformat(row["last_regen_at"]) if row["last_regen_at"] else None,
             last_user_edit_at=datetime.fromisoformat(row["last_user_edit_at"]) if row["last_user_edit_at"] else None,
             created_at=datetime.fromisoformat(row["created_at"]),

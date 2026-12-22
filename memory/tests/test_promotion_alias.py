@@ -33,7 +33,7 @@ def test_keeps_punctuation_intact() -> None:
 def test_chinese_input_passes_through_lowercased_collapsed() -> None:
     # Casefold has no effect on Chinese; whitespace is still collapsed.
     assert normalize_alias("  陈立  ") == "陈立"
-    assert normalize_alias("Ydsz  Memory") == "Ydsz memory"
+    assert normalize_alias("Ydsz  Memory") == "ydsz memory"
 
 
 def test_idempotent() -> None:

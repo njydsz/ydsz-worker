@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ydsz-memory"
-version = "1.0.2"
+version = "1.0.9"
 description = "Pluggable memory system with hierarchical recall, FTS search, and multiple backend support."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
 authors = [{ name = "orcakit" }]
-keywords = ["memory", "agent", "llm", "recall", "fts", "sqlite"]
+keywords = ["memory", "agent", "llm", "mcp", "recall", "fts", "sqlite"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -45,6 +45,14 @@ langgraph-postgres = [
 
 cli = ["click>=8.0"]
 
+# Standalone HTTP MCP service
+server = [
+    "click>=8.0",
+    "mcp>=1.2,<2",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+]
+
 # Local visualization dashboard
 dashboard = [
     "click>=8.0",
@@ -60,6 +68,10 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "click>=8.0",
+    # The standalone server tests import FastMCP/FastAPI modules.
+    "mcp>=1.2,<2",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
     "langgraph>=0.2",
     "langgraph-checkpoint>=2.0",
     "langgraph-checkpoint-sqlite>=2.0",
@@ -81,6 +93,8 @@ ydszmemory-bridge = "ydsz_memory.adapters.bridge.server:main"
 [project.urls]
 Homepage = "https://github.com/TencentCloud/ydsz-memory"
 Repository = "https://github.com/TencentCloud/ydsz-memory"
+Documentation = "https://github.com/TencentCloud/ydsz-memory/wiki"
+Discussions = "https://github.com/TencentCloud/ydsz-memory/discussions"
 Issues = "https://github.com/TencentCloud/ydsz-memory/issues"
 Changelog = "https://github.com/TencentCloud/ydsz-memory/blob/main/CHANGELOG.md"
 
@@ -102,10 +116,13 @@ include = [
     "/README_CN.md",
     "/LICENSE",
     "/CHANGELOG.md",
+    "/CHANGELOG_CN.md",
     "/AGENTS.md",
     "/CONTRIBUTING.md",
     "/SECURITY.md",
+    "/docs/README.md",
     "/docs/integrations.md",
+    "/docs/integrations_CN.md",
     "/docs/agent/*.md",
     "/assets/images/banner.jpeg",
 ]
@@ -147,6 +164,11 @@ ignore = ["PLC0415"]
 "src/ydsz_memory/pipeline/extractor/prompts.py" = ["E501"]
 # Raising the runtime minimum does not require rewriting the existing TypeVar API.
 "src/ydsz_memory/pipeline/recall/timeout.py" = ["UP047"]
+# The portable-package __all__ groups constants, models, and functions with
+# section comments; sorting would destroy that structure.
+"src/ydsz_memory/operations/migration/portable/__init__.py" = ["RUF022"]
+# FastAPI dependency defaults are the documented pattern.
+"src/ydsz_memory/server/admin.py" = ["B008"]
 
 [tool.mypy]
 strict = true
@@ -158,9 +180,29 @@ files = ["src/ydsz_memory"]
 # the missing import keeps `mypy --strict` honest either way, which a blanket
 # `type: ignore[import-not-found]` at each site cannot do (it flips to
 # "unused ignore" as soon as the package is installed).
-module = ["fastapi.*", "uvicorn", "psycopg", "psycopg.*", "psycopg_pool"]
+module = [
+    "fastapi.*",
+    "uvicorn",
+    "psycopg",
+    "psycopg.*",
+    "psycopg_pool",
+    "mcp",
+    "mcp.*",
+    "starlette",
+    "starlette.*",
+]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "ydsz_memory.adapters.dashboard.server"
 disallow_untyped_decorators = false
+
+[[tool.mypy.overrides]]
+module = "ydsz_memory.server.*"
+disallow_untyped_decorators = false
+
+[[tool.mypy.overrides]]
+# ``fcntl`` exists only on POSIX hosts; the module already degrades gracefully
+# when it is absent, so mypy's host-platform attr checks are not meaningful.
+module = "ydsz_memory.storage.backends.sqlite_checkpoint_coordination"
+disable_error_code = ["attr-defined"]

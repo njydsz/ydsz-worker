@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, Self, runtime_checkable
 
@@ -28,6 +29,50 @@ from ydsz_memory.types import (
 )
 
 
+class SearchIndexUpgradeRequired(RuntimeError):
+    """The stored raw-event index does not have the current text projection."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Raw memory search index needs an upgrade. Run `ydsz-memory db upgrade-index` "
+            "with the store's connection settings during maintenance."
+        )
+
+
+@dataclass(frozen=True)
+class CodexReviewEvidence:
+    event_id: str
+    timestamp: datetime
+    session_id: str
+    caller: str
+    turn_id: str
+    model: str | None
+    proposals: int
+
+    @property
+    def cursor(self) -> str:
+        # Both backends return UTC. Fixed-width timestamps and the raw ID also order tied events.
+        return f"{self.timestamp.isoformat(timespec='microseconds')}/{self.event_id}"
+
+
+@runtime_checkable
+class CodexReviewBackend(Protocol):
+    def latest_codex_review_evidence(self, caller: str | None = None) -> CodexReviewEvidence | None: ...
+
+    def advance_codex_review_cursor(self, cursor: str) -> None: ...
+
+
+@runtime_checkable
+class SearchIndexMaintenance(Protocol):
+    """Optional maintenance capability of the built-in relational backends."""
+
+    def raw_search_index_ready(self) -> bool: ...
+
+    def upgrade_search_index(self) -> bool:
+        """Upgrade the stored search index, returning whether work was needed."""
+        ...
+
+
 class _Unset:
     """Sentinel type for "argument not provided" in update APIs.
 
@@ -48,6 +93,19 @@ class _Unset:
 
 
 _UNSET = _Unset()
+
+
+@runtime_checkable
+class RawCaptureBackend(Protocol):
+    def claim_capture_keys(
+        self, entries: dict[str, str], policy: str | None = None
+    ) -> dict[str, tuple[str, str | None]]:
+        """Reserve new keys and return the stored raw ID and privacy policy for conflicts."""
+        ...
+
+    def capture_history_pages(self, user: str, session: str) -> Iterator[list[RawEvent]]:
+        """Stream old raws in stable order inside the receipt transaction."""
+        ...
 
 
 @runtime_checkable
@@ -146,7 +204,7 @@ class MemoryBackend(Protocol):
         ...
 
     def search_raw(self, query: str, *, limit: int = 10) -> list[RawEvent]:
-        """Full-text search over raw events."""
+        """Match and rank text with image blocks excluded, returning original records."""
         ...
 
     def delete_raw_before(self, before: datetime) -> int:
@@ -174,6 +232,10 @@ class MemoryBackend(Protocol):
         silently skipped.
         """
         ...
+
+    def codex_fact_targets(self, caller: str) -> list[dict[str, Any]]: ...
+    def append_codex_evidence(self, candidate: Candidate, atom: AtomCard | None, event_id: str, quote: str) -> None: ...
+    def retire_codex_draft(self, candidate_id: str, successor: str) -> bool: ...
 
     def save_candidate(self, candidate: Candidate) -> None:
         """Insert a new candidate. Re-inserting same id raises an error."""
@@ -285,6 +347,16 @@ class MemoryBackend(Protocol):
     ) -> list[AtomCard]:
         """FTS over assertion + verbatim_quote + search_terms."""
         ...
+
+    def search_atom_terms(
+        self,
+        terms: Sequence[str],
+        *,
+        entity_ids: Sequence[str] = (),
+        start: datetime | None = None,
+        end: datetime | None = None,
+        limit: int = 20,
+    ) -> list[AtomCard]: ...
 
     def search_atoms_by_time_range(
         self,
@@ -428,7 +500,8 @@ class MemoryBackend(Protocol):
         If no page row exists yet (first promotion against this entity),
         a stub row is inserted with empty ``summary_markdown`` /
         ``headline`` so the cron worker has something to materialize.
-        Idempotent — safe to call repeatedly.
+        Repeated invalidation advances ``mutation_version`` even when
+        already dirty, so an in-flight generation cannot clear new work.
         """
         ...
 
@@ -440,13 +513,16 @@ class MemoryBackend(Protocol):
         headline: str,
         topics: list[str],
         when: datetime,
+        expected_mutation_version: int | None = None,
     ) -> bool:
         """Store a successful entity-page regeneration.
 
         Apply a successful regen: replace summary fields, clear dirty,
         bump ``summary_version``, reset ``regen_attempt_count``.
 
-        Returns ``True`` if the row existed and was updated.
+        Returns ``True`` if the row existed and was updated. When supplied,
+        ``expected_mutation_version`` must match in the same UPDATE;
+        otherwise no fields change and ``False`` is returned.
         """
         ...
 
@@ -455,6 +531,7 @@ class MemoryBackend(Protocol):
         entity_id: str,
         *,
         when: datetime,
+        expected_mutation_version: int | None = None,
     ) -> bool:
         """Record a failed entity-page regeneration.
 
@@ -462,7 +539,10 @@ class MemoryBackend(Protocol):
         ``regen_attempt_count``, leave ``summary_markdown`` /
         ``headline`` untouched (D35-A — keep old version on failure).
 
-        Returns ``True`` if the row existed.
+        Returns ``True`` if the row existed and its optional expected
+        mutation version matched. A stale attempt leaves the page untouched.
+        Failure bookkeeping does not advance ``mutation_version``; a
+        valid generation based on unchanged inputs can still commit.
         """
         ...
 
@@ -488,6 +568,12 @@ class MemoryBackend(Protocol):
     def save_alias(self, alias: Alias) -> None:
         """Insert a new alias mapping. Duplicate (alias, entity_id) is a no-op."""
         ...
+
+    def scan_live_atoms(self, after_id: str, *, limit: int) -> list[AtomCard]: ...
+
+    def similar_name_candidates(self, entity: Entity, prefix: str, *, limit: int) -> list[Entity]: ...
+
+    def match_entity_names(self, names: Sequence[str]) -> dict[str, list[Entity]]: ...
 
     def find_entity_by_alias(self, alias: str) -> Entity | None:
         """Look up the entity that the given alias resolves to."""
@@ -532,6 +618,47 @@ class MemoryBackend(Protocol):
     ) -> int:
         """Delete up to ``limit`` rows with ``action IN actions`` and ``timestamp < before``.
 
+        ``dry_run`` counts without deleting. Returns the row count.
+        """
+        ...
+
+    def delete_rejected_candidates(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        """Delete up to ``limit`` rejected candidates with ``decided_at < before``.
+
+        ``dry_run`` counts without deleting. Returns the row count.
+        """
+        ...
+
+    def delete_deprecated_atoms(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        """Delete up to ``limit`` deprecated atoms with ``deprecated_at < before``.
+
+        ``dry_run`` counts without deleting. Returns the row count.
+        """
+        ...
+
+    def delete_orphan_raw_events(
+        self,
+        *,
+        before: datetime,
+        limit: int,
+        dry_run: bool = False,
+    ) -> int:
+        """Delete up to ``limit`` unreferenced raw events with ``timestamp < before``.
+
+        Excludes raw events referenced by any atom, candidate or episode in the same
+        namespace. Must not hydrate ``content`` / ``payload`` blobs.
         ``dry_run`` counts without deleting. Returns the row count.
         """
         ...

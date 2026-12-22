@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from ydsz_harness.agent import HarnessAgent
     from ydsz_harness.init import InitResult, init_workspace
     from ydsz_harness.manager import AgentEntry, HarnessAgentManager
+    from ydsz_harness.mcp_client import ManagedMCPClient
     from ydsz_harness.observability.logging import (
         current_log_file,
         default_log_dir,
@@ -27,8 +28,10 @@ if TYPE_CHECKING:
     )
     from ydsz_harness.protocols.langgraph import AgentEventType
     from ydsz_harness.providers import ModelPreset, ProviderPreset
+    from ydsz_harness.usage import AuxUsageEvent
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "ManagedMCPClient": ("ydsz_harness.mcp_client", "ManagedMCPClient"),
     "AgentEntry": ("ydsz_harness.manager", "AgentEntry"),
     "HarnessAgentManager": ("ydsz_harness.manager", "HarnessAgentManager"),
     "ModelPreset": ("ydsz_harness.providers", "ModelPreset"),
@@ -44,6 +47,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "register_protocol": ("ydsz_harness.protocols", "register_protocol"),
     "resolve_protocol": ("ydsz_harness.protocols", "resolve_protocol"),
     "AgentEventType": ("ydsz_harness.protocols.langgraph", "AgentEventType"),
+    "AuxUsageEvent": ("ydsz_harness.usage", "AuxUsageEvent"),
     "SecurityPolicy": ("ydsz_harness.security.models", "SecurityPolicy"),
 }
 
@@ -59,12 +63,14 @@ def __getattr__(name: str) -> object:  # pragma: no cover - thin re-export shim
 __all__ = [
     "AgentEntry",
     "AgentEventType",
+    "AuxUsageEvent",
     "ChatProtocol",
     "ChatRequest",
     "HarnessAgent",
     "HarnessAgentConfig",
     "HarnessAgentManager",
     "InitResult",
+    "ManagedMCPClient",
     "MediaGenerationConfig",
     "MediaProviderConfig",
     "ModelConfig",

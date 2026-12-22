@@ -1,0 +1,427 @@
+# 外部 Agent 集成指南
+
+[English](integrations.md) · **中文**
+
+本页维护外部 Agent 的接入方式、宿主适配和验证约定；当前已有 OpenClaw、Hermes，以及编码终端客户端安装器。
+核心 API 与开发流程见
+[README](../README_CN.md) 和 [CONTRIBUTING](../CONTRIBUTING.md)，全部文档见 [文档导航](README.md)。
+
+按场景阅读：[Python 宿主](#python-宿主) · [JSON-RPC bridge](#json-rpc-bridge) · [终端客户端](#终端客户端) · [OpenClaw](#openclaw) · [Hermes](#hermes) · [排错](#共同验证与排错) · [旧安装迁移](#更名与已有安装迁移)。
+
+## 接入方式与边界
+
+Python 宿主优先使用 `MemoryService`；跨语言或隔离进程通过 stdio `ydszmemory-bridge` 接入。
+需要指定 Agent 的插件生命周期、工具 schema 和安装配置时，在 `plugins/<host>/` 实现适配。
+`src/ydsz_memory/adapters/` 提供库侧 CLI/协议入口，`plugins/` 负责外部宿主侧接线，两者职责不同。
+
+新增适配应明确四件事：namespace/session/thread 如何映射、何时 capture、何时召回和提炼、退出时如何清理后台任务。
+记忆处理规则复用 `MemoryService` / `MemoryRuntime`，不要在插件中复制抽取、promotion 或排序逻辑。
+在临时库上测试宿主契约，再以真实宿主验证安装、读写与生命周期；Python 单测不能代替宿主 E2E。
+
+## Python 宿主
+
+从 `ydsz_memory` 导入 `Memory` / `MemoryService`；可运行示例见
+[`examples/basic_usage.py`](../examples/basic_usage.py)，示例只写临时数据库。
+宿主负责提供 namespace/session/thread、选择何时调用和管理后台任务，库不启动自动记忆循环。
+
+| 阶段 | 调用与契约 |
+|---|---|
+| 初始化 | `Memory(namespace=..., backend_config={"db_path": ...})`，再构造 `MemoryService(memory, llm=..., config=..., host=...)` |
+| 显式保存 | `service.save(content, topic=...)` 建立 canonical 记忆并返回 tree leaf，无需 LLM。未发布/develop 新增 `kind="Fact"/"Preference"/"Decision"/"Task"`；调用方选择，与 topic/实体类型分别处理。省略仍为 Fact；v1.0.3 尚无 kind 参数。 |
+| 回合结束 | `capture_turn(user=..., assistant=..., session_id=..., thread_id=...)` 按 policy 写 L0；是否放后台由宿主决定 |
+| 提炼 | `extract(session_id, incremental=True, promote=True, regen_pages=True)`；同步调用，应在回复路径外执行；检查 `failure_reason` 与各阶段结果 |
+| prompt 注入 | `recall(query, session_id=..., thread_id=..., manual_context=...)`，使用返回的 `rendered` 或 `snippets` |
+| 工具读取 | `search(query, max_results=..., corpus=...)` 返回 `hits`；把实际返回的 path 交给 `get(path, start=..., lines=...)` |
+| checkpoint 维护 | 同步图操作用 `memory.checkpoint_activity(thread_id)`，异步宿主用 `async with memory.acheckpoint_activity(thread_id)`，等待已接收的 saver I/O 并拒绝迟到子任务写入。PG 的 `memory.checkpoint_maintenance(thread_id)` 返回是否取得独占锁，取得后在同一上下文里预览、备份并裁剪。宿主须另行核实线程归属，定时裁剪前须升级全部写入端。SQLite 不增加数据库锁，仍需宿主暂停机制；异步 scope 同样等待已接收的 saver I/O。 |
+| 关闭 | 宿主先停止/等待自己创建的后台任务，再释放自己持有的 backend、checkpoint 和文件索引资源 |
+
+`Memory.search()` 检索归档会话消息，`Memory.recall()` 返回事实的 leaf 投影，不能与 Service 的
+多源工具搜索或 prompt 召回混为一谈。Service 的 `recall()` 直接使用 prompt pipeline；Runtime 的
+`recall` 配置服务主动工具搜索；自动注入只使用 Atom，可选向量检索也只返回 Atom，没有匹配时返回空，raw 和 host 文件策略不会扩大自动注入来源。
+OpenClaw hybrid 预取向 bridge 传入 `atomOnly: true`，并将宿主提供的预取结果限制为 Atom 路径。
+直接调用底层多源 pipeline 时需显式传入 `atom_only=False`。
+
+手动 USER.md/MEMORY.md 治理是可选接线：构造 Service 时提供 `manual_documents_provider`，
+通过 `set_manual_review_scheduler()` 注册立即返回的排队回调；宿主 worker 调用同步的
+`review_new_memory(max_atoms=20)`。不要在 scheduler 内直接等待审核。显式核对使用
+`reconcile_manual_documents()`；`manual_context` 则是实际聊天快照，两者不可互相替代。
+公共后台入口从 1.0.3 可用，详细状态与版本校验见 [手动文档治理](agent/PROJECT_MAP.md#manual-document-governance)。
+
+### 提炼预算
+
+适配器支持时，候选、情节、晋升、页面与摘要默认请求关闭推理。宿主可用 `extraction.reasoning` 统一设置，或按阶段覆盖，例如 `{"candidate":"off","episode":"provider_default"}`。
+
+适配器声明 `supports_memory_reasoning = True` 后，`call_llm` 会收到 `memory_policy`，应在路由选定后根据 `stage`、`requested` 生成请求参数。旧适配器不会收到新参数。`inherit` 和 `auto` 使用阶段默认值。人工复核、整合、Dreaming 的建议档位为 `low`，配置本身不会触发这些任务。`provider_default` 省略推理参数。显式指定 `off`、`low`、`medium` 或 `high` 时要求适配器与目标模型支持。HY4 的 `high` 表示开启，`off` 表示关闭。未知路由继承阶段偏好时保留服务商默认行为。
+
+明确截断且正数输出用量全部用于推理时，内置预算处理会终止本阶段，不再扩容或拆分。宿主调整模型或推理配置后可重试未提交的候选批次。缺少推理用量时保留原有截断恢复逻辑。自行接管预算重试的宿主需要在扩容前检查用量。
+
+Python Runtime 的 `extraction.max_tokens` 支持 `null`、`"auto"` 或正整数。宿主可查询 `MemoryService.supports_adaptive_extraction`。Ydsz 设置里填 `0` 可恢复自动预算。模型路由、推理开关和请求超时由宿主控制，适配器传入实际模型的输出上限和估算的剩余上下文。
+
+推理可能占用输出额度。明确截断时，若重试次数和输出空间允许，自动模式会先提高一次预算，再按需拆分。手填上限不会自动提高。候选提炼失败时游标保持不变，情节提炼在候选提交后执行。最近一次提炼可查看 `last_extract_run` 中的 `budget_retries`、`batch_splits`、`episode_failed` 和 `failure_reason`。重试和拆分会增加总成本与耗时，仍可能失败。
+
+## Atom 向量检索
+
+安装 `ydsz-memory[chroma,server]`，使用 PostgreSQL 时加装 `postgres` 可选依赖。把端点密钥写入配置指定的环境变量，本机免鉴权端点可以使用占位值。启用后会把 Atom 正文和查询文本发送到该端点。维度填写模型实际输出的长度。以下示例使用本机提供 OpenAI 兼容接口的中文模型。
+
+```json
+{
+  "embedding": {
+    "enabled": true,
+    "base_url": "http://127.0.0.1:11434/v1",
+    "model": "bge-m3",
+    "dimensions": 1024,
+    "api_key_env": "EMBEDDING_API_KEY",
+    "directory": "~/.ydsz-memory/chroma",
+    "min_similarity": 0.59
+  }
+}
+```
+
+Python 传入 `Memory(..., embedding_config=config["embedding"])`，CLI 和内置 MCP 服务读取顶层的 `embedding`。通过 `MemoryService.recall()` 或 MCP `memory_search` 查询，用 `memory_get` 回读路径。宿主释放实例时调用 `memory.close()`。
+
+补建时指定服务实际使用的数据库及空间。PostgreSQL 将下例的 `--db ./example.db` 替换成指向目标库的 `--backend postgres --dsn "$TEST_POSTGRES_DSN"`。
+
+```sh
+ydsz-memory --config config.json --namespace example --db ./example.db db sync-embeddings --status
+ydsz-memory --config config.json --namespace example --db ./example.db db sync-embeddings --batch-size 128
+```
+
+新增写入在主库提交后同步。导入、恢复备份、端点故障或补建中断后可重跑命令，已写入且仍有效的指纹会被跳过。检查 pending、failed、stale 计数。本地 Chroma 目录按单进程写入部署，运行独立修复 CLI 前先停止使用该目录的 MCP 服务。更换模型时，用新配置补建并核对新索引，再用新配置重启服务。模型名不变但权重更新时递增 `revision`。设置 `enabled` 为 false 并重新打开实例即可关闭。主动搜索默认给向量阶段 1500 毫秒，可通过 `query_budget_ms` 调整。自动预取沿用 200 毫秒总预算，模型响应过慢时可能只得到关键词结果。余弦阈值 `min_similarity` 需结合所用模型的正例和无答案样本校准。
+
+## JSON-RPC bridge
+
+基础安装即提供 `ydszmemory-bridge`，无需 CLI extra；先运行 `ydszmemory-bridge --probe`
+确认 SQLite/FTS5 环境。跨进程调用示例：
+
+```bash
+ydszmemory-bridge --namespace demo --db-path /path/to/demo.sqlite
+```
+
+stdin/stdout 每行一个 JSON 对象，日志写 stderr。例如依次发送：
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"handshake","params":{"client_version":"my-agent"}}
+{"jsonrpc":"2.0","id":2,"method":"memory_search","params":{"query":"Python","maxResults":5,"corpus":"all"}}
+```
+
+响应包含同一 id 和 `result` 或 `error`。协议/参数错误使用 JSON-RPC error；
+模型提炼不可用可能在正常 result 的 `failure_reason` 中报告，不能只看是否有 error。
+常用方法为 `capture`、`extract`、`promote`、`memory_search`、`memory_get`、`stats`、`reindex`、
+`reconcile_manual_documents` 与 `manual_document_review_status`；字段以
+[dispatch / handlers](../src/ydsz_memory/adapters/bridge/handlers.py) 和
+[Runtime](../src/ydsz_memory/application/runtime.py) 为准，不承诺与 Service 方法名一一对应。
+提炼分批与进度持久化复用 [Runtime 契约](agent/PROJECT_MAP.md#extraction-and-durable-progress)。
+
+## 当前适配
+
+| | OpenClaw | Hermes |
+|---|---|---|
+| 插件 | npm `@ydsz-memory/openclaw` | native provider（本仓 `plugins/hermes/ydszmemory`）|
+| 接入 | TypeScript → stdio `ydszmemory-bridge` | Python provider → 进程内 `Bridge` |
+| Python 环境 | 独立 uv/pipx 环境，bridge 路径必须可用 | 必须装进 Hermes 实际使用的解释器 |
+| 存储 | 默认 SQLite，可配置 PostgreSQL | 当前 provider 构造 SQLite |
+| 自动提炼触发 | `agent_end` capture 后，在开关启用且配置 `llm.endpoint` 时调用 | 当前 `sync_turn()` 只 capture，不自动调用 extract |
+| 默认 namespace | `openclaw__default` | `hermes__default` |
+| 配置 | `openclaw.json` 中 `plugins.entries.ydszmemory.config` | `$HERMES_HOME/ydszmemory.json` |
+
+Python 要求 3.12+，SQLite 需要 FTS5。宿主兼容要求以
+[OpenClaw manifest](../plugins/openclaw/ydszmemory/package.json) 和 Hermes provider contract 为准；
+Hermes 适配要求具备 `MemoryProvider` 接口的 v0.10.0+。安装说明不代表所有后续宿主版本均已验收。
+
+## 终端客户端
+
+Antigravity 使用 `ydsz-memory-harness install --terminals antigravity --url https://<memory-host>/mcp/`，凭据由环境变量 `ydsz_memory_TOKEN` 提供。全局条目写入 `~/.gemini/config/mcp_config.json`。加上 `--project <dir>` 时，项目的 `.agents/mcp_config.json` 启动本机 Python stdio 转发器，由它从用户目录读取端点和 token，再访问 HTTP MCP。重新打开项目，用 `memory_search` 搜索，然后把命中的 `path` 传给 `memory_get`。Embedding 配置由记忆服务读取。卸载时指定同一范围。
+
+`plugins/harness` 为 Claude Code、Codex、Cursor、Kiro、DSH 安装召回与上报 hook。分发包名是 `ydsz-memory-harness`。每个终端安装使用自己的空间 token 调用记忆 MCP，不打开本地记忆库，也不把凭据写进仓库。
+
+一行安装命令使用已发布的 `main` 分支。发布前可以用本地 checkout 验证安装器的改动。
+
+macOS / Linux：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TencentCloud/ydsz-memory/main/plugins/harness/install.sh \
+  | sh -s -- --url https://<memory-host>/mcp/ --token "$ydsz_TOKEN"
+```
+
+Windows PowerShell：
+
+```powershell
+irm https://raw.githubusercontent.com/TencentCloud/ydsz-memory/main/plugins/harness/install.ps1 -OutFile install.ps1
+.\install.ps1 -Url https://<memory-host>/mcp/ -Token $env:ydsz_TOKEN
+```
+
+脚本依次尝试 `uvx`、`pipx`、临时虚拟环境。也可以 `pip install ydsz-memory-harness`（源码树里是 `pip install ./plugins/harness`），再执行 `ydsz-memory-harness install --url ... --token ...`。
+
+- 每枚 token 对应一个接入端，例如 `--terminals codex`。同一空间接入另一个终端时，另行签发 token。
+- `--project <dir>` 只注册一个仓库。hook 脚本和含 token 的文件仍留在用户目录。
+- `ydsz-memory-harness uninstall` 卸掉本安装器写入的注册和文件。
+
+Stop hook 把新增的 transcript 字节交给本地解析器，再调用 `memory_capture(events=...)`。服务端不解析 transcript。字节游标只在上报成功后前进。DSH 加载原生插件 `dsh-ydsz-memory`（`dsh.engines.dsh` 至少 `0.2.0`），不走 hook 桥接。
+
+Codex 安装器还会通过 Streamable HTTP MCP 开放 `memory_get` 和 `memory_save`。自动召回的结果含有可交给 `memory_get` 的 `path`。HTTP 请求头由本机辅助命令从 hook 配置读取 token。使用只读凭据时设置 `ydsz_CODEX_READ_ONLY=1`，仅开放 `memory_get` 并停用会话上报。安装后在设置中重启 MCP 连接，用 `/mcp` 确认工具，并在设置或 CLI 的 `/hooks` 中审核钩子。
+
+使用读写 Token 时，安装前可设置 `ydsz_CODEX_EXTRACTION=codex`。Stop 上报本轮原文后，如果有可引用的用户消息，就让当前 Codex 对话模型续跑一轮，消耗 Codex 模型额度。每轮可以跳过或一次通过 `memory_propose(facts=[...])` 提交 1–3 条有原话依据的事实。每条正文只写一个可独立更新的事实、偏好或决定，另附对应用户消息的 ID 和原文短引。用户明确要求长期保存时仍可用 `memory_save`。设置 `ydsz_CODEX_EXTRACTION=server` 并重新安装可恢复服务端提取。安装器和服务端都需要支持候选提议。
+
+Codex 自提取会先调用 `memory_codex_related`；Ydsz 代提取从同一服务读取规则和相关记录。模型逐句判断意图与适用期限，只提交长期事实、偏好或要求。临时指令和纯提问跳过。重复陈述会给同一条记忆追加原话证据。明确改口会替换已确认的旧版，并保留历史；不确定的变更进入待审核。
+
+要让外部 Codex 使用 Ydsz 模型，在「共享记忆」为该读写 Token 选择模型，并执行生成的接入提示词。安装时设置 `ydsz_CODEX_EXTRACTION=ydsz` 和 `ydsz_CODEX_REVIEW_URL`（HTTPS 或本机回环地址）。Stop 在后台提交证据 ID，Ydsz 用所选模型复核该 Token 对应的用户原文，按事实拆成最多三条并按上述规则处理，每条分别保存正文和原文证据。模型服务商密钥保存在 Ydsz。
+
+记忆概览显示最近一轮 Codex 复核的进度，包括原文已上报、复核续轮结束时未收到候选，以及实际提交的候选数量。旧版 hook 上报的原文和候选也能显示。确认一轮结束且没有候选，需要新版 hook 的完成回执。服务端提取保留独立的时间和结果。
+
+各终端目录、`config.json` 形状，以及可以整页交给助手的说明，见 [plugins/harness/README.md](../plugins/harness/README.md) 和 [AI-SETUP.md](../plugins/harness/AI-SETUP.md)。
+
+## OpenClaw
+
+### 安装与激活
+
+```bash
+uv tool install 'ydsz-memory[cli]'
+ydszmemory-bridge --probe
+openclaw plugins install @ydsz-memory/openclaw
+ydsz-memory openclaw setup
+openclaw gateway restart
+ydsz-memory openclaw doctor
+```
+
+也可用 `pipx install 'ydsz-memory[cli]'`。probe 应返回 `ok: true` 与 `fts5: true`。
+首次 setup 用 Python CLI：插件尚未取得 memory slot 时，其 `openclaw ydszmemory` 子命令可能还未注册。
+setup 配置 `plugins.slots.memory=ydszmemory`、conversation access、namespace 和 bridge 路径。
+单独在任意目录执行 npm install 不等于将插件注册到宿主。
+
+```bash
+ydsz-memory openclaw setup --profile proactive --namespace my_project
+ydsz-memory openclaw setup --db-path /path/to/memory.sqlite
+ydsz-memory openclaw setup --bridge-python /path/to/python
+ydsz-memory openclaw print-config --profile privacy
+```
+
+setup 默认数据位于 `~/.openclaw/ydszmemory/<namespace>/memory.sqlite`；自定义 OpenClaw home 时随其变化。
+未显式配置路径的 bridge 才回退到 `~/.ydszmemory/<namespace>/memory.sqlite`，以实际生成的配置为准。
+`bridge.command` 优先于 `bridge.python`，前者由 setup 定位 console script。
+切换 PostgreSQL 时在 bridge 的 Python 环境安装 `[postgres]`，设置 `backend: "postgres"`，
+并向启动插件的进程注入 `ydsz_memory_DSN`；不要把含密码的 DSN 放入会经 argv 转发的 JSON 配置。
+
+### 配置与 profile
+
+配置顺序为 profile 默认值 < 显式 override。不要把旧 profile 表当作运行时配置真源；
+完整字段、defaults 和合并逻辑见 [config.ts](../plugins/openclaw/ydszmemory/src/config.ts)，
+宿主校验见 [openclaw.plugin.json](../plugins/openclaw/ydszmemory/openclaw.plugin.json)。
+
+| Profile | 主要用途 |
+|---|---|
+| `balanced` | 默认工具提示、原始对话 capture，raw 作 fallback |
+| `low_latency` | 减少搜索来源与捕获范围 |
+| `proactive` | `hybrid` 自动召回；依赖宿主调用 prefetch hook |
+| `privacy` | 收紧来源，raw 正文替换为占位文本，仍可保留 metadata |
+| `archive` | 更完整的对话留存，包括更多 tool 内容 |
+| `eval` | 用于合成评测，避免短消息过滤影响 fixture |
+
+常用 override（合并到 `plugins.entries.ydszmemory.config`）：
+
+```json
+{
+  "profile": "balanced",
+  "namespace": "my_project",
+  "recall": {"raw_policy": "fallback", "default_max_results": 5},
+  "capture": {"include_roles": ["user", "assistant"], "include_tool_results": false},
+  "privacy": {"redact_secrets": true, "store_tool_payloads": false}
+}
+```
+
+| 配置组 | 关键字段与语义 |
+|---|---|
+| `recall` | `mode`: `off` / `tool_hint` / `hybrid`；`default_corpus`: `all` / `memory` / `sessions` / `wiki` |
+| `recall` | `raw_policy`: `never` / `fallback` / `always`；`host_files_policy`: `off` / `include` / `only` |
+| `recall` | `default_max_results`、`max_prompt_chars`、`layer_order`、`citation_policy` 控制数量、展示预算和排序 |
+| `capture` | `agent_end_hook`、`include_roles`、`min_message_chars`、`include_tool_calls/results` 控制入库范围 |
+| `capture` | `skip_memory_echo` 过滤已注入片段；`host_files_watcher` 控制 Markdown 索引 |
+| `privacy` | `redact_secrets`、`redact_patterns`、`store_raw_content`、`store_tool_payloads` |
+| `llm` | `endpoint`、`model`、`model_heavy`、`api_key_env`、timeout/retries；优先环境变量，避免明文 key 经 argv 转发 |
+| `extraction` | `promote`、`regen_pages`、`max_candidates`、`page_regen_limit`；Python Runtime/Hermes 另支持 `max_tokens`，字段以各宿主 schema 为准 |
+| `compaction` | 控制宿主上下文 flush 阈值与后续索引；不等于数据库 VACUUM |
+| `bridge` | `command` / `python`、`log_level`、`spawn_timeout_ms` |
+
+`recall.mode=off` 只关闭 prompt section，不自动关闭 capture 或删除历史。
+`tool_hint` 提示模型使用工具；`hybrid` 在 host 调用 `recallPrefetcher` 后渲染结果。
+OpenClaw 的 `capture.extract_on_agent_end` 还需要配置 `llm.endpoint` 才触发自动提炼；无模型时只捕获 L0。
+旧字段 `recall.limit` / `total_chars` 保留兼容，新配置使用 `default_max_results` / `max_prompt_chars`。
+
+## Hermes
+
+### 安装与激活
+
+Hermes 的插件安装器支持 `owner/repo/path/to/plugin` 子目录规格，可以直接从本仓安装 provider，
+不需要独立的插件仓库：
+
+```bash
+hermes plugins install TencentCloud/ydsz-memory/plugins/hermes/ydszmemory \
+  --ref <full-40-character-commit-SHA>
+hermes memory setup
+hermes gateway restart
+hermes memory status
+```
+
+`--ref` 需要完整的 40 位 commit SHA（短 SHA 会被宿主拒绝），用来把插件钉在验证过的 revision 上；
+安装来源与 revision 会记录在 `~/.hermes/plugins/.install-metadata.json`。
+在 `hermes memory setup` 中选择 `ydszmemory`，宿主会安装 `plugin.yaml` 声明的 `ydsz-memory[cli]` 依赖；
+随后用 `hermes memory status` 确认加载，并用 `hermes ydszmemory search "Python" -n 5 --corpus all`
+搜索测试对话中的词完成验收。
+
+依赖安装失败时，先确定网关实际使用的解释器：`hermes --print-runtime-command` 返回的第一个参数
+才是真正的 Python，依赖必须装进该解释器；不要从 `hermes` 命令的 shebang 猜测，它可能是 shell wrapper。
+在该解释器中安装 `ydsz-memory[cli]` 后再重启网关。
+
+仓库没有向 PyPI 发布独立的 `ydsz-memory-hermes` 插件包（按该命令执行会 404）；
+`plugins/hermes/ydszmemory/installer.py` 是仓库内 E2E 验证使用的 copy + 激活工具，不属于发布的安装路径。
+维护者也可用 `scripts/build-hermes-plugin.sh` 生成独立插件目录另行分发。本仓不假定插件已被上游内置收录。
+
+### 配置和文件
+
+| 路径 | 用途 |
+|---|---|
+| `$HERMES_HOME/config.yaml` | 选择 `memory.provider` |
+| `$HERMES_HOME/ydszmemory.json` | 插件配置；省略时使用默认值 |
+| `$HERMES_HOME/ydszmemory/memory.sqlite` | 默认数据文件 |
+| `$HERMES_HOME/memories/` | 默认 host Markdown root |
+
+`hermes memory setup` 调用 provider 的 `get_config_schema()` / `save_config()`；点号 key 会转换为嵌套配置，
+并深合并已有文件。配置支持 profile、namespace、db_path、recall/capture/privacy、llm/extraction 与 host files，
+实际字段见 [provider 源码](../plugins/hermes/ydszmemory/__init__.py)。不要将 OpenClaw 的 TS profile 默认值照搬到 Hermes。
+当前 Hermes/Python Runtime 的 `profile` 只是保留的配置标签，不会展开 OpenClaw 的 profile 策略；
+需要隐私或低延迟策略时，显式设置 `recall`、`capture`、`privacy` 等字段，并检查 status 中的有效配置。
+
+```json
+{
+  "namespace": "hermes__default",
+  "recall": {"default_max_results": 5, "raw_policy": "fallback"},
+  "capture": {"min_message_chars": 0, "include_roles": ["user", "assistant"]},
+  "privacy": {"redact_secrets": true, "store_tool_payloads": false},
+  "llm": {"base_url": "https://<openai-compatible>/v1", "model": "<model>", "model_heavy": "<model>"},
+  "extraction": {"promote": true, "regen_pages": true}
+}
+```
+
+`llm` / `extraction` 块按 bridge 的 `--config-json` 语义转发给运行时。有效的 `endpoint` 或
+`base_url` 及 `model` 可启用模型客户端；未配置或配置被拒绝时回退到 `NoopLLMClient`，
+显式提炼返回 `failure_reason`，不影响 raw 捕获。`extraction` 控制 `promote`、`regen_pages`、
+`max_candidates`、`max_tokens` 与 `page_regen_limit`。
+
+当前 provider 的 `sync_turn()` 只在后台调用 capture，`on_memory_write()` / `on_pre_compress()`
+也只写 raw；这些 hook 不自动调用 `extract`。仅填入模型配置不会自行生成 Candidate/Atom。
+需要提炼时由额外宿主调度调用共享 Runtime/Bridge 的 `extract`；
+provider 没有另设自动提炼开关。Hermes 的 `prefetch()` 直接调用只取 Atom 的 prompt recall；只有 raw capture 时，在保存事实或抽取晋升前不会自动注入上下文。`recall.raw_policy` 等配置用于主动搜索。
+连接凭据优先用环境变量：不设 `api_key` 时读取 `api_key_env` 指定的变量（默认 `ydszmemory_LLM_API_KEY`），
+避免把明文 key 写入共享的配置文件。
+
+## 共同验证与排错
+
+先在测试环境完成几轮合成对话，再搜索实际写入的词：
+
+```bash
+openclaw ydszmemory status
+openclaw ydszmemory search "Python"
+hermes ydszmemory status
+hermes ydszmemory search "Python" -n 5 --corpus all
+```
+
+用搜索返回的 path 调用 `memory_get` 或宿主 `show`；不要自行猜测 atom ID。
+检查命中层、正文、namespace，再检查模型 prompt 是否使用这些结果。
+
+| 现象 | 检查顺序 |
+|---|---|
+| bridge 启动失败 | probe 的 FTS5、有效 Python 路径、依赖、handshake 日志 |
+| Hermes import 失败 | `hermes --print-runtime-command` 返回的实际解释器是否能 import，而非终端默认 Python |
+| 插件未加载 | memory slot/provider、安装目录、重启和宿主 status |
+| 没有 raw | conversation access、capture 开关、roles、短消息阈值、privacy、实际 db/namespace |
+| 没有 atom | 有效 LLM、实际是否触发 extract、`failure_reason` 和 Candidate 状态；Hermes `sync_turn()` 本身不触发提炼 |
+| 工具能搜但 prompt 没注入 | OpenClaw recall.mode、host 是否调用 prefetch；不要用 doctor 成功推断自动注入 |
+| host 文件没命中 | `host_files_root`、watcher、allowlist；默认不扫描整个工作目录 |
+
+启用 host 文件索引后，默认扫描根目录 `MEMORY.md`、`USER.md`、`DREAMS.md`，
+符合日期命名规则的 `memory/*.md`（含带 slug 的日记），以及 `topics/*.md` / `projects/*.md`。
+自定义 allowlist 需安全相对 Markdown glob，不扫描整个 workspace。文件命中使用 SQLite 索引快照，
+即使 memory backend 为 PG，该文件索引仍是独立 SQLite；索引命中不代表已完成手动文档语义审核。
+迁移使用核心 CLI 的 `portable list-sources / pack / adopt / doctor`；导出的 `.hmpkg` 含记忆数据，不提交到仓库。
+
+## 升级原始记忆搜索索引
+
+宿主升级时，使用新版 CLI 和宿主实际使用的数据库配置，在恢复写入前执行对应命令。
+
+```bash
+ydsz-memory --backend sqlite --db "$MEMORY_DB" --namespace "$AGENT_NAMESPACE" db upgrade-index
+ydsz-memory --backend postgres --dsn "$MEMORY_DSN" db upgrade-index
+```
+
+SQLite 按文件和命名空间各执行一次，重建期间占用整库文件的写锁。升级前先停止旧版本的 SQLite 写入进程，
+升级后用新版库重新启动，因为新触发器依赖新版库注册的 SQL 函数。
+PostgreSQL 每个数据库执行一次，所有命名空间共用。建索引期间，写入原始事件表的操作会等待。
+失败会回滚，可以重跑。成功后再次执行返回 `already_current`。
+
+新库自带当前版本的空索引。旧库漏迁仍可正常记录对话、自动召回长期记忆和按路径读取原文。
+显式 `memory_search` 会返回其他来源的可用结果，并在 `warning` 中提示升级命令。没有命中时，`empty_reason` 也会提示升级。
+升级一旦提交，下次搜索就能查到历史配文和漏迁期间新写入的文字。
+
+## 修改适配器
+
+共用业务逻辑放 `application/`；宿主层只转换 hook/tool contract。现有 OpenClaw/Hermes 适配暴露
+`memory_search(query, maxResults?, minScore?, corpus?)` 与 `memory_get(path, from?, lines?, corpus?)`。
+搜索结果含 `hits[]`，路径读取返回 `path/excerpt`；corpus 和字段以实际工具 schema 为准。
+原始事件用文字配文检索和排序，过滤序列化图片块和独占一行的图片占位语。通过 Memory 读取原始虚拟路径仍可取得原始证据。
+
+Hermes 的 `initialize` 必须接受 `hermes_home`；provider 方法和 manifest 事件 hook 是两类接口，不能混放。
+`sync_turn` 负责后台 capture，`prefetch` 同步召回，`queue_prefetch` 当前是 no-op；
+当前 `shutdown()` 对每个线程最多等待 5 秒并停止文件索引，不保证慢任务已全部结束，也不主动关闭 Memory backend。
+[plugin.yaml](../plugins/hermes/ydszmemory/plugin.yaml) 和 [contract tests](../tests/test_hermes_contract.py)
+共同维护接口。fallback stub 只能支撑本仓单测，真实 Hermes 兼容性仍需 E2E。
+
+```bash
+uv run pytest tests/test_hermes_contract.py tests/test_hermes_adapter.py tests/test_hermes_install.py -q
+HERMES_SOURCE=/path/to/hermes-agent bash scripts/e2e_hermes_test.sh
+npm ci --prefix plugins/openclaw/ydszmemory
+npm test --prefix plugins/openclaw/ydszmemory
+npm run typecheck --prefix plugins/openclaw/ydszmemory
+npm run build --prefix plugins/openclaw/ydszmemory
+bash scripts/e2e_openclaw_test.sh
+```
+
+E2E 可能安装或启动宿主，使用隔离环境并阅读脚本；缺少真实 host 导致的 skip 不算兼容性通过。
+
+## 更名与已有安装迁移
+
+项目统一使用 `ydsz-memory`。Python import 为 `ydsz_memory`，主命令为 `ydsz-memory`，
+bridge 为 `ydszmemory-bridge`，OpenClaw/Hermes 插件 ID 为 `ydszmemory`。
+这是入口名称的破坏性变更，不提供旧命令、import 或环境变量别名；磁盘协议兼容范围见下文。
+
+如果从旧项目升级，先停止宿主和所有数据库写入者，备份配置及数据库，再修改安装和启动配置：
+
+| 配置项 | 当前名称 |
+|---|---|
+| 发行包 / Python import | `ydsz-memory` / `ydsz_memory` |
+| bridge / Hermes 插件 | `ydszmemory-bridge` / 本仓 `plugins/hermes/ydszmemory` |
+| OpenClaw 包 / 插件 ID | `@ydsz-memory/openclaw` / `ydszmemory` |
+| 环境变量前缀 | `ydsz_memory_*` / `ydszmemory_*` |
+| 本地数据目录 | `~/.ydsz-memory/` / `~/.ydszmemory/` |
+| 宿主插件数据目录 | `~/.openclaw/ydszmemory/` / `$HERMES_HOME/ydszmemory/` |
+| 部署目录参数 | `ydsz_memory_DIR` / `--ydsz-memory-dir` |
+| Hermes 配置文件 | `$HERMES_HOME/ydszmemory.json` |
+| Python Agent 宿主 | `ydsz-harness` |
+
+- 安装新发行包后更新 Python import、bridge 路径、OpenClaw entries/slot/allow/install 配置和
+  Hermes provider。迁移旧插件配置到新 ID，重新运行 setup/doctor；旧包需要自行卸载，避免宿主重复加载。
+- SQLite 数据库结构、namespace、`hm_*` 内部表、`harness-checkpoint-v1` 编码和 `.hmpkg`
+  文件格式保持不变。可以通过显式 `db_path` 继续读取原数据库，也可以停机后备份并迁移整个数据目录；
+  不要只复制仍在写入的 `.sqlite` 文件而遗漏 WAL。Chroma 的目录也需迁移或显式指定。
+- PostgreSQL 新共享 schema 为 `ydsz_memory`，0.9.6 至 0.9.11 使用的是 `harness_memory`。保持原 DSN，
+  不要手动改 schema 名；先停掉所有 0.9.x 写入方，再升级。打开某个 namespace 时，如果它在 `ydsz_memory`
+  里还没有数据，会自动复制它的旧数据和 `{ns}:` 开头的 meta 键；`harness_memory` 本身不做任何改动。
+  已有新数据的 namespace 不会自动合并：`Memory.legacy_schema_status()` 会报告它，
+  `Memory.merge_legacy_schema()` 默认只预览，确认后合并，键已存在的行跳过，同名实体或主题分支可能出现两份。
+  这两个方法要在宿主已经打开的 `Memory` 上调用，因为新建实例本身就可能触发自动复制。清空某个 namespace
+  也会永久放弃它的旧数据（这个决定记在 `ydsz_memory.meta` 里，整个删掉 `ydsz_memory` schema 会把它一起删掉）。状态里的
+  `legacy_grew` 是复制之后旧数据每张表的净增长，表示仍有 0.9.x 写入方在写旧 schema，这些行不会被合并。
+  默认 DSN 数据库名也改为 `ydsz_memory`；数据库本身不要求改名，可通过 `ydsz_memory_DSN` 显式配置原数据库。
+- portable 的 Agent 默认扫描路径为 `~/.ydsz/agents/*/memory.sqlite` 和
+  `~/.ydsz-harness/*/memory.sqlite`。旧目录不再自动扫描；可迁移到新位置，或在 Python
+  `list_sources(extra_paths=[("agent", "/path/to/previous/*/memory.sqlite")])` 中显式补充扫描路径。
+- 新的默认值不会自动发现旧的 SQLite 路径、Chroma 目录和配置，安装新包也不会搬移任何文件，已有安装应先完成这些迁移再启动。
+  PG schema 是例外，见上文：打开 namespace 时会按 namespace 自动复制。

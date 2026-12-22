@@ -2,6 +2,12 @@
 
 from ydsz_harness.media.providers.dashscope import DashScopeMediaProvider
 from ydsz_harness.media.providers.minimax import MiniMaxMediaProvider
+from ydsz_harness.media.providers.tencent_tokenhub import TencentTokenHubMediaProvider
 from ydsz_harness.media.providers.volcengine import VolcengineMediaProvider
 
-__all__ = ["DashScopeMediaProvider", "MiniMaxMediaProvider", "VolcengineMediaProvider"]
+__all__ = [
+    "DashScopeMediaProvider",
+    "MiniMaxMediaProvider",
+    "TencentTokenHubMediaProvider",
+    "VolcengineMediaProvider",
+]

@@ -32,7 +32,7 @@ def portable_group() -> None:
 def list_sources_cmd(output_json: bool) -> None:
     """List every migratable memory store on this machine.
 
-    Scans ~/.Ydsz/agents/*/memory.sqlite, ~/.ydsz-harness/*/memory.sqlite,
+    Scans ~/.ydsz/agents/*/memory.sqlite, ~/.ydsz-harness/*/memory.sqlite,
     ~/.hermes/ydszmemory/memory.sqlite, ~/.ydszmemory/*/memory.sqlite.
     """
     from ydsz_memory.operations.migration.portable import list_sources

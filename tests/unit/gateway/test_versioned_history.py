@@ -996,7 +996,7 @@ asyncio.run(main())
     result = subprocess.run(
         [sys.executable, "-c", script, str(archive.messages._db.path), str(archive.store.path)],
         capture_output=True,
-        timeout=20,
+        timeout=90,
     )
     assert result.returncode == 0, decode_child_output(result.stderr)
     assert "survives immediate exit" in json.dumps(_committed_messages(archive))

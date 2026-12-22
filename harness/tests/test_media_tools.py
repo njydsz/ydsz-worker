@@ -132,6 +132,8 @@ class TestSendFileToUser:
         assert block["source"]["url"] == target.resolve().as_uri()
         assert ws.materialize_local("/generated/deck.pptx") == target.resolve()
 
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
+
     def test_bound_tool_relative_prefers_backend_mount_over_process_cwd(
         self,
         tmp_path: Path,
@@ -209,6 +211,8 @@ class TestSendFileToUser:
         block = tool.invoke({"file_path": emitted})
         assert block["path"] == emitted
         assert block["source"]["url"] == Path(emitted).as_uri()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
 
     def test_bound_tool_does_not_rewrite_host_path_into_root(self, tmp_path: Path) -> None:
         """Emit caller's path even when bytes live under virtual nest."""

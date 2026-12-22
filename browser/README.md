@@ -176,9 +176,16 @@ await browser_tool(action="navigate", url="https://example.com", profile="work")
 ### 3. Use as a CLI
 
 ```bash
+ydsz-browser --help
+ydsz-browser --version
 ydsz-browser navigate "https://example.com" --profile work
 ydsz-browser dom-tree --profile work
+ydsz-browser dom-tree --help
 ```
+
+The top-level help lists every command and common examples. Every command also
+has its own help page, including nested commands such as
+`ydsz-browser record start --help`.
 
 ### 4. Record a workflow
 
@@ -209,6 +216,10 @@ ydsz-browser replay run <recording_id>              # replay it
   - [License](#-license)
 
 ## 📖 CLI reference
+
+Use `ydsz-browser --help` for the complete command list and
+`ydsz-browser <command> --help` for command-specific options. The
+`--version` flag prints the installed package version.
 
 | Command | Description |
 |---------|-------------|

@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from ydsz_harness.config import ModelConfig, ProviderConfig
+from ydsz_harness.llm.http_timeout import LLM_HTTP_TIMEOUT
 from ydsz_harness.llm.session_header import (
     aclose_session_http_clients,
     attach_session_http_clients,
@@ -269,14 +270,18 @@ def build_chat_model(provider: ProviderConfig, model: ModelConfig) -> BaseChatMo
 # ---------------------------------------------------------------------------
 
 
-def _is_codex_base_url(base_url: str | None) -> bool:
-    """Match the ChatGPT Codex endpoint, without affecting API-key providers."""
-    endpoint = urlsplit(base_url or "")
-    return (
-        endpoint.scheme == "https"
-        and endpoint.hostname == "chatgpt.com"
-        and endpoint.path.rstrip("/") == "/backend-api/codex"
-    )
+def _omit_unsupported_params(payload: dict[str, Any], names: tuple[str, ...]) -> None:
+    """Drop host-declared fields from the request body and from ``extra_body``."""
+    if not names:
+        return
+    for key in names:
+        payload.pop(key, None)
+    extra_body = payload.get("extra_body")
+    if isinstance(extra_body, dict):
+        for key in names:
+            extra_body.pop(key, None)
+        if not extra_body:
+            payload.pop("extra_body", None)
 
 
 # Hosts whose OpenAI-compatible API rejects ``reasoning_content`` on inbound
@@ -311,16 +316,20 @@ def _build_openai(provider: ProviderConfig, model: ModelConfig, *, max_retries: 
     }
     if max_retries is not None:
         kwargs["max_retries"] = max_retries
-    is_codex = _is_codex_base_url(provider.base_url)
-    use_responses_api = is_codex or model.api_mode == "responses"
+    if provider.api_key_provider is not None:
+        # The OpenAI SDK resolves callables before each request, so a renewed
+        # credential applies without rebuilding the model.
+        kwargs["api_key"] = provider.api_key_provider
+    stateless = provider.stateless_responses
+    use_responses_api = stateless or model.api_mode == "responses"
     if model.native_tool_search and not use_responses_api:
         raise ValueError("OpenAI native_tool_search requires api_mode='responses'")
     kwargs["use_responses_api"] = use_responses_api
     if use_responses_api:
         kwargs["output_version"] = "responses/v1"
-    if is_codex:
-        # ChatGPT plan tokens require stateless, streaming Responses requests.
-        # Keep the complete history, including encrypted reasoning for replay.
+    if stateless:
+        # The endpoint keeps no response state. Send the full transcript,
+        # including encrypted reasoning, and do not reference a previous id.
         kwargs.update(
             use_responses_api=True,
             store=False,
@@ -337,14 +346,20 @@ def _build_openai(provider: ProviderConfig, model: ModelConfig, *, max_retries: 
         # default httpx client (which other providers reuse).
         session_clients = session_http_clients(provider.session_header)
         kwargs["http_client"], kwargs["http_async_client"] = session_clients
+    # Always pass timeout to the SDK. With a custom http_client, OpenAI still
+    # honors the ChatOpenAI ``timeout`` kwarg on each request; omitting it (or
+    # passing None) writes four None timeouts onto the request and ignores the
+    # client's Timeout(read=...).
+    kwargs["timeout"] = LLM_HTTP_TIMEOUT
     instance: BaseChatModel = cls(**kwargs)
-    instance._harness_codex = is_codex  # type: ignore[attr-defined]
     roundtrip_reasoning = not _reasoning_roundtrip_blocked(provider.base_url)
     instance._harness_roundtrip_reasoning = roundtrip_reasoning  # type: ignore[attr-defined]
+    instance._harness_stateless_responses = stateless  # type: ignore[attr-defined]
+    instance._harness_unsupported_params = provider.unsupported_params  # type: ignore[attr-defined]
 
     fallback_instance: BaseChatModel | None = None
-    # Codex is Responses-only; never retry it through Chat Completions.
-    if model.api_fallback == "chat_completions" and not is_codex:
+    # A stateless Responses endpoint has no Chat Completions retry.
+    if model.api_fallback == "chat_completions" and not stateless:
         fallback_kwargs = dict(kwargs)
         fallback_kwargs["use_responses_api"] = False
         fallback_kwargs.pop("output_version", None)
@@ -360,6 +375,8 @@ def _build_openai(provider: ProviderConfig, model: ModelConfig, *, max_retries: 
     instance._harness_supported_input = set(model.input)  # type: ignore[attr-defined]
     if fallback_instance is not None:
         fallback_instance._harness_supported_input = set(model.input)  # type: ignore[attr-defined]
+        fallback_instance._harness_unsupported_params = provider.unsupported_params  # type: ignore[attr-defined]
+        fallback_instance._harness_stateless_responses = False  # type: ignore[attr-defined]
     _stamp_native_tool_search_capability(instance, provider.protocol, model.native_tool_search)
     _inject_model_token_limits(instance, model)
     return instance
@@ -443,6 +460,81 @@ def _mark_api_fallback_result(result: Any) -> Any:
 def _mark_api_fallback_chunk(chunk: Any) -> Any:
     _mark_api_fallback_message(getattr(chunk, "message", None))
     return chunk
+
+
+def _chunk_without_usage(chunk: Any) -> Any:
+    """Drop token usage from a non-final stream chunk.
+
+    OpenAI-compatible streams report a cumulative total, and only the final
+    chunk is supposed to carry it. Gateways that repeat that total on every
+    chunk make ``AIMessageChunk`` addition multiply ``input_tokens`` by the
+    chunk count, and ``response_metadata`` merges sum nested usage integers
+    the same way. Intermediate chunks keep their text and tool calls.
+    """
+    message = getattr(chunk, "message", None)
+    if message is None:
+        return chunk
+    usage = getattr(message, "usage_metadata", None)
+    response_metadata = getattr(message, "response_metadata", None)
+    wire = response_metadata if isinstance(response_metadata, dict) else {}
+    has_wire = bool(wire.get("token_usage") or wire.get("usage"))
+    if not usage and not has_wire:
+        return chunk
+    updates: dict[str, Any] = {}
+    if usage:
+        updates["usage_metadata"] = None
+    if has_wire:
+        cleaned = dict(wire)
+        cleaned.pop("token_usage", None)
+        cleaned.pop("usage", None)
+        updates["response_metadata"] = cleaned
+    if not updates or not hasattr(message, "model_copy"):
+        return chunk
+    new_message = message.model_copy(update=updates)
+    if hasattr(chunk, "model_copy"):
+        return chunk.model_copy(update={"message": new_message})
+    return chunk
+
+
+def _iter_final_chunk_usage(chunks: Iterator[Any]) -> Iterator[Any]:
+    """Yield stream chunks with usage retained only on the last one.
+
+    On a mid-stream error the buffered chunk is flushed with its usage so
+    already-received text is not dropped. That usage is the last cumulative
+    total seen before the failure.
+    """
+    pending: Any | None = None
+    try:
+        for chunk in chunks:
+            if pending is not None:
+                yield _chunk_without_usage(pending)
+            pending = chunk
+        if pending is not None:
+            final = pending
+            pending = None
+            yield final
+    except Exception:
+        if pending is not None:
+            yield pending
+        raise
+
+
+async def _aiter_final_chunk_usage(chunks: AsyncIterator[Any]) -> AsyncIterator[Any]:
+    """Async form of :func:`_iter_final_chunk_usage`."""
+    pending: Any | None = None
+    try:
+        async for chunk in chunks:
+            if pending is not None:
+                yield _chunk_without_usage(pending)
+            pending = chunk
+        if pending is not None:
+            final = pending
+            pending = None
+            yield final
+    except Exception:
+        if pending is not None:
+            yield pending
+        raise
 
 
 def _fallback_model_for(instance: Any, exc: BaseException, kwargs: Mapping[str, Any]) -> Any | None:
@@ -546,7 +638,7 @@ def _attach_reasoning_to_payload(payload: dict[str, Any], source_messages: list[
     return payload
 
 
-def _adapt_codex_instructions(payload: dict[str, Any], source_messages: list[Any]) -> None:
+def _lift_responses_instructions(payload: dict[str, Any], source_messages: list[Any]) -> None:
     """Extract the leading system prompt; retain later instructions in place.
 
     Explicit instructions (including an empty value) take precedence over
@@ -602,6 +694,10 @@ def _get_reasoning_aware_chat_openai(base_cls: type[Any]) -> type[Any]:
 
     No module-level helpers are mutated, so the subclass is safe under
     concurrent use.
+
+    Streaming keeps usage on the final chunk only. Official streams already
+    look like that; gateways that attach a cumulative total to every chunk
+    otherwise inflate token counts when the chunks are added together.
     """
     cached = _REASONING_AWARE_CHAT_OPENAI.get(id(base_cls))
     if cached is not None:
@@ -631,20 +727,22 @@ def _get_reasoning_aware_chat_openai(base_cls: type[Any]) -> type[Any]:
         def _stream(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
             yielded = False
             try:
-                for chunk in super()._stream(*args, **kwargs):
+                for chunk in _iter_final_chunk_usage(super()._stream(*args, **kwargs)):
                     yielded = True
                     yield chunk
             except Exception as exc:
                 fallback = None if yielded else _fallback_model_for(self, exc, kwargs)
                 if fallback is None:
                     raise
+                # Fallback is the same subclass, so its own ``_stream`` keeps
+                # usage on the final chunk as well.
                 for chunk in fallback._stream(*args, **kwargs):
                     yield _mark_api_fallback_chunk(chunk)
 
         async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
             yielded = False
             try:
-                async for chunk in super()._astream(*args, **kwargs):
+                async for chunk in _aiter_final_chunk_usage(super()._astream(*args, **kwargs)):
                     yielded = True
                     yield chunk
             except Exception as exc:
@@ -670,13 +768,24 @@ def _get_reasoning_aware_chat_openai(base_cls: type[Any]) -> type[Any]:
 
         def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict[str, Any]:
             input_ = _sanitize_input_messages(input_)
+            # Drop office/PDF ``file`` blocks before LangChain turns them into
+            # ``file_data`` data URIs. ModelConfig.input has no file modality,
+            # and OpenAI-compatible backends (MiniMax and others) reject the
+            # part. Images stay. Copies only messages that change.
+            input_ = _omit_inline_file_blocks(input_)
             payload: dict[str, Any] = super()._get_request_payload(input_, stop=stop, **kwargs)
-            if getattr(self, "_harness_codex", False):
+            omitted = getattr(self, "_harness_unsupported_params", ())
+            if omitted:
+                _omit_unsupported_params(payload, omitted)
+            if getattr(self, "_harness_stateless_responses", False):
                 source_messages = _source_messages_for_payload(input_, kwargs, self._convert_input)
-                _adapt_codex_instructions(payload, source_messages)
+                _lift_responses_instructions(payload, source_messages)
+                payload["store"] = False
+                payload.pop("previous_response_id", None)
             messages_out = payload.get("messages")
             if not isinstance(messages_out, list):
                 return payload
+            _drop_openai_file_parts(messages_out)
             supported: set[str] = getattr(self, "_harness_supported_input", set()) or {"text", "image"}
             if "image" not in supported:
                 _strip_unsupported_content_types(messages_out)
@@ -694,6 +803,66 @@ def _get_reasoning_aware_chat_openai(base_cls: type[Any]) -> type[Any]:
 # ---------------------------------------------------------------------------
 # Legacy image block sanitization
 # ---------------------------------------------------------------------------
+
+_FILE_BLOCK_TYPES = frozenset({"file", "input_file"})
+_FILE_OMITTED_NOTE = "[file omitted: binary file content was not sent to the model]"
+
+
+def _is_file_block(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") in _FILE_BLOCK_TYPES
+
+
+def _content_without_file_blocks(content: list[Any]) -> str | list[Any] | None:
+    """Return replacement content when *content* embeds a binary file block.
+
+    ``None`` means the list has no file block and should be left unchanged.
+    Text-only leftovers collapse to a string so providers that reject list
+    content still accept the message.
+    """
+    if not any(_is_file_block(block) for block in content):
+        return None
+    kept = [block for block in content if not _is_file_block(block)]
+    if not kept:
+        return _FILE_OMITTED_NOTE
+    if all(isinstance(block, dict) and block.get("type") == "text" for block in kept):
+        text = "\n".join(str(block.get("text") or "") for block in kept if isinstance(block, dict))
+        return f"{text}\n{_FILE_OMITTED_NOTE}".strip() if text else _FILE_OMITTED_NOTE
+    return [*kept, {"type": "text", "text": _FILE_OMITTED_NOTE}]
+
+
+def _omit_inline_file_blocks(input_: Any) -> Any:
+    """Copy messages that carry ``type: file`` blocks, leaving originals intact."""
+    if not isinstance(input_, list):
+        return input_
+    from langchain_core.messages import BaseMessage
+
+    rewritten: list[Any] | None = None
+    for index, msg in enumerate(input_):
+        if not isinstance(msg, BaseMessage):
+            continue
+        content = msg.content
+        if not isinstance(content, list):
+            continue
+        replacement = _content_without_file_blocks(content)
+        if replacement is None:
+            continue
+        if rewritten is None:
+            rewritten = list(input_)
+        rewritten[index] = msg.model_copy(update={"content": replacement})
+    return rewritten if rewritten is not None else input_
+
+
+def _drop_openai_file_parts(messages: list[Any]) -> None:
+    """Remove already-serialized OpenAI file parts from a request payload."""
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        replacement = _content_without_file_blocks(content)
+        if replacement is not None:
+            msg["content"] = replacement
 
 
 def _sanitize_input_messages(input_: Any) -> Any:
@@ -898,6 +1067,8 @@ def _build_anthropic(provider: ProviderConfig, model: ModelConfig, *, max_retrie
     # Enable extended thinking when model.thinking is explicitly True.
     if model.thinking is True:
         kwargs["thinking"] = {"type": "adaptive"}
+    # ChatAnthropic's ``timeout`` (default_request_timeout) is a plain float.
+    kwargs["timeout"] = LLM_HTTP_TIMEOUT.read
     instance_a: BaseChatModel = ChatAnthropic(**kwargs)
     if provider.session_header:
         bind_anthropic_session_header(instance_a, provider.session_header)
@@ -916,13 +1087,19 @@ def _build_bedrock(provider: ProviderConfig, model: ModelConfig, *, max_retries:
 
     # Bedrock auth is typically AWS-credential-driven; api_key/base_url here
     # are accepted for symmetry but not all combinations are meaningful.
+    from botocore.config import Config
+
     kwargs: dict[str, Any] = {"model": model.id}
     if provider.headers:
         kwargs["additional_model_request_fields"] = dict(provider.headers)
+    # botocore (not httpx): mirror the shared LLM timeout policy.
+    config_kwargs: dict[str, Any] = {
+        "connect_timeout": float(LLM_HTTP_TIMEOUT.connect or 5.0),
+        "read_timeout": float(LLM_HTTP_TIMEOUT.read or 600.0),
+    }
     if max_retries is not None:
-        from botocore.config import Config
-
-        kwargs["config"] = Config(retries={"total_max_attempts": max_retries + 1})
+        config_kwargs["retries"] = {"total_max_attempts": max_retries + 1}
+    kwargs["config"] = Config(**config_kwargs)
     instance_b: BaseChatModel = ChatBedrockConverse(**kwargs)
     _inject_model_token_limits(instance_b, model)
     return instance_b

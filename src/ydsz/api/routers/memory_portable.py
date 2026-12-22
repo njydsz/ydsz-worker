@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -227,8 +227,8 @@ async def adopt_agent_memory(
                 tmp_path,
                 target_host,
                 target_namespace=target_namespace,
-                on_conflict=on_conflict,
-                host_rewrite=host_rewrite,
+                on_conflict=cast(Literal["skip", "replace", "raise"], on_conflict),
+                host_rewrite=cast(Literal["keep", "target"], host_rewrite),
                 dry_run=dry_run,
             )
         finally:

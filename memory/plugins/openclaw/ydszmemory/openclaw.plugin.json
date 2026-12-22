@@ -1,4 +1,4 @@
-﻿{
+{
   "id": "ydszmemory",
   "name": "ydszmemory",
   "description": "Pluggable hierarchical memory for OpenClaw — raw events, atom cards, entity pages with FTS5-backed recall.",

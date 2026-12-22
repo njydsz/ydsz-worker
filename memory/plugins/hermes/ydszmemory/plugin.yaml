@@ -1,4 +1,4 @@
-﻿name: ydszmemory
+name: ydszmemory
 version: 0.3.0
 description: "ydszmemory provider for Hermes — SQLite + FTS5 atom/tree/raw recall."
 pip_dependencies:

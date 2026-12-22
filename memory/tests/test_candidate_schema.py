@@ -211,7 +211,7 @@ def test_entity_minimal_no_summary_fields() -> None:
         id="ent-1",
         entity_type="Project",
         canonical_name="Ydsz Memory",
-        aliases=["Ydsz memory", "LCM"],
+        aliases=["ydsz memory", "LCM"],
         atom_count=0,
         created_at=_now(),
     )
@@ -252,13 +252,13 @@ def test_entity_aliases_isolation() -> None:
 
 def test_alias_construction() -> None:
     alias = Alias(
-        alias="Ydsz memory",
+        alias="ydsz memory",
         entity_id="ent-1",
         entity_type="Project",
         created_by="rule",
         created_at=_now(),
     )
-    assert alias.alias == "Ydsz memory"
+    assert alias.alias == "ydsz memory"
     assert alias.created_by == "rule"
 
 

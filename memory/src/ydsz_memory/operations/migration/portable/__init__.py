@@ -13,7 +13,7 @@ Typical usage::
     # List every memory store on this machine that can be migrated
     sources = list_sources()
 
-    # Pack the memory of Ydsz agent my-agent
+    # Pack the memory of ydsz agent my-agent
     summary = pack("agent:my-agent", out="~/my-agent.hmpkg")
 
     # Adopt the package on an OpenClaw host
@@ -32,7 +32,6 @@ from ydsz_memory.operations.migration.portable.models import (
     HOST_DEFAULT_PATHS,
     HOST_KIND_AGENT,
     HOST_KIND_HERMES,
-    HOST_KIND_ydszmemory,
     HOST_KIND_OPENCLAW,
     HOST_KIND_UNKNOWN,
     HOST_KINDS,
@@ -42,6 +41,7 @@ from ydsz_memory.operations.migration.portable.models import (
     AdoptSummary,
     DoctorCheckResult,
     DoctorReport,
+    HOST_KIND_ydszmemory,
     PackSummary,
     SourceInfo,
 )

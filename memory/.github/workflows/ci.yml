@@ -1,0 +1,70 @@
+name: CI
+
+# Pull requests only. GitHub runs PR checks on the merge result, so a push
+# build on main would re-test content that the release / feature PR already
+# proved green.
+on:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: "Python ${{ matrix.python-version }}"
+    runs-on: ubuntu-latest
+    # Post-release main → develop sync PRs carry main's already-tested tree.
+    if: ${{ !startsWith(github.head_ref, 'chore/sync-develop-after-') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ydsz_test
+          POSTGRES_PASSWORD: ydsz_test
+          POSTGRES_DB: ydsz_memory_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ydsz_test -d ydsz_memory_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_POSTGRES_DSN: postgresql://ydsz_test:ydsz_test@localhost:5432/ydsz_memory_test
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: make install
+
+      - name: Lint
+        run: make lint
+
+      - name: Type check
+        run: make typecheck
+
+      - name: Test
+        run: make test
+
+      - name: Test terminal installers
+        run: uv run --no-sync pytest -o addopts= -q plugins/harness/tests
+
+      - name: Test persistent Chroma with SQLite and PostgreSQL
+        run: uv run --locked --extra chroma pytest -q tests/test_managed_embeddings.py
+
+      - name: Test real Harness background review
+        run: |
+          # Pin the host containing the asynchronous review scheduler (Harness #110).
+          uv pip install "ydsz-harness @ git+https://github.com/TencentCloud/ydsz-harness.git@84c19536dec83a5d36e3c17a18f2df8f71c0f65e"
+          uv run --no-sync python -c "from ydsz_harness.middleware.memory import MemoryMiddleware"
+          uv run --no-sync pytest tests/test_backend_parity.py -k HarnessManualReview -q -rs

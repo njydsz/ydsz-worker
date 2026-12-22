@@ -234,18 +234,21 @@ class TestConnect:
         assert data["tables"]["raw_events"] is True
         assert data["tables"]["atoms"] is True
 
-    def test_connect_db_not_found(self, client: TestClient) -> None:
+    def test_connect_db_not_found(self, client: TestClient, tmp_path: Path) -> None:
+        missing = tmp_path / "missing" / "memory.sqlite"
         res = client.get(
             "/api/connect",
             params={
-                "db_path": "/nonexistent/path/memory.sqlite",
+                "db_path": str(missing),
                 "namespace": "test",
             },
         )
         assert res.status_code == 404
-        # The server returns a user-facing Chinese message; assert on the
-        # stable path fragment rather than the wording.
-        assert "/nonexistent/path/memory.sqlite" in res.json()["detail"]
+        # The server returns a user-facing Chinese message and may re-anchor
+        # the absolute path under the active drive; compare path separators
+        # portably instead of a POSIX literal.
+        detail = res.json()["detail"].replace("\\", "/")
+        assert "missing/memory.sqlite" in detail
 
 
 # ---------------------------------------------------------------------------

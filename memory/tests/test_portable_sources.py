@@ -11,14 +11,14 @@ from ydsz_memory.operations.migration.portable.sources import list_sources
 @pytest.fixture()
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     def expanduser(path: Path) -> Path:
-        text = str(path)
-        return tmp_path / text[2:] if text.startswith("~/") else path
+        parts = path.parts
+        return tmp_path.joinpath(*parts[1:]) if parts and parts[0] == "~" else path
 
     monkeypatch.setattr(Path, "expanduser", expanduser)
     return tmp_path
 
 
-@pytest.mark.parametrize("location", [".Ydsz/agents", ".ydsz-harness"])
+@pytest.mark.parametrize("location", [".ydsz/agents", ".ydsz-harness"])
 def test_list_sources_discovers_agent_stores(isolated_home: Path, location: str) -> None:
     db_path = isolated_home / location / "demo" / "memory.sqlite"
     db_path.parent.mkdir(parents=True)

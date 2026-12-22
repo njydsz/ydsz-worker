@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import pytest
@@ -13,6 +14,12 @@ from ydsz_browser.install import (
     install_chromium_stream,
 )
 from ydsz_browser.playwright_download import DownloadCandidate
+
+# Linux-only: apt/dnf/yum dependency bootstrapping has no Windows equivalent.
+posix_only = pytest.mark.skipif(
+    os.name != "posix", reason="Linux package manager flows"
+)
+pytestmark = posix_only
 
 
 @pytest.fixture(autouse=True)

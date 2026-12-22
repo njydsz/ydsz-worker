@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import os
 import pytest
 
 from ydsz_harness.backends.workspace import BackendWorkspace
@@ -196,6 +197,8 @@ class TestSkillCatalog:
 
         assert rows[0]["name"] == "pdf-reader"
         assert rows[0]["display_name"] == "PDF Reader"
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
 
     async def test_absolute_skills_dir_outside_workspace(self, tmp_path: Path) -> None:
         """Host-absolute skills_dir entries must stay listable (not rewritten relative)."""

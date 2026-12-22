@@ -1,4 +1,4 @@
-﻿// Chat slash command: `/ydszmemory <sub>` in a chat session.
+// Chat slash command: `/ydszmemory <sub>` in a chat session.
 //
 // The manifest's `commandAliases` entry only participates in *CLI* routing
 // (and plugin listings) — OpenClaw's chat pipeline dispatches slash

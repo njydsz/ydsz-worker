@@ -1,4 +1,4 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { registerydszmemoryCli, renderSearchResults, renderShowResult, renderStatus } from "./cli.ts";

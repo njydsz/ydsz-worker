@@ -7,7 +7,10 @@ finnie live test suite.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+import pytest
 
 from ydsz_browser.actions.capture import _resolve_path
 from ydsz_browser.settings import YdszBrowserSettings
@@ -39,6 +42,7 @@ def test_relative_path_resolves_under_screenshots_dir(tmp_path: Path):
     assert (tmp_path / "daily").exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX HOME expansion")
 def test_user_home_is_expanded(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     p = _resolve_path("~/myshot.png", _cfg(tmp_path / "ignored"))

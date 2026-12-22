@@ -1,4 +1,4 @@
-﻿// ydszmemory — OpenClaw native memory plugin entry.
+// ydszmemory — OpenClaw native memory plugin entry.
 //
 // kind: "memory" — occupies `plugins.slots.memory` exclusively (D3
 // Replace mode of the host memory design, locked 2026-06-04).

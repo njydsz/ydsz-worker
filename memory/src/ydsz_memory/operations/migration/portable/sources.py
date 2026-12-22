@@ -15,8 +15,8 @@ from typing import Any
 from ydsz_memory.operations.migration.portable.models import (
     HOST_KIND_AGENT,
     HOST_KIND_HERMES,
-    HOST_KIND_ydszmemory,
     HOST_SCAN_PATTERNS,
+    HOST_KIND_ydszmemory,
     SourceInfo,
 )
 
@@ -82,7 +82,7 @@ def configured_openclaw_db_path(config_path: Path | None = None) -> str | None:
 def _infer_agent_name(db_path: Path, host_kind: str) -> str:
     """Infer the agent/host name from the db path."""
     if host_kind == HOST_KIND_AGENT:
-        # ~/.Ydsz/agents/<NAME>/memory.sqlite or ~/.ydsz-harness/<NAME>/memory.sqlite
+        # ~/.ydsz/agents/<NAME>/memory.sqlite or ~/.ydsz-harness/<NAME>/memory.sqlite
         return db_path.parent.name
     if host_kind == HOST_KIND_HERMES:
         return "hermes"

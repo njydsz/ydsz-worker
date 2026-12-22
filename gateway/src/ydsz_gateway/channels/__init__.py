@@ -20,6 +20,8 @@ _CHANNEL_MAP: dict[str, str] = {
     "xiaoyi": "ydsz_gateway.channels.xiaoyi",
     "mqtt": "ydsz_gateway.channels.mqtt",
     "telegram": "ydsz_gateway.channels.telegram",
+    "slack": "ydsz_gateway.channels.slack",
+    "whatsapp": "ydsz_gateway.channels.whatsapp",
 }
 
 
@@ -40,6 +42,8 @@ class ChannelKind(StrEnum):
     XIAOYI = "xiaoyi"
     MQTT = "mqtt"
     TELEGRAM = "telegram"
+    SLACK = "slack"
+    WHATSAPP = "whatsapp"
 
 
 #: All channel kinds that :class:`~ydsz_gateway.manager.ChannelManager` can build.
@@ -56,6 +60,8 @@ _CLASS_NAMES: dict[str, str] = {
     "xiaoyi": "XiaoyiChannel",
     "mqtt": "MQTTChannel",
     "telegram": "TelegramChannel",
+    "slack": "SlackChannel",
+    "whatsapp": "WhatsAppChannel",
 }
 
 

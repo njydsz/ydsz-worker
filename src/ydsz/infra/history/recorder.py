@@ -223,6 +223,9 @@ class RecordingTracker(TurnHistoryTracker):
             elif isinstance(args, dict):
                 call["args"] = args
         elif kind == "tool_result":
+            from ydsz.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("tool_calls_total")
             raw = chunk.get("messages")
             wires: list[dict[str, Any]] = []
             if isinstance(raw, list):

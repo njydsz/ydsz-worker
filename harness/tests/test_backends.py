@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import logging
 import sys
 from pathlib import Path
@@ -12,8 +13,12 @@ from deepagents.middleware.filesystem import supports_execution
 
 from ydsz_harness.backends import (
     DEFAULT_BACKEND_SPEC,
+    EXECUTION_BACKEND_TYPES,
     MountedCompositeBackend,
+    destroy_persistent_sandbox,
     resolve_backend,
+    spec_has_ephemeral_sandbox,
+    spec_has_remote_sandbox,
     spec_supports_execution,
 )
 from ydsz_harness.backends.workspace import BackendWorkspace
@@ -32,6 +37,8 @@ class TestDefaultSpec:
         backend = resolve_backend(None)
         assert isinstance(backend, LocalShellBackend)
 
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
+
     def test_none_with_workspace_scopes_artifacts(self, tmp_path: Path) -> None:
         backend = resolve_backend(None, workspace_dir=tmp_path)
         assert isinstance(backend, MountedCompositeBackend)
@@ -39,6 +46,8 @@ class TestDefaultSpec:
         assert isinstance(backend.default, LocalShellBackend)
         assert str(backend.cwd) == "/"
         assert supports_execution(backend)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
 
     def test_host_root_spec_with_workspace_scopes_artifacts(self, tmp_path: Path) -> None:
         backend = resolve_backend(dict(DEFAULT_BACKEND_SPEC), workspace_dir=tmp_path)
@@ -49,6 +58,8 @@ class TestDefaultSpec:
         result = backend.write(str(history), "context summary")
         assert result.error is None
         assert history.read_text(encoding="utf-8") == "context summary"
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
 
     def test_system_files_path_scopes_artifacts_under_prefix(self, tmp_path: Path) -> None:
         backend = resolve_backend(
@@ -267,6 +278,8 @@ class TestComposite:
         routes = backend.routes  # type: ignore[attr-defined]
         assert isinstance(routes["/workspace/"], FilesystemBackend)
 
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
+
     def test_composite_with_workspace_defaults_artifacts_root(self, tmp_path: Path) -> None:
         from deepagents.backends import LocalShellBackend
 
@@ -398,3 +411,95 @@ class TestRemoteBackendsImportError:
         )
         assert isinstance(backend, PostgresBackend)
         assert backend._config.host == "127.0.0.1"
+
+
+class TestSandboxSpecHelpers:
+    def test_execution_backend_types_and_include_routes(self) -> None:
+        assert "e2b_compat" in EXECUTION_BACKEND_TYPES
+        assert spec_supports_execution("e2b_compat") is True
+        composite = {
+            "type": "composite",
+            "default": {"type": "filesystem", "virtual_mode": True},
+            "routes": {"/remote": {"type": "e2b_compat"}},
+        }
+        assert spec_supports_execution(composite) is False
+        assert spec_supports_execution(composite, include_routes=True) is True
+
+    def test_spec_has_ephemeral_and_remote_sandbox(self) -> None:
+        assert spec_has_ephemeral_sandbox("opensandbox") is True
+        assert spec_has_ephemeral_sandbox("e2b_compat") is True
+        assert spec_has_ephemeral_sandbox({"type": "e2b_compat", "lifecycle": "ephemeral"}) is True
+        assert spec_has_ephemeral_sandbox({"type": "e2b_compat", "lifecycle": "persistent"}) is False
+        assert spec_has_ephemeral_sandbox({"type": "cubesandbox"}) is False
+        assert (
+            spec_has_ephemeral_sandbox(
+                {
+                    "type": "composite",
+                    "default": {"type": "filesystem"},
+                    "routes": {"/sbx": {"type": "e2b_compat"}},
+                }
+            )
+            is True
+        )
+
+        assert spec_has_remote_sandbox("filesystem") is False
+        assert spec_has_remote_sandbox("opensandbox") is True
+        assert spec_has_remote_sandbox("cubesandbox") is True
+        assert spec_has_remote_sandbox({"type": "e2b_compat", "lifecycle": "persistent"}) is True
+        assert (
+            spec_has_remote_sandbox(
+                {
+                    "type": "composite",
+                    "default": {"type": "filesystem"},
+                    "routes": {"/cube": {"type": "cubesandbox"}},
+                }
+            )
+            is True
+        )
+
+    def test_destroy_persistent_sandbox_filters_scopes_and_walks_composite(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ydsz_harness import backends
+
+        destroyed_e2b: list[dict[str, object]] = []
+        destroyed_cube: list[dict[str, object]] = []
+
+        def _fake_destroy_e2b(spec: dict[str, object]) -> bool:
+            destroyed_e2b.append(spec)
+            return True
+
+        def _fake_destroy_cube(spec: dict[str, object]) -> bool:
+            destroyed_cube.append(spec)
+            return True
+
+        monkeypatch.setattr(backends, "destroy_e2b_compat_sandbox", _fake_destroy_e2b)
+        monkeypatch.setattr(backends, "destroy_cube_sandbox", _fake_destroy_cube)
+
+        assert destroy_persistent_sandbox({"type": "e2b_compat", "lifecycle": "ephemeral"}, scopes=("agent",)) == 0
+        assert (
+            destroy_persistent_sandbox(
+                {"type": "e2b_compat", "lifecycle": "persistent", "ydsz_scope": "user"},
+                scopes=("agent",),
+            )
+            == 0
+        )
+        assert (
+            destroy_persistent_sandbox(
+                {"type": "e2b_compat", "lifecycle": "persistent", "ydsz_scope": "agent"},
+                scopes=("agent",),
+            )
+            == 1
+        )
+        composite = {
+            "type": "composite",
+            "default": {"type": "e2b_compat", "lifecycle": "persistent", "ydsz_scope": "agent"},
+            "routes": {
+                "/user": {"type": "e2b_compat", "lifecycle": "persistent", "ydsz_scope": "user"},
+                "/cube": {"type": "cubesandbox", "ydsz_scope": "agent"},
+                "/cube-user": {"type": "cubesandbox", "ydsz_scope": "user"},
+            },
+        }
+        assert destroy_persistent_sandbox(composite, scopes=("agent",)) == 2
+        assert len(destroyed_e2b) == 2
+        assert len(destroyed_cube) == 1

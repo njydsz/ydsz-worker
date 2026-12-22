@@ -19,7 +19,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ydsz_memory.domain.retention import is_runtime_error
-from ydsz_memory.pipeline.recall.parser import ParsedQuery
+from ydsz_memory.pipeline.recall.fields import FieldLookup, field_lookup
+from ydsz_memory.pipeline.recall.parser import ParsedQuery, tokenize_text, topic_terms
 from ydsz_memory.pipeline.recall.rerank import (
     RerankCandidate,
     from_atom,
@@ -33,9 +34,11 @@ from ydsz_memory.pipeline.recall.timeout import (
     DEFAULT_RAW_BUDGET_MS,
     Stopwatch,
     TimeoutExceededError,
+    vector_with_deadline,
     with_deadline,
 )
-from ydsz_memory.storage.driver_errors import DRIVER_ERRORS, VECTOR_ERRORS
+from ydsz_memory.storage.driver_errors import DRIVER_ERRORS, vector_errors
+from ydsz_memory.storage.vector.managed import revision
 from ydsz_memory.types import AtomCard, Episode, RawEvent
 
 if TYPE_CHECKING:
@@ -54,6 +57,7 @@ def gather_candidates(
     sw: Stopwatch | None = None,
     entity_anchor_ids: Sequence[str] = (),
     manual_context: dict[str, str] | None = None,
+    min_token_coverage: float = 0.0,
 ) -> list[RerankCandidate]:
     """Run each enabled source, collect ``RerankCandidate``s.
 
@@ -79,6 +83,39 @@ def gather_candidates(
     manual_policy = manual_recall_policy(memory)
     raw_seen_ids: set[str] = set(manual_policy.get("demoted_raw_ids", []))
     seen_atom_ids: set[str] = set()
+    query_terms = frozenset(tokenize_text(parsed.text)) if min_token_coverage > 0 else frozenset()
+    # For one resolved owner, the router already matched its name or alias.
+    # Its facts still need to match the rest of the question. Raw and
+    # cross-owner candidates must match against the full query.
+    owner = entity_anchor_ids[0] if len(entity_anchor_ids) == 1 else None
+    owner_terms = (
+        frozenset(tokenize_text(parsed.topic))
+        if query_terms and owner is not None and parsed.topic is not None
+        else query_terms
+    )
+
+    def admit(candidate: RerankCandidate, *, semantic: bool = False) -> bool:
+        if min_token_coverage > 0 and not semantic:
+            terms = owner_terms if owner is not None and candidate.entity_id == owner else query_terms
+            if not candidate.text.strip():
+                return False
+            if terms and len(terms.intersection(tokenize_text(candidate.text))) / len(terms) < min_token_coverage:
+                return False
+        out.append(candidate)
+        return True
+
+    def add_atoms(atoms: Sequence[AtomCard], rank_offset: int, *, semantic: bool = False) -> None:
+        for idx, atom in enumerate(atoms, start=rank_offset):
+            if atom.id in seen_atom_ids:
+                continue
+            # Hidden manual duplicates also hide their evidence. An atom
+            # rejected only by coverage leaves its original evidence eligible.
+            if duplicates_manual_context(atom, manual_policy, manual_context) or admit(
+                from_atom(atom, rank_index=idx), semantic=semantic
+            ):
+                seen_atom_ids.add(atom.id)
+                raw_seen_ids.add(atom.quote_event_id)
+                raw_seen_ids.update(atom.raw_event_ids)
 
     for source in sources:
         if stopwatch.expired:
@@ -98,17 +135,7 @@ def gather_candidates(
             except DRIVER_ERRORS:
                 _log.warning("recall atom gather failed", exc_info=True)
                 continue
-            for idx, atom in enumerate(atoms):
-                if duplicates_manual_context(atom, manual_policy, manual_context):
-                    raw_seen_ids.update(atom.raw_event_ids)
-                    raw_seen_ids.add(atom.quote_event_id)
-                    continue
-                if atom.id in seen_atom_ids:
-                    continue
-                seen_atom_ids.add(atom.id)
-                out.append(from_atom(atom, rank_index=idx))
-                raw_seen_ids.add(atom.quote_event_id)
-                raw_seen_ids.update(atom.raw_event_ids)
+            add_atoms(atoms, rank_offset=0)
             stopwatch.split("atom")
             continue
 
@@ -134,8 +161,9 @@ def gather_candidates(
                     break
                 if event.id in raw_seen_ids:
                     continue  # already covered by an accepted atom
-                out.append(from_raw(event, rank_index=kept))
-                kept += 1
+                candidate = from_raw(event, rank_index=kept)
+                if candidate.text and admit(candidate):
+                    kept += 1
             stopwatch.split("raw")
             continue
 
@@ -161,7 +189,7 @@ def gather_candidates(
                     continue
                 if page.entity_id in {c.entity_id for c in out}:
                     continue  # entity already represented by an atom hit
-                out.append(from_page_headline(page, rank_index=idx))
+                admit(from_page_headline(page, rank_index=idx))
             stopwatch.split("page_headline")
             continue
 
@@ -169,11 +197,11 @@ def gather_candidates(
             # Vector semantic search (optional enhancement layer).
             # Requires Memory to be configured with vector_index and
             # embedding_provider.
-            vector_budget = min(DEFAULT_ATOM_BUDGET_MS, max(1, stopwatch.remaining_ms))
+            managed = memory.managed_embedding
+            vector_budget = min(managed.query_budget_ms if managed else DEFAULT_ATOM_BUDGET_MS, stopwatch.remaining_ms)
             try:
-                vector_atoms = with_deadline(
-                    lambda: _gather_vector_atoms(memory, parsed, limit=per_source_limit),
-                    stage="vector",
+                vector_atoms = vector_with_deadline(
+                    lambda: _gather_vector_atoms(memory, parsed, limit=per_source_limit, anchor_ids=entity_anchor_ids),
                     budget_ms=vector_budget,
                 )
             except TimeoutExceededError:
@@ -182,20 +210,7 @@ def gather_candidates(
             except DRIVER_ERRORS:
                 _log.warning("recall vector gather failed", exc_info=True)
                 continue
-            for idx, atom in enumerate(vector_atoms):
-                if duplicates_manual_context(atom, manual_policy, manual_context):
-                    raw_seen_ids.update(atom.raw_event_ids)
-                    raw_seen_ids.add(atom.quote_event_id)
-                    continue
-                if atom.id in seen_atom_ids:
-                    continue  # already matched by FTS, skip duplicate
-                seen_atom_ids.add(atom.id)
-                # Vector hits get rank_index starting at per_source_limit,
-                # to avoid colliding with FTS atoms' rank_index (FTS has
-                # higher priority).
-                out.append(from_atom(atom, rank_index=per_source_limit + idx))
-                raw_seen_ids.add(atom.quote_event_id)
-                raw_seen_ids.update(atom.raw_event_ids)
+            add_atoms(vector_atoms, rank_offset=per_source_limit, semantic=managed is not None)
             stopwatch.split("vector")
             continue
 
@@ -219,7 +234,8 @@ def gather_candidates(
                 if ep.id in seen_ep_ids:
                     continue
                 seen_ep_ids.add(ep.id)
-                out.append(from_episode(ep, rank_index=idx))
+                if not admit(from_episode(ep, rank_index=idx)):
+                    continue
                 # Mark covered raw events so the raw source doesn't
                 # double-up on the same quote.
                 raw_seen_ids.add(ep.quote_event_id)
@@ -245,83 +261,72 @@ def _gather_atoms(
     limit: int,
     anchor_ids: Sequence[str] = (),
 ) -> list[AtomCard]:
-    """Pick the right atom-search variant based on parsed hints.
-
-    Order of preference:
-    1. ``anchor_ids`` set → fetch the most recent atoms for those
-       entities directly (no FTS). Critical for co-reference queries
-       like "那个项目最近怎么样" where the surface text has no
-       searchable token for the entity.
-    2. Time window present → ``search_atoms_by_time_range``
-       (entity_id used as additional filter if exactly one anchor).
-    3. Otherwise → per-token FTS, merged + deduped by atom id.
-
-    Anchor + time window: combine — fetch each anchor's atoms inside
-    the time window and merge.
-
-    The per-token approach avoids SQLite FTS5's phrase-match trap:
-    the M2.9 ``search_atoms`` wraps the whole query in quotes which
-    only matches exact phrases, useless for natural-language queries
-    like "Hermes 现在怎么样". By splitting into the parser's already-
-    extracted word tokens we get OR-style matching at the cost of a
-    few extra cheap SQLite calls — well within the per-source 50ms
-    budget.
-    """
-    if anchor_ids:
-        out: dict[str, AtomCard] = {}
-        if parsed.time_window is not None:
-            for eid in anchor_ids:
-                for atom in memory.search_atoms_by_time_range(
-                    start=parsed.time_window.start,
-                    end=parsed.time_window.end,
-                    entity_id=eid,
-                    limit=limit,
-                ):
-                    out.setdefault(atom.id, atom)
-        else:
-            for eid in anchor_ids:
-                for atom in memory.list_atoms(entity_id=eid, limit=limit):
-                    out.setdefault(atom.id, atom)
-        # Mix in topical hits as well so anchor-narrowed recall isn't
-        # blind to other useful matches (e.g. when anchors come from
-        # a stale stack but the query still has good FTS tokens).
-        for atom in _per_token_atom_search(memory, parsed, limit=limit):
-            out.setdefault(atom.id, atom)
-        return list(out.values())[:limit]
-
-    if parsed.time_window is not None:
-        return memory.search_atoms_by_time_range(
-            start=parsed.time_window.start,
-            end=parsed.time_window.end,
-            limit=limit,
-        )
-    return _per_token_atom_search(memory, parsed, limit=limit)
+    """Score topical matches before truncating the entity and global pools."""
+    topic = parsed.topic if parsed.topic is not None else parsed.text
+    lookup = field_lookup(topic)
+    terms = topic_terms(parsed)
+    if lookup:
+        terms = lookup.expand(topic, terms)
+    start = parsed.time_window.start if parsed.time_window else None
+    end = parsed.time_window.end if parsed.time_window else None
+    if not terms:
+        if not anchor_ids and not parsed.time_window:
+            return []
+        return memory.search_atom_terms((), entity_ids=anchor_ids, start=start, end=end, limit=limit)
+    global_hits = memory.search_atom_terms(terms, start=start, end=end, limit=limit)
+    if not anchor_ids:
+        return [atom for atom in global_hits if not lookup or lookup.evidence(atom.assertion)]
+    local_hits = memory.search_atom_terms(terms, entity_ids=anchor_ids, start=start, end=end, limit=limit)
+    allowed = _scoped_atom_ids(memory, [*global_hits, *local_hits], anchor_ids, lookup)
+    eligible = [atom for atom in global_hits if atom.id in allowed]
+    local_hits = [atom for atom in local_hits if atom.id in allowed]
+    # Equal source weights. A candidate retrieved through both paths gets
+    # both contributions; either path can contribute an older fact.
+    scores: dict[str, float] = {}
+    atoms: dict[str, AtomCard] = {}
+    for hits in (eligible, local_hits):
+        for rank, atom in enumerate(hits, 1):
+            atoms[atom.id] = atom
+            scores[atom.id] = scores.get(atom.id, 0.0) + 1.0 / (60 + rank)
+    return [atoms[aid] for aid in sorted(scores, key=lambda aid: -scores[aid])[:limit]]
 
 
-def _per_token_atom_search(
+def _scoped_atom_ids(
     memory: Memory,
-    parsed: ParsedQuery,
-    *,
-    limit: int,
-) -> list[AtomCard]:
-    """Run :meth:`Memory.search_atoms` once per token and merge results."""
-    seen: dict[str, tuple[int, int, AtomCard]] = {}  # atom_id -> (token_idx, atom_idx, atom)
-    tokens = parsed.raw_tokens or (parsed.text,)
-    for token_idx, token in enumerate(tokens):
-        if not token.strip():
+    hits: Sequence[AtomCard],
+    anchor_ids: Sequence[str],
+    lookup: FieldLookup | None,
+) -> set[str]:
+    from ydsz_memory.domain.alias import normalize_alias
+    from ydsz_memory.pipeline.recall.names import mention_owners, mentions
+
+    allowed: set[str] = set()
+    inspect: dict[str, tuple[bool, list[str]]] = {}
+    for aid, atom in {a.id: a for a in hits}.items():
+        local = atom.entity_id in anchor_ids
+        if local and not lookup:
+            allowed.add(aid)
             continue
-        try:
-            atoms = memory.search_atoms(token, limit=limit * 2)
-        except DRIVER_ERRORS as exc:
-            _log.warning("recall atom search failed for token %r: %s", token, exc, exc_info=True)
+        evidence = lookup.evidence(atom.assertion) if lookup else (atom.assertion + " / " + atom.verbatim_quote,)
+        if evidence:
+            inspect[aid] = (local, [normalize_alias(clause) for clause in evidence])
+
+    if not inspect:
+        return allowed
+    owners = mention_owners(memory, [c for _, clauses in inspect.values() for c in clauses])
+    anchor_types = set()
+    if lookup and any(e.id not in anchor_ids for matches in owners.values() for e in matches):
+        anchor_types = {entity.entity_type for eid in anchor_ids if (entity := memory.get_entity(eid)) is not None}
+
+    for aid, (local, clauses) in inspect.items():
+        names = [name for clause in clauses for _, _, name in mentions(clause, owners)]
+        if anchor_types and any(
+            e.entity_type in anchor_types and e.id not in anchor_ids for name in names for e in owners[name]
+        ):
             continue
-        for atom_idx, atom in enumerate(atoms):
-            if atom.id not in seen:
-                seen[atom.id] = (token_idx, atom_idx, atom)
-    # Lower (token_idx, atom_idx) is better — ranks tokens that appear
-    # earlier higher, which roughly maps to "more specific match".
-    ranked = sorted(seen.values(), key=lambda kv: (kv[0], kv[1]))
-    return [item[2] for item in ranked[:limit]]
+        if local or any(len(owners[name]) == 1 and owners[name][0].id in anchor_ids for name in names):
+            allowed.add(aid)
+    return allowed
 
 
 def _per_token_raw_search(
@@ -330,7 +335,7 @@ def _per_token_raw_search(
     *,
     limit: int,
 ) -> list[RawEvent]:
-    """Same approach as :func:`_per_token_atom_search` but for raw events."""
+    """Merge per-token raw-event hits in query order and deduplicate by event ID."""
     seen: dict[str, tuple[int, int, RawEvent]] = {}
     tokens = parsed.raw_tokens or (parsed.text,)
     for token_idx, token in enumerate(tokens):
@@ -402,6 +407,7 @@ def _gather_vector_atoms(
     parsed: ParsedQuery,
     *,
     limit: int,
+    anchor_ids: Sequence[str] = (),
 ) -> list[AtomCard]:
     """Recall AtomCards via vector semantic search.
 
@@ -422,25 +428,45 @@ def _gather_vector_atoms(
 
     try:
         query_vec = embedding_provider.embed(parsed.text)
-    except VECTOR_ERRORS:
+    except vector_errors():
         _log.warning("recall vector embed failed", exc_info=True)
         return []
 
     try:
-        atom_ids = vector_index.search(query_vec, limit=limit)
-    except VECTOR_ERRORS:
+        managed = memory.managed_embedding
+        if managed is not None:
+            hits = managed.index.semantic_hits(query_vec, limit, managed.min_similarity)
+        else:
+            hits = [(key, "") for key in vector_index.search(query_vec, limit=limit)]
+    except vector_errors():
         _log.warning("recall vector search failed", exc_info=True)
         return []
 
     atoms: list[AtomCard] = []
-    for atom_id in atom_ids:
+    window = parsed.time_window
+    for atom_id, digest in hits:
         try:
             atom = memory.get_atom(atom_id)
-            if atom is not None:
-                atoms.append(atom)
+            if atom is None or atom.deprecated_at is not None:
+                continue
+            if managed and digest != revision(atom.assertion):
+                continue
+            if anchor_ids and atom.entity_id not in anchor_ids:
+                continue
+            if window and (
+                (window.start and atom.occurred_at < window.start) or (window.end and atom.occurred_at >= window.end)
+            ):
+                continue
+            atoms.append(atom)
         except DRIVER_ERRORS:
             _log.warning("recall vector atom fetch failed for %r", atom_id, exc_info=True)
             continue
+    lookup = field_lookup(parsed.topic if parsed.topic is not None else parsed.text)
+    if lookup and atoms:
+        if not anchor_ids:
+            return [atom for atom in atoms if lookup.evidence(atom.assertion)]
+        allowed = _scoped_atom_ids(memory, atoms, anchor_ids, lookup)
+        return [atom for atom in atoms if atom.id in allowed]
     return atoms
 
 

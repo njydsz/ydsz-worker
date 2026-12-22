@@ -1,4 +1,4 @@
-﻿# Activate ydszmemory
+# Activate ydszmemory
 
 Run `hermes memory setup` and select `ydszmemory`, then `hermes gateway restart`.
 Verify loading with `hermes memory status` and search a phrase from a test conversation using

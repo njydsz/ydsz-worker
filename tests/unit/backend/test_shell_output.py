@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from ydsz_harness.backends.local_shell import HarnessLocalShellBackend
 
 from ydsz.infra.backend.shell_output import (
@@ -78,6 +79,11 @@ def test_install_is_idempotent_and_leaves_stdlib() -> None:
     first = local_shell.subprocess
     install_shell_output_decoding()
     assert local_shell.subprocess is first
+    if hasattr(local_shell, "decode_child_output"):
+        # upstream harness decodes child output itself; the host patch must not
+        # wrap the module a second time.
+        assert not isinstance(first, _ShellSubprocess)
+        return
     assert isinstance(first, _ShellSubprocess)
     assert isinstance(bwrap_shell.subprocess, _ShellSubprocess)
     assert subprocess.Popen is not first.run
@@ -127,6 +133,8 @@ def test_execute_decodes_utf8_and_gbk(tmp_path: Path) -> None:
 def test_bwrap_module_run_uses_the_same_decoder() -> None:
     import ydsz_harness.backends.bwrap_shell as bwrap_shell
 
+    if hasattr(bwrap_shell, "decode_child_output"):
+        pytest.skip("harness decodes child output natively; no wrapper to exercise")
     install_shell_output_decoding()
     result = bwrap_shell.subprocess.run(
         [sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes([0x81, 0x40]))"],

@@ -331,7 +331,8 @@ def _default_db_path(namespace: str) -> Path:
     Honours ``$ydszmemory_HOME`` if set (M5 export/import use this
     same env var), else falls back to ``~/.ydszmemory/<ns>/memory.sqlite``.
     """
-    home = os.environ.get("ydszmemory_HOME")
+    # Legacy lowercase name kept for compatibility with the ydsz fork rename.
+    home = os.environ.get("ydszmemory_HOME")  # noqa: SIM112
     base = Path(home) if home else Path.home() / ".ydszmemory"
     return base / namespace / "memory.sqlite"
 

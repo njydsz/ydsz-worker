@@ -38,7 +38,7 @@ def _resolve_db_path(host_kind: str, namespace: str) -> Path:
         name = namespace.rstrip("_")
         if name.startswith("agent_"):
             name = name[len("agent_") :]
-        return Path(f"~/.Ydsz/agents/{name}/memory.sqlite").expanduser()
+        return Path(f"~/.ydsz/agents/{name}/memory.sqlite").expanduser()
 
     return Path(f"~/.ydszmemory/{namespace}/memory.sqlite").expanduser()
 

@@ -157,17 +157,19 @@ html[data-theme="light"] {
   --fn-card-shadow-normal: 0 1px 3px rgba(0, 0, 0, 0.04);
   --fn-card-radius: 12px;
 
-  /* ---- Sidebar (Receipt dark rail: #1B2030, always dark in both modes) ---- */
+  /* ---- Sidebar (light rail in light mode; dark rail in dark mode) ---- */
   --fn-sidebar-width: 240px;
-  --fn-sidebar-bg: #1b2030;
-  --fn-sidebar-border: rgba(255, 255, 255, 0.08);
-  --fn-sidebar-item-hover: #232a3d;
-  --fn-sidebar-item-active-bg: #e2472e;
-  --fn-sidebar-item-active: rgba(226, 71, 46, 0.14);
-  --fn-sidebar-item-active-text: #ffffff;
-  --fn-sidebar-group-text: #6e7788;
-  --fn-sidebar-text: #aeb6c6;
-  --fn-sidebar-icon: #9aa3b5;
+  --fn-sidebar-bg: #ffffff;
+  --fn-sidebar-border: var(--fn-border-primary);
+  --fn-sidebar-item-hover: var(--fn-fill-hover);
+  --fn-sidebar-item-active-bg: var(--fn-color-brand-light);
+  --fn-sidebar-item-active: var(--fn-color-brand-bg);
+  --fn-sidebar-item-active-text: var(--fn-text-brand);
+  --fn-sidebar-group-text: var(--fn-text-tertiary);
+  --fn-sidebar-text: var(--fn-text-secondary);
+  --fn-sidebar-icon: var(--fn-text-tertiary);
+  --fn-sidebar-title-text: var(--fn-text-primary);
+  --fn-sidebar-hover-text: var(--fn-text-primary);
 
   /* ---- Header ---- */
   --fn-header-height: 56px;
@@ -354,6 +356,8 @@ html[data-theme="dark"] {
   --fn-sidebar-group-text: #6e7788;
   --fn-sidebar-text: #aeb6c6;
   --fn-sidebar-icon: #9aa3b5;
+  --fn-sidebar-title-text: #ffffff;
+  --fn-sidebar-hover-text: #ffffff;
 
   /* ---- Header ---- */
   --fn-header-height: 56px;

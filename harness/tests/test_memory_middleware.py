@@ -87,7 +87,7 @@ class TestMemoryMiddleware:
         user_msg = HumanMessage(content="记住: 排障时先检查服务状态。")
         failure = AIMessage(
             content="Model call failed after 3 attempts with AuthenticationError: 401 token_expired",
-            response_metadata={"Ydsz_runtime_error": True},
+            response_metadata={"ydsz_runtime_error": True},
         )
         runtime = _make_runtime()
         mw.before_model(_make_state([user_msg]), runtime)
@@ -394,6 +394,21 @@ class TestIntervalExtract:
 
 
 class TestRecallInjectScope:
+    @pytest.mark.parametrize("caption", ["比较截图", ""])
+    def test_multimodal_turn_queries_only_user_text(self, service: _SpyService, caption: str) -> None:
+        from langchain_core.messages import HumanMessage
+
+        image = {"type": "image_url", "image_url": {"url": "workspace://inbound/screenshot.png"}}
+        blocks = ([{"type": "text", "text": caption}] if caption else []) + [image]
+        message = HumanMessage(content=blocks)
+        mw = MemoryMiddleware(service=service, jsonl_enabled=False)  # type: ignore[arg-type]
+        update = mw.before_model({"messages": [message]}, _make_runtime())
+        assert update is not None
+        request = MagicMock(messages=update["messages"])
+        mw.wrap_model_call(request, MagicMock())
+        assert request.override.call_args.kwargs["messages"][-1].content == blocks
+        assert [call["query"] for call in service.recall_calls] == ([caption] if caption else [])
+
     def test_inject_forwards_session_and_thread(self, service: _SpyService) -> None:
         from langchain_core.messages import HumanMessage
 
@@ -474,6 +489,7 @@ class TestIdleMaintenance:
             assert mw._maintenance_interval_seconds == 3600.0
             assert mw._maintenance_initial_delay_seconds == 1.0
             assert mw._maintenance_timer is not None
+            assert mw._checkpoint_messages_channel is not None
         finally:
             runtime.close()
 
@@ -554,7 +570,7 @@ class TestIdleMaintenance:
     def test_maintenance_runs_gc_and_nudge_without_prune(
         self, service: _SpyService, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A tick reclaims space but never deletes LangGraph checkpoints."""
+        """A tick reclaims space and skips checkpoint deletion when retention is off."""
         import sys
         import types
 
@@ -588,6 +604,9 @@ class TestIdleMaintenance:
         fake.maybe_bootstrap_incremental = _fail  # type: ignore[attr-defined]
         fake.compact_vacuum = _fail  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "ydsz_memory.pipeline.lifecycle", fake)
+        monkeypatch.setenv("ydsz_CHECKPOINT_RETENTION", "0")
+        monkeypatch.delenv("ydsz_CHECKPOINT_KEEP_LAST", raising=False)
+        monkeypatch.delenv("ydsz_CHECKPOINT_KEEP_DAYS", raising=False)
         mw = MemoryMiddleware(service=service, jsonl_enabled=False)  # type: ignore[arg-type]
         try:
             mw._run_maintenance_tick(service)
@@ -595,6 +614,160 @@ class TestIdleMaintenance:
             from ydsz_harness.middleware.memory import _MAINTENANCE_VACUUM_PAGES
 
             assert seen_pages == [_MAINTENANCE_VACUUM_PAGES]
+        finally:
+            mw.shutdown()
+
+    def test_checkpoint_retention_defaults_to_newest_20(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ydsz_harness.middleware.memory import _checkpoint_retention_from_env
+
+        monkeypatch.delenv("ydsz_CHECKPOINT_RETENTION", raising=False)
+        monkeypatch.delenv("ydsz_CHECKPOINT_KEEP_LAST", raising=False)
+        monkeypatch.delenv("ydsz_CHECKPOINT_KEEP_DAYS", raising=False)
+        assert _checkpoint_retention_from_env() == (20, None)
+
+    def test_maintenance_prunes_completed_sqlite_threads_on_timer(
+        self, service: _SpyService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from langgraph.checkpoint.base import create_checkpoint, empty_checkpoint
+        from ydsz_memory import Memory
+        from ydsz_memory.pipeline import lifecycle
+
+        for suffix in ("RETENTION", "KEEP_LAST", "KEEP_DAYS", "BACKUP_BEFORE_PRUNE", "VACUUM"):
+            monkeypatch.delenv(f"ydsz_CHECKPOINT_{suffix}", raising=False)
+        path = tmp_path / "memory.sqlite"
+        memory = Memory("test", backend_config={"db_path": str(path)})
+        service.memory = memory  # type: ignore[attr-defined]
+        for thread in ("completed", "pending", "interrupted"):
+            config: dict[str, Any] = {"configurable": {"thread_id": thread, "checkpoint_ns": ""}}
+            for step in range(25):
+                config = memory.put(config, create_checkpoint(empty_checkpoint(), None, step), {}, {})
+            if thread == "pending":
+                memory.put_writes(config, [("messages", ["waiting to commit"])], "task")
+            elif thread == "interrupted":
+                memory.put_writes(config, [("__interrupt__", [])], "task")
+        completed = threading.Event()
+        nudge_vacuum = lifecycle.nudge_vacuum
+
+        def _nudge(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return nudge_vacuum(*args, **kwargs)
+            finally:
+                completed.set()
+
+        monkeypatch.setattr(lifecycle, "nudge_vacuum", _nudge)
+        mw = MemoryMiddleware(
+            service=service,  # type: ignore[arg-type]
+            jsonl_enabled=False,
+            maintenance_interval_seconds=3600,
+            maintenance_initial_delay_seconds=0.01,
+        )
+        try:
+            assert completed.wait(5), "maintenance timer never completed"
+            for thread, expected in (("completed", 20), ("pending", 25), ("interrupted", 25)):
+                assert len(list(memory.list({"configurable": {"thread_id": thread}}))) == expected
+            assert path.with_name("memory.sqlite.pre-prune.bak").is_file()
+        finally:
+            mw.shutdown()
+            with mw.pause_background():
+                memory._checkpointer.conn.close()
+                memory.backend.close()
+
+    def test_checkpoint_retention_uses_keep_days_and_skips_backup_when_nothing_to_delete(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        from langgraph.checkpoint.base import empty_checkpoint
+        from ydsz_memory import Memory
+        from ydsz_memory.pipeline.lifecycle.checkpoint_gc import _cutoff_checkpoint_id
+
+        from ydsz_harness.middleware.memory import _prune_checkpoints_if_configured
+
+        path = tmp_path / "memory.sqlite"
+        memory = Memory("test", backend_config={"db_path": str(path)})
+        backup = path.with_name("memory.sqlite.pre-prune.bak")
+        monkeypatch.setenv("ydsz_CHECKPOINT_RETENTION", "1")
+        monkeypatch.setenv("ydsz_CHECKPOINT_KEEP_LAST", "0")
+        monkeypatch.setenv("ydsz_CHECKPOINT_KEEP_DAYS", "7")
+        monkeypatch.setenv("ydsz_CHECKPOINT_BACKUP_BEFORE_PRUNE", "1")
+        monkeypatch.setenv("ydsz_CHECKPOINT_VACUUM", "0")
+        now = datetime.now(UTC)
+        config: dict[str, Any] = {"configurable": {"thread_id": "thread", "checkpoint_ns": ""}}
+        try:
+            for days in (10, 2, 1):
+                checkpoint = empty_checkpoint()
+                checkpoint["id"] = _cutoff_checkpoint_id(now - timedelta(days=days))
+                config = memory.put(config, checkpoint, {}, {})
+
+            _prune_checkpoints_if_configured(memory)
+            assert len(list(memory.list({"configurable": {"thread_id": "thread"}}))) == 2
+            assert backup.is_file()
+            backup.unlink()
+
+            _prune_checkpoints_if_configured(memory)
+            assert not backup.exists()
+        finally:
+            memory._checkpointer.conn.close()
+            memory.backend.close()
+
+    def test_maintenance_prunes_checkpoints_when_retention_is_configured(
+        self, service: _SpyService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import sys
+        import types
+
+        import ydsz_memory.pipeline.lifecycle.checkpoint_gc as gc_mod
+
+        service.memory = object()  # type: ignore[attr-defined]
+        calls: list[dict[str, object]] = []
+
+        def _prune(_memory: object, **kwargs: object) -> Any:
+            calls.append(dict(kwargs))
+            stats = MagicMock()
+            stats.checkpoints_deleted = 4
+            stats.writes_deleted = 9
+            return stats
+
+        def _fake_gc(_memory: object, **_kwargs: object) -> Any:
+            stats = MagicMock()
+            stats.total_deleted = 0
+            return stats
+
+        def _fake_nudge(_memory: object, **_kwargs: object) -> Any:
+            stats = MagicMock()
+            stats.pages_reclaimed = 0
+            stats.auto_vacuum_enabled = True
+            return stats
+
+        fake = types.ModuleType("ydsz_memory.pipeline.lifecycle")
+        fake.run_gc = _fake_gc  # type: ignore[attr-defined]
+        fake.nudge_vacuum = _fake_nudge  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "ydsz_memory.pipeline.lifecycle", fake)
+        monkeypatch.setattr(gc_mod, "prune_checkpoints", _prune)
+        monkeypatch.setenv("ydsz_CHECKPOINT_KEEP_LAST", "20")
+        monkeypatch.delenv("ydsz_CHECKPOINT_KEEP_DAYS", raising=False)
+        mw = MemoryMiddleware(service=service, jsonl_enabled=False)  # type: ignore[arg-type]
+        try:
+            mw._run_maintenance_tick(service)
+            assert calls[0] == {"keep_last": 20, "keep_days": None, "skip_pending": True, "dry_run": True}
+            assert calls[1] == {"keep_last": 20, "keep_days": None, "skip_pending": True}
+        finally:
+            mw.shutdown()
+
+    def test_schedule_manual_review_runs_one_background_batch(self, service: _SpyService) -> None:
+        seen: dict[str, int] = {}
+        done = threading.Event()
+
+        def review(*, max_atoms: int = 100) -> None:
+            seen["max_atoms"] = max_atoms
+            done.set()
+
+        service.review_new_memory = review  # type: ignore[attr-defined]
+        mw = MemoryMiddleware(service=service, jsonl_enabled=False, maintenance_interval_seconds=0)  # type: ignore[arg-type]
+        try:
+            mw.schedule_manual_review()
+            assert done.wait(2)
+            assert seen["max_atoms"] == 20
         finally:
             mw.shutdown()
 

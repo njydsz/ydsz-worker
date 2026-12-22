@@ -16,6 +16,8 @@ from __future__ import annotations
 from ydsz_gateway.channel import BaseChannel, ChannelConfig, ChannelCredentialsError, MessageProcessor
 from ydsz_gateway.channels import SUPPORTED_CHANNEL_KINDS, ChannelKind
 from ydsz_gateway.channels.discord import DiscordChannel, DiscordConfig
+from ydsz_gateway.channels.slack import SlackChannel, SlackConfig
+from ydsz_gateway.channels.whatsapp import WhatsAppChannel, WhatsAppConfig
 from ydsz_gateway.constraints import ChannelConstraints, RateLimiter, ReplyTimeoutGuard, TypingKeepalive
 from ydsz_gateway.group_context import (
     GroupActivation,
@@ -24,7 +26,7 @@ from ydsz_gateway.group_context import (
     GroupHistoryMode,
     GroupVisibility,
 )
-from ydsz_gateway.manager import ChannelManager
+from ydsz_gateway.manager import AdmissionHandler, ChannelManager, InboundDispatch
 from ydsz_gateway.media import FileSystemMediaBackend, MediaBackend
 from ydsz_gateway.models import (
     AudioContent,
@@ -46,6 +48,7 @@ from ydsz_gateway.utils import Debouncer, extract_media, extract_text, has_media
 __all__ = [
     "DASHBOARD_CHANNEL_ID",
     "SUPPORTED_CHANNEL_KINDS",
+    "AdmissionHandler",
     "AudioContent",
     "BaseChannel",
     "ChannelConfig",
@@ -70,6 +73,7 @@ __all__ = [
     "GroupHistoryMode",
     "GroupVisibility",
     "ImageContent",
+    "InboundDispatch",
     "InboundMessage",
     "MediaBackend",
     "MessageEvent",
@@ -77,9 +81,13 @@ __all__ = [
     "MessageProcessor",
     "RateLimiter",
     "ReplyTimeoutGuard",
+    "SlackChannel",
+    "SlackConfig",
     "TextContent",
     "TypingKeepalive",
     "VideoContent",
+    "WhatsAppChannel",
+    "WhatsAppConfig",
     "extract_media",
     "extract_text",
     "has_media",

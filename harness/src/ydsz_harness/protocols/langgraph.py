@@ -2,18 +2,36 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import os
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from enum import StrEnum
+from functools import lru_cache
 from typing import Any
 
 from langchain_core.messages import BaseMessage
-from langgraph.types import Command, Overwrite
+from langgraph.errors import GraphBubbleUp, GraphRecursionError
+from langgraph.types import Command, Durability, Overwrite
 
+from ydsz_harness.memory.checkpoint_activity import _guarded_checkpoint_stream, checkpoint_activity
 from ydsz_harness.protocols.base import ChatProtocol
 from ydsz_harness.protocols.think_splitter import ThinkSplitter
 from ydsz_harness.usage import normalize_usage_metadata
 
 _INTERNAL_LC_SOURCES = frozenset({"summarization"})
+_DURABILITY_ENV = "ydsz_CHECKPOINT_DURABILITY"
+logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=16)
+def _parse_durability(value: str) -> Durability:
+    match value:
+        case "exit" | "async" | "sync":
+            return value
+    logger.warning("invalid %s=%r; using exit", _DURABILITY_ENV, value)
+    return "exit"
 
 
 def _is_internal_model_stream(metadata: Any) -> bool:
@@ -70,6 +88,23 @@ def _serialize_hitl_request(value: Any) -> dict[str, Any]:
         dumped = value.model_dump()
         return dumped if isinstance(dumped, dict) else {"raw": str(value)}
     return {"raw": str(value)}
+
+
+def _managed_checkpoint_copy(message: Any) -> bool:
+    """A managed turn already streamed this message and is only storing it."""
+    if isinstance(message, dict):
+        extra = message.get("additional_kwargs")
+    else:
+        extra = getattr(message, "additional_kwargs", None)
+    return isinstance(extra, dict) and bool(extra.get("ydsz_managed_streamed"))
+
+
+def _live_tool_message(message: Any) -> bool:
+    if _managed_checkpoint_copy(message):
+        return False
+    if isinstance(message, dict):
+        return message.get("role") == "tool" or message.get("type") == "tool"
+    return getattr(message, "type", None) == "tool"
 
 
 def _channel_messages(raw: Any) -> list[Any]:
@@ -149,9 +184,72 @@ class LangGraphProtocol(ChatProtocol):
     def name(self) -> str:
         return "langgraph"
 
-    async def call(self, messages: list[BaseMessage], config: dict[str, Any]) -> dict[str, Any]:
-        result: dict[str, Any] = await self._graph.ainvoke({"messages": messages}, config=config)
-        return result
+    def _durability_options(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        # LangGraph warns when given durability for a stateless graph. Also
+        # leave its legacy checkpoint_during keyword usable on stream calls.
+        if "durability" not in kwargs and "checkpoint_during" not in kwargs:
+            checkpointer = getattr(self._graph, "checkpointer", None)
+            if checkpointer is not None and checkpointer is not False:
+                kwargs["durability"] = _parse_durability(os.environ.get(_DURABILITY_ENV, "exit").strip().lower())
+        return kwargs
+
+    async def call(
+        self, messages: list[BaseMessage], config: dict[str, Any], *, durability: Durability | None = None
+    ) -> dict[str, Any]:
+        options = self._durability_options({"durability": durability} if durability is not None else {})
+        async with checkpoint_activity(
+            getattr(self._graph, "checkpointer", None), str((config.get("configurable") or {}).get("thread_id") or "")
+        ):
+            result: dict[str, Any] = await self._graph.ainvoke({"messages": messages}, config=config, **options)
+            return result
+
+    supports_model_resume = True
+
+    async def _latest(self, config: dict[str, Any]) -> Any:
+        opts = config.get("configurable") or {}
+        saver = getattr(self._graph, "checkpointer", None)
+        thread = opts.get("thread_id")
+        if not saver or not thread or opts.get("checkpoint_id") or opts.get("checkpoint_ns"):
+            return None
+        try:
+            async with checkpoint_activity(saver, thread):
+                return await self._graph.aget_state(config)
+        except Exception:
+            logger.warning("Cannot qualify latest model checkpoint", exc_info=True)
+            return None
+
+    @staticmethod
+    def _pending_model(state: Any, turn_id: str, *, limit: bool = False) -> dict[str, Any] | None:
+        if not turn_id or not state or state.next != ("model",) or len(state.tasks) != 1:
+            return None
+        task = state.tasks[0]
+        if task.name != "model" or task.interrupts or getattr(state, "interrupts", ()) or getattr(task, "state", None):
+            return None
+        meta = state.metadata or {}
+        checkpoint_id = state.config.get("configurable", {}).get("checkpoint_id")
+        if not checkpoint_id or meta.get("ydsz_turn_id") != turn_id or not isinstance(meta.get("step"), int):
+            return None
+        if not task.error and not limit:
+            return None
+        return {"id": checkpoint_id, "turn_id": turn_id, "task": task.id, "step": meta["step"], "limit": limit}
+
+    async def _start_input(
+        self, messages: list[Any], config: dict[str, Any], expected: dict[str, Any] | None, decide: bool
+    ) -> tuple[dict[str, Any] | None, int | None]:
+        graph_input: dict[str, Any] | None = {"messages": messages}
+        initial = await self._latest(config) if expected or decide else None
+        if expected is not None:
+            if (
+                messages
+                or not expected
+                or self._pending_model(initial, expected["turn_id"], limit=expected["limit"]) != expected
+            ):
+                raise ValueError("The model checkpoint is no longer resumable")
+            graph_input = None
+        # LangGraph starts an invocation at the preceding checkpoint step + 1.
+        # A new thread starts with metadata.step == -2 (before the input step).
+        first_step = (initial.metadata or {}).get("step", -2) if initial is not None else None
+        return graph_input, first_step
 
     async def stream(
         self,
@@ -159,18 +257,72 @@ class LangGraphProtocol(ChatProtocol):
         config: dict[str, Any],
         **kwargs: Any,
     ) -> AsyncGenerator[dict[str, Any], None]:
-        splitter = ThinkSplitter()
-        async for chunk in self._graph.astream(
-            {"messages": messages},
-            config=config,
-            stream_mode=["values", "updates", "messages", "custom"],
-            version="v2",
-            **kwargs,
-        ):
-            for event in self._project_chunk(chunk, splitter):
-                yield event
-        for event in self._drain_splitter(splitter):
-            yield event
+        """Resume only a verified failed model, using LangGraph's latest-state input."""
+        decide = kwargs.pop("on_model_failure", None)
+        expected = kwargs.pop("resume_checkpoint", None)
+        turn_id = (config.get("metadata") or {}).get("ydsz_turn_id", "")
+        graph_input, first_step = await self._start_input(messages, config, expected, decide is not None)
+        limit = config.get("recursion_limit") or (getattr(self._graph, "config", None) or {}).get("recursion_limit")
+        options = self._durability_options(kwargs)
+        while True:
+            splitter = ThinkSplitter()
+            failed: Exception | None = None
+            async with aclosing(
+                _guarded_checkpoint_stream(
+                    self._graph.astream(
+                        graph_input,
+                        config=config,
+                        stream_mode=["values", "updates", "messages", "custom"],
+                        version="v2",
+                        **options,
+                    ),
+                    getattr(self._graph, "checkpointer", None),
+                    str((config.get("configurable") or {}).get("thread_id") or ""),
+                )
+            ) as graph_chunks:
+                while True:
+                    try:
+                        chunk = await anext(graph_chunks)
+                    except StopAsyncIteration:
+                        break
+                    except GraphBubbleUp:
+                        raise
+                    except Exception as exc:
+                        if not decide:
+                            raise
+                        failed = exc
+                        break
+                    for event in self._project_chunk(chunk, splitter):
+                        yield event
+            if failed is None:
+                for event in self._drain_splitter(splitter):
+                    yield event
+                return
+            reached = isinstance(failed, GraphRecursionError)
+            point = self._pending_model(await self._latest(config), turn_id, limit=reached)
+            if not point:
+                raise failed
+            delay = decide(failed, point)
+            if reached or delay is None or first_step is None or not isinstance(limit, int):
+                raise failed
+            spent = point["step"] - first_step
+            if spent < 0:
+                raise failed
+            remaining = limit - spent
+            if remaining < 1:
+                raise GraphRecursionError("Recursion limit reached during recovery") from failed
+            yield {"type": "turn.retrying", "phase": "waiting", "delay": delay}
+            await asyncio.sleep(delay)
+            if self._pending_model(await self._latest(config), turn_id) != point:
+                raise failed
+            # Omit checkpoint_id. Passing snapshot.config would replay history.
+            graph_input = None
+            config = {
+                **config,
+                "recursion_limit": remaining,
+                "metadata": {**config.get("metadata", {}), "resume_model_step": point["step"] + 1},
+            }
+            yield {"type": "turn.retrying", "phase": "resuming"}
 
     async def resume_stream(
         self,
@@ -185,15 +337,22 @@ class LangGraphProtocol(ChatProtocol):
         merged_config["configurable"] = configurable
 
         splitter = ThinkSplitter()
-        async for chunk in self._graph.astream(
-            Command(resume={"decisions": decisions}),
-            config=merged_config,
-            stream_mode=["values", "updates", "messages", "custom"],
-            version="v2",
-            **kwargs,
-        ):
-            for event in self._project_chunk(chunk, splitter):
-                yield event
+        async with aclosing(
+            _guarded_checkpoint_stream(
+                self._graph.astream(
+                    Command(resume={"decisions": decisions}),
+                    config=merged_config,
+                    stream_mode=["values", "updates", "messages", "custom"],
+                    version="v2",
+                    **self._durability_options(kwargs),
+                ),
+                getattr(self._graph, "checkpointer", None),
+                thread_id,
+            )
+        ) as graph_chunks:
+            async for chunk in graph_chunks:
+                for event in self._project_chunk(chunk, splitter):
+                    yield event
         for event in self._drain_splitter(splitter):
             yield event
 
@@ -216,6 +375,24 @@ class LangGraphProtocol(ChatProtocol):
         msg_type = getattr(msg_chunk, "type", "")
         if msg_type in ("tool", "human", "system"):
             return out
+        # Managed ACP turns stream deltas as chunks, then store the full
+        # message for the checkpoint. Skip that copy so the channel does not
+        # print the reply twice.
+        extra = getattr(msg_chunk, "additional_kwargs", None)
+        if isinstance(extra, dict):
+            tool_result = extra.get("ydsz_tool_result")
+            if isinstance(tool_result, dict):
+                out.append(
+                    {
+                        "type": AgentEventType.TOOL_RESULT,
+                        "node": node,
+                        "messages": [tool_result],
+                    }
+                )
+                return out
+        if msg_type == "ai" and isinstance(extra, dict) and extra.get("ydsz_managed_streamed"):
+            usage_event = _usage_event(msg_chunk, metadata, node)
+            return [usage_event] if usage_event is not None else []
         reasoning = getattr(msg_chunk, "additional_kwargs", {}).get("reasoning_content")
         if reasoning:
             out.append({"type": AgentEventType.REASONING, "content": reasoning, "node": node})
@@ -258,10 +435,12 @@ class LangGraphProtocol(ChatProtocol):
             if node_name == "__interrupt__":
                 continue
             node_messages = _channel_messages(node_data.get("messages")) if isinstance(node_data, dict) else []
-            is_tool_result = any(
-                getattr(m, "type", None) == "tool" or (isinstance(m, dict) and m.get("role") == "tool")
-                for m in node_messages
-            )
+            # The timestamp middleware writes copies of completed messages.
+            # They are checkpoint updates, never a second tool execution.
+            if node_name == "CheckpointTsMiddleware.before_model" and any(_live_tool_message(m) for m in node_messages):
+                out.append({"type": AgentEventType.STATE_UPDATE, "node": node_name, "data": node_data})
+                continue
+            is_tool_result = any(_live_tool_message(m) for m in node_messages)
             if is_tool_result:
                 out.append({"type": AgentEventType.TOOL_RESULT, "node": node_name, "messages": node_messages})
             else:
@@ -293,4 +472,21 @@ class LangGraphProtocol(ChatProtocol):
         config: dict[str, Any],
         **kwargs: Any,
     ) -> Any:
-        return await self._graph.astream_events({"messages": messages}, config=config, version="v3", **kwargs)
+        stream = await self._graph.astream_events(
+            {"messages": messages}, config=config, version="v3", **self._durability_options(kwargs)
+        )
+        checkpointer = getattr(self._graph, "checkpointer", None)
+        if callable(getattr(type(checkpointer), "checkpoint_activity", None)) or callable(
+            getattr(type(checkpointer), "acheckpoint_activity", None)
+        ):
+            # LangGraph v3 projections all pump this iterator. Wrapping it keeps
+            # the native stream API and holds the lease through final flush and
+            # abort, even when consumers use output() or subgraph projections.
+            # This experimental adapter is covered by real LangGraph v3 tests.
+            source = getattr(stream, "_graph_aiter", None)
+            if source is None:
+                raise RuntimeError("checkpoint activity requires a compatible LangGraph v3 stream")
+            stream._graph_aiter = _guarded_checkpoint_stream(
+                source, checkpointer, str((config.get("configurable") or {}).get("thread_id") or "")
+            )
+        return stream

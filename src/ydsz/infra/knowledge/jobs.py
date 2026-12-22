@@ -15,6 +15,7 @@ from ydsz.infra.knowledge.index import KnowledgeIndex
 from ydsz.infra.knowledge.ocr import optional_ocr_extractor
 from ydsz.infra.knowledge.params import get_advanced_settings
 from ydsz.infra.knowledge.parse import parse_document
+from ydsz.infra.metrics import METRICS
 
 logger = logging.getLogger(__name__)
 
@@ -63,8 +64,10 @@ def process_document(services: Any, kb_id: str, doc_id: str) -> None:
         repo.update_document(doc_id, status="ready", error_message="", chunk_count=len(chunks))
         if dimension and base.embedding_dim != dimension:
             repo.update_base(kb_id, embedding_dim=dimension)
+        METRICS.inc("knowledge_docs_indexed_total")
     except Exception as exc:
         repo.update_document(doc_id, status="failed", error_message=str(exc), chunk_count=0)
+        METRICS.inc("knowledge_index_errors_total")
         raise
 
 

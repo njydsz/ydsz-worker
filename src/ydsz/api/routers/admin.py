@@ -83,8 +83,7 @@ async def metrics(
     from ydsz.infra.metrics import METRICS
 
     assert server.app_runtime is not None
-    METRICS.set(
-        "agent_active",
-        len(server.app_runtime.agent_registry.list_rows()),
-    )
-    return METRICS.snapshot()
+    snapshot = METRICS.snapshot()
+    # Gauge, not a counter: the live count comes from the registry at read time.
+    snapshot["agent_active"] = len(server.app_runtime.agent_registry.list_rows())
+    return snapshot

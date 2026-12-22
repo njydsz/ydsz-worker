@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 # =============================================================================
 # e2e_openclaw_test.sh — OpenClaw + ydsz-memory end-to-end verifier
 #

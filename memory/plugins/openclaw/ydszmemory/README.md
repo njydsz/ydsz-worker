@@ -1,4 +1,4 @@
-﻿# ydszmemory for OpenClaw
+# ydszmemory for OpenClaw
 
 OpenClaw memory plugin backed by the Python `ydsz-memory` runtime.
 

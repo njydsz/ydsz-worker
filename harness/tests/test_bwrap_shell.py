@@ -267,6 +267,9 @@ async def test_write_env_file_reaches_execute_when_host_dotenv_missing(tmp_path:
     assert not (host_ws / ".env").exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
+
+
 def test_execute_falls_back_when_bwrap_missing_binary(tmp_path: Path) -> None:
     generated = tmp_path / "generated"
     generated.mkdir()
@@ -376,6 +379,9 @@ def test_map_virtual_abs_path_requires_mapping_evidence(tmp_path: Path) -> None:
     assert map_virtual_abs_path("/usr/harness-missing-tool", root) == "/usr/harness-missing-tool"
     assert map_virtual_abs_path(str(workspace / "run.py"), root) == str(workspace / "run.py")
     assert map_virtual_abs_path(virtual_script, "/") == virtual_script
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
 
 
 def test_rewrite_command_handles_spaces_urls_globs_and_host_paths(tmp_path: Path) -> None:
@@ -605,6 +611,9 @@ def test_host_root_and_non_virtual_backends_do_not_rewrite(
         assert execute.call_args.args[0] == command
         non_virtual.execute(command)
         assert execute.call_args.args[0] == command
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX container/host path semantics")
 
 
 def test_present_host_paths_in_output_uses_agent_facing_form(tmp_path: Path) -> None:

@@ -26,3 +26,17 @@ Thumbs.db
 # Logs
 *.log
 npm-debug.log*
+
+# Local verification artifacts (browser screenshots + action payloads)
+/shot_*.json
+/shot_*.png
+/final_*.json
+/final_*.png
+/review_*.json
+/review_*.png
+/docs_*.json
+/docs_*.png
+/home_*.json
+/home_*.png
+/check_*.json
+/check_*.png

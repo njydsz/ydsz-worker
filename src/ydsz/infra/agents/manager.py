@@ -896,11 +896,17 @@ class AgentManager:
 
     async def start(self, agent_id: str) -> None:
         """Load agent into harness runtime (no-op config merge)."""
+        import time  # noqa: PLC0415
+
+        from ydsz.infra.metrics import METRICS  # noqa: PLC0415
+
+        started = time.monotonic()
         async with self._lock:
             row = self._repos.agent_repo.get(agent_id)
             if row is None:
                 raise YdszError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
             await self._start_agent(row, init_workspace=False)
+            METRICS.observe("agent_start_ms", int((time.monotonic() - started) * 1000))
 
     def _lifecycle_lock_for(self, agent_id: str) -> asyncio.Lock:
         lock = self._agent_lifecycle_locks.get(agent_id)
@@ -1740,10 +1746,16 @@ class AgentManager:
 
     async def reload(self, agent_id: str) -> None:
         """Rebuild harness runtime for one agent (e.g. after plugin install)."""
+        from ydsz.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("agent_reloads_total")
         await self._reload_agent(agent_id)
 
     async def reload_all(self) -> None:
         """Rebuild harness runtime for every enabled agent (bounded parallel)."""
+        from ydsz.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("agent_reloads_total")
         agent_ids = [
             row.agent_id for row in self._repos.agent_repo.list_all(include_disabled=False)
         ]
@@ -2975,9 +2987,12 @@ class AgentManager:
             self._repos.agent_repo.set_state(row.agent_id, "failed", error=NO_MODELS_CONFIGURED)
             return None
         async with self._lifecycle_lock_for(row.agent_id):
+            from ydsz.infra.metrics import METRICS  # noqa: PLC0415
+
             existing = self._ydsz_harness_or_none(row.agent_id)
             if existing is not None:
                 # Idempotent: a concurrent reload/boot may have already registered.
+                METRICS.inc("agent_boots_total")
                 self._repos.agent_repo.set_state(row.agent_id, "running", error=None)
                 logger.info(
                     "Agent %s (%s) already in harness registry — skip create",
@@ -3001,6 +3016,7 @@ class AgentManager:
                     init_workspace=seed_workspace,
                 )
                 await self._post_start_agent(row, entry.agent, cfg, user_display=user_display)
+                METRICS.inc("agent_boots_total")
                 self._repos.agent_repo.set_state(row.agent_id, "running", error=None)
                 logger.info("Agent %s (%s) started", row.agent_id, row.name)
                 return entry.agent
@@ -3013,6 +3029,9 @@ class AgentManager:
                         row.agent_id,
                     )
                     return recovered
+                from ydsz.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("agent_boot_errors_total")
                 logger.exception("Failed to start agent %s", row.agent_id)
                 self._repos.agent_repo.set_state(
                     row.agent_id,
@@ -3538,6 +3557,7 @@ class AgentManager:
             if persisted:
                 cfg = persisted
 
+        # -- backend spec + workspace wrapper ----------------------------------
         backend = self._backend_spec_for_row(row, cfg=cfg, workspace_dir=workspace_dir)
         ws = self._backend_workspace_for_row(
             row,
@@ -3550,6 +3570,7 @@ class AgentManager:
 
         team_host = is_team_agent(row)
 
+        # -- tools: cron / knowledge / mobile / plugins ----------------------
         cron_tools: list[Any] | None = None
         if not team_host and self._cron_manager is not None:
             from ydsz.infra.cron.tools import build_cronjob_tools  # noqa: PLC0415
@@ -3657,6 +3678,7 @@ class AgentManager:
         # YdszUiOffload stays innermost so every outer middleware observes the
         # slimmed content consistently; it only touches ydsz_ui plugin envelopes,
         # disjoint from the file-tool results ThreadArtifacts cares about.
+        # -- middleware chain ---------------------------------------------------
         agent_middleware: list[Any] = [
             *plugin_middleware,
             TokenQuotaMiddleware(
@@ -3676,6 +3698,7 @@ class AgentManager:
             YdszUiOffloadMiddleware(),
         ]
 
+        # -- merged tool list ---------------------------------------------------
         merged_tools: list[Any] = []
         if cron_tools:
             merged_tools.extend(cron_tools)
@@ -3684,6 +3707,7 @@ class AgentManager:
         merged_tools.extend(plugin_tools)
         # agent_list / ask_agent: PeerAgentMiddleware (team_enabled=True), not config.tools.
 
+        # -- ACP runners -------------------------------------------------------
         acp_section = cfg.get("acp")
         acp_raw: dict[str, Any] = acp_section if isinstance(acp_section, dict) else {}
         from ydsz_harness.acp.models import ACPConfig
@@ -3700,12 +3724,14 @@ class AgentManager:
             )
             acp_config = ACPConfig.from_dict({"runners": runners_dict})
 
+        # -- prompt + memory bootstrap -----------------------------------------
         system_prompt = row.system_prompt
         memory: tuple[str, ...] | None = None
         if not team_host and not bootstrap_marker_exists(ws):
             system_prompt = None
             memory = ()
 
+        # -- MCP servers -------------------------------------------------------
         mcp_server_configs: dict[str, Any] = {}
         if not team_host:
             uid = self._connector_uid_for(row)
@@ -3737,6 +3763,7 @@ class AgentManager:
                 load_env_file(env_file_path(self._paths.root)),
             )
 
+        # -- skills dirs -------------------------------------------------------
         skill_dirs: list[str] = []
         plugin_skills_disabled: set[str] = set()
         if not team_host:

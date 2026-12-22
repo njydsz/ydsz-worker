@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import os
+
+import pytest
+
 from ydsz_browser.linux_deps import (
     build_install_steps,
     detect_package_manager,
     manual_hint,
     with_privileges,
 )
+
+# Linux-only: package managers / privilege helpers do not exist on Windows.
+posix_only = pytest.mark.skipif(os.name != "posix", reason="Linux-only helpers")
+pytestmark = posix_only
 
 
 def test_detect_package_manager_prefers_dnf(monkeypatch):

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -365,6 +366,33 @@ class TestWeixinChannelUnit:
         ch._send_text.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_decrypted_image_type_does_not_depend_on_system_mime_database(self, tmp_path: Path) -> None:
+        """Keep WebP metadata even when the OS cannot map its filename extension."""
+        from ydsz_gateway.models import ImageContent
+
+        channel = WeixinChannel(processor=_noop_processor, config=_make_config())
+        backend = FileSystemMediaBackend(tmp_path)
+        channel.set_media_backend(backend)
+        channel._ensure_http = AsyncMock(return_value=object())  # type: ignore[method-assign]
+        data = b"RIFF1234WEBPpayload"
+        message = channel.parse_inbound(
+            {
+                "_account_id": "acc_001",
+                "from_user_id": "sender",
+                "item_list": [{"type": 2, "image_item": {"media": {"encrypt_query_param": "ref"}}}],
+            }
+        )
+        with (
+            patch("ydsz_gateway.channels.weixin.media.download_and_decrypt", return_value=data),
+            patch("ydsz_gateway.channels.weixin.channel.mimetypes.guess_type", return_value=(None, None)),
+        ):
+            await channel._resolve_inbound_media(message)
+        image = next(part for part in message.content if isinstance(part, ImageContent))
+        assert image.mime_type == "image/webp"
+        assert image.local_path and image.local_path.endswith(".webp")
+        assert await backend.read(image.local_path) == data
+
+    @pytest.mark.asyncio
     async def test_resolve_inbound_encrypted_file_persists_to_backend(self, tmp_path) -> None:
         ch = WeixinChannel(processor=_noop_processor, config=_make_config())
         backend = FileSystemMediaBackend(tmp_path)
@@ -483,7 +511,10 @@ async def test_failed_thinking_light_placeholder_stays_before_the_answer() -> No
     send = _api(ch)
     ch._typing_once = AsyncMock(return_value=False)  # type: ignore[method-assign]
 
-    with patch("ydsz_gateway.channels.weixin.channel._PLACEHOLDER_WAIT_S", 0.01):
+    with (
+        patch("ydsz_gateway.channels.weixin.channel._PLACEHOLDER_WAIT_S", 0.01),
+        patch("ydsz_gateway.channels.weixin.channel._MIN_SEND_GAP_S", 0),
+    ):
         await ch._process_inbound(
             InboundMessage(
                 channel_id="weixin",
@@ -523,6 +554,36 @@ async def test_fast_answer_is_not_followed_by_placeholder() -> None:
 
     texts = [call.kwargs["text"] for call in send.await_args_list]
     assert texts == ["答案"]
+
+
+@pytest.mark.asyncio
+async def test_slow_answer_sends_placeholder_even_when_typing_works() -> None:
+    async def processor(_msg: InboundMessage):
+        await asyncio.sleep(0.05)
+        yield MessageEvent.delta("答案")
+        yield MessageEvent.completed()
+
+    ch = WeixinChannel(processor=processor, config=_make_config())
+    send = _api(ch)
+    ch._typing_once = AsyncMock(return_value=True)  # type: ignore[method-assign]
+
+    with (
+        patch("ydsz_gateway.channels.weixin.channel._PLACEHOLDER_WAIT_S", 0.01),
+        patch("ydsz_gateway.channels.weixin.channel._MIN_SEND_GAP_S", 0),
+    ):
+        await ch._process_inbound(
+            InboundMessage(
+                channel_id="weixin",
+                channel_type="weixin",
+                channel_subject=_subject(),
+                content=[TextContent(text="hi")],
+            ),
+            _subject(),
+        )
+
+    texts = [call.kwargs["text"] for call in send.await_args_list]
+    assert texts[0] == "⏳ 思考中..."
+    assert texts[-1] == "答案"
 
 
 @pytest.mark.asyncio
