@@ -70,6 +70,9 @@ import {
 import { useConnectorInstances } from "./useConnectors";
 import styles from "./index.module.less";
 
+const BROWSER_LOGIN_KINDS = new Set(["kdocs", "wps-knowledgebase", "cnb"]);
+type BrowserLoginPhase = "idle" | "starting" | "pending" | "authorized" | "error";
+
 function buildCredentials(
   entry: ConnectorCatalogEntry,
   values: Record<string, unknown>,
@@ -360,6 +363,29 @@ function ConnectorConfigDrawer({
     string | null
   >(null);
 
+  const [browserLoginPhase, setBrowserLoginPhase] =
+    useState<BrowserLoginPhase>("idle");
+  const [browserLoginUrl, setBrowserLoginUrl] = useState<string | null>(null);
+  const [browserLoginUserCode, setBrowserLoginUserCode] = useState<
+    string | null
+  >(null);
+  const [browserLoginError, setBrowserLoginError] = useState<string | null>(
+    null,
+  );
+  const browserLoginTokenRef = useRef(0);
+  const browserLoginExtraRef = useRef<{
+    token: string;
+    refresh_token?: string;
+    expires_in?: number;
+    oauth_client_id?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      browserLoginTokenRef.current += 1;
+    };
+  }, []);
+
   const hasStoredCredentials = Boolean(
     instanceDetail?.has_credentials ?? instance?.has_credentials,
   );
@@ -383,6 +409,12 @@ function ConnectorConfigDrawer({
   }, [draftScope, form]);
 
   useEffect(() => {
+    browserLoginTokenRef.current += 1;
+    browserLoginExtraRef.current = null;
+    setBrowserLoginPhase("idle");
+    setBrowserLoginUrl(null);
+    setBrowserLoginUserCode(null);
+    setBrowserLoginError(null);
     if (!open || !entry) return;
     setShowManual(false);
     setAuthInfo(null);
@@ -745,6 +777,191 @@ function ConnectorConfigDrawer({
     return trimmed;
   };
 
+  const cancelBrowserLogin = () => {
+    browserLoginTokenRef.current += 1;
+    browserLoginExtraRef.current = null;
+    setBrowserLoginPhase("idle");
+    setBrowserLoginUrl(null);
+    setBrowserLoginUserCode(null);
+    setBrowserLoginError(null);
+  };
+
+  const handleStartBrowserLogin = async () => {
+    if (!entry || !BROWSER_LOGIN_KINDS.has(entry.kind)) return;
+    if (browserLoginPhase === "starting") return;
+    const popup = tryOpenAuthPopup(
+      "about:blank",
+      "ydsz-connector-auth",
+      "width=720,height=800",
+    );
+    if (popup) {
+      try {
+        popup.document.title = entry.name;
+        popup.document.body.innerHTML =
+          '<p style="font:14px/1.5 system-ui;padding:24px;color:#666">Loading…</p>';
+      } catch {
+        // Cross-origin / closed — ignore.
+      }
+    }
+
+    const sessionToken = browserLoginTokenRef.current + 1;
+    browserLoginTokenRef.current = sessionToken;
+    browserLoginExtraRef.current = null;
+    setBrowserLoginPhase("starting");
+    setBrowserLoginUrl(null);
+    setBrowserLoginUserCode(null);
+    setBrowserLoginError(null);
+
+    let baseUrl = "";
+    if (entry.kind === "wps-knowledgebase" || entry.kind === "cnb") {
+      const rawBaseUrl = String(form.getFieldValue("base_url") ?? "").trim();
+      if (rawBaseUrl) {
+        if (/^https?:\/\//i.test(rawBaseUrl)) {
+          baseUrl = rawBaseUrl;
+        } else if (!rawBaseUrl.includes(".") && !rawBaseUrl.includes(":")) {
+          form.setFieldValue("base_url", undefined);
+        } else {
+          try {
+            popup?.close();
+          } catch {
+            // ignore
+          }
+          const errText = t(
+            "connectors.baseUrlSchemeRequired",
+            "API 地址需以 https:// 或 http:// 开头（留空将使用官方默认地址）",
+          );
+          setBrowserLoginPhase("error");
+          setBrowserLoginError(errText);
+          message.error(errText);
+          return;
+        }
+      }
+    }
+
+    let started;
+    try {
+      started = await connectorsApi.startBrowserLogin(
+        entry.kind,
+        baseUrl || undefined,
+      );
+    } catch (e) {
+      try {
+        popup?.close();
+      } catch {
+        // ignore
+      }
+      if (browserLoginTokenRef.current !== sessionToken) return;
+      const errText = apiErrorMessage(
+        e,
+        t("connectors.feishuUserAuthFailed", "授权失败"),
+        t,
+      );
+      setBrowserLoginPhase("error");
+      setBrowserLoginError(errText);
+      message.error(errText);
+      return;
+    }
+
+    if (browserLoginTokenRef.current !== sessionToken) {
+      try {
+        popup?.close();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    setBrowserLoginUrl(started.authorize_url);
+    setBrowserLoginUserCode(started.user_code ?? null);
+    setBrowserLoginPhase("pending");
+    if (popup && !isAuthPopupBlocked(popup)) {
+      navigateAuthWindow(popup, started.authorize_url);
+    } else {
+      openUrl(started.authorize_url);
+    }
+
+    const timeoutMs = Math.max((started.expires_in ?? 300) * 1000, 60_000);
+    const deadline = Date.now() + timeoutMs;
+    let pollDelayMs = Math.max((started.interval ?? 2) * 1000, 2000);
+    let transientErrors = 0;
+
+    while (
+      browserLoginTokenRef.current === sessionToken &&
+      Date.now() < deadline
+    ) {
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, pollDelayMs);
+      });
+      if (browserLoginTokenRef.current !== sessionToken) return;
+      try {
+        const poll = await connectorsApi.pollBrowserLogin(
+          entry.kind,
+          started.code,
+          baseUrl || undefined,
+        );
+        transientErrors = 0;
+        if (browserLoginTokenRef.current !== sessionToken) return;
+        if (poll.status === "authorized" && poll.token) {
+          form.setFieldValue("token", poll.token);
+          if (poll.refresh_token) {
+            browserLoginExtraRef.current = {
+              token: poll.token,
+              refresh_token: poll.refresh_token,
+              expires_in: poll.expires_in,
+              oauth_client_id: poll.oauth_client_id,
+            };
+          }
+          setBrowserLoginUserCode(null);
+          setBrowserLoginPhase("authorized");
+          setBrowserLoginError(null);
+          try {
+            popup?.close();
+          } catch {
+            // ignore
+          }
+          message.success(
+            t("connectors.feishuUserAuthSuccess", "授权完成，请保存连接器"),
+          );
+          return;
+        }
+        if (poll.slow_down) {
+          pollDelayMs = Math.min(pollDelayMs + 5000, 30_000);
+        }
+        if (poll.status === "cancelled" || poll.status === "error") {
+          const errText =
+            poll.error || t("connectors.feishuUserAuthFailed", "授权失败");
+          setBrowserLoginUserCode(null);
+          setBrowserLoginPhase("error");
+          setBrowserLoginError(errText);
+          message.error(errText);
+          return;
+        }
+      } catch (pollErr) {
+        transientErrors += 1;
+        if (transientErrors >= 5) {
+          if (browserLoginTokenRef.current !== sessionToken) return;
+          const errText = apiErrorMessage(
+            pollErr,
+            t("connectors.feishuUserAuthFailed", "授权失败"),
+            t,
+          );
+          setBrowserLoginUserCode(null);
+          setBrowserLoginPhase("error");
+          setBrowserLoginError(errText);
+          message.error(errText);
+          return;
+        }
+      }
+    }
+
+    if (browserLoginTokenRef.current === sessionToken) {
+      const timedOut = t("connectors.oauthTimedOut", "授权超时，请重试");
+      setBrowserLoginUserCode(null);
+      setBrowserLoginPhase("error");
+      setBrowserLoginError(timedOut);
+    }
+  };
+
   const handlePasteToken = async () => {
     try {
       const text = (await navigator.clipboard.readText()).trim();
@@ -754,6 +971,11 @@ function ConnectorConfigDrawer({
       }
       if (entry?.auth_kind === "personal_token") {
         form.setFieldValue("token", extractPastedCredential(text));
+      } else if (entry?.kind === "wps-knowledgebase" || entry?.kind === "cnb") {
+        if (entry?.kind === "cnb") {
+          browserLoginExtraRef.current = null;
+        }
+        form.setFieldValue("token", text);
       } else if (entry?.auth_kind === "auth_code") {
         form.setFieldValue("auth_code", text);
       } else if (entry?.auth_kind === "api_key") {
@@ -1003,6 +1225,27 @@ function ConnectorConfigDrawer({
     }
   };
 
+  const buildCredentialsWithBrowserLogin = (
+    targetEntry: ConnectorCatalogEntry,
+    values: Record<string, unknown>,
+  ): Record<string, unknown> => {
+    const credentials = buildCredentials(targetEntry, values);
+    const extra = browserLoginExtraRef.current;
+    if (
+      targetEntry.kind === "cnb" &&
+      extra &&
+      extra.refresh_token &&
+      credentials.token === extra.token
+    ) {
+      credentials.refresh_token = extra.refresh_token;
+      if (extra.expires_in) credentials.expires_in = extra.expires_in;
+      if (extra.oauth_client_id) {
+        credentials.oauth_client_id = extra.oauth_client_id;
+      }
+    }
+    return credentials;
+  };
+
   const handleProbe = async () => {
     if (!entry) return;
     const values = form.getFieldsValue();
@@ -1073,7 +1316,7 @@ function ConnectorConfigDrawer({
         ? await connectorsApi.testInstance(instance.instance_id)
         : await connectorsApi.testCredentials({
             kind: entry.kind,
-            credentials: buildCredentials(entry, values),
+            credentials: buildCredentialsWithBrowserLogin(entry, values),
           });
       if (r.ok) {
         const tools = r.tools ?? [];
@@ -1126,7 +1369,7 @@ function ConnectorConfigDrawer({
     }
     setSaving(true);
     try {
-      const payload = buildCredentials(entry, values);
+      const payload = buildCredentialsWithBrowserLogin(entry, values);
       if (instance) {
         await connectorsApi.patchInstance(instance.instance_id, {
           display_name: values.display_name as string,
@@ -1175,6 +1418,7 @@ function ConnectorConfigDrawer({
     entry.auth_kind === "oauth2" &&
     entry.oauth_ready &&
     oauthCallbackSupported();
+  const isBrowserLoginKind = BROWSER_LOGIN_KINDS.has(entry.kind);
   const hasAuthorizeUrl = Boolean(authInfo?.authorize_url);
   const hasLoginUrl = Boolean(authInfo?.login_url);
   const guideUrl = authInfo?.guide_url ?? entry.guide_url ?? entry.doc_url;
@@ -1416,6 +1660,16 @@ function ConnectorConfigDrawer({
               )}
             </>
           )}
+          {isBrowserLoginKind && (
+            <Button
+              type="primary"
+              icon={<Sparkles size={14} />}
+              loading={browserLoginPhase === "starting"}
+              onClick={() => void handleStartBrowserLogin()}
+            >
+              {t("connectors.oneClickOAuth", "一键授权")}
+            </Button>
+          )}
           {hasOAuthPopup && (
             <Button
               type="primary"
@@ -1426,7 +1680,7 @@ function ConnectorConfigDrawer({
               {t("connectors.oneClickOAuth", "一键授权")}
             </Button>
           )}
-          {hasAuthorizeUrl && !hideTopAuth && !hasOAuthPopup && (
+          {hasAuthorizeUrl && !hideTopAuth && !hasOAuthPopup && !isBrowserLoginKind && (
             <Button
               type="primary"
               icon={<ExternalLink size={14} />}
@@ -1455,6 +1709,7 @@ function ConnectorConfigDrawer({
           {!hideTopAuth &&
             !hasAuthorizeUrl &&
             !hasLoginUrl &&
+            !isBrowserLoginKind &&
             entry.quick_auth_url &&
             entry.auth_kind !== "oauth2" && (
               <Button
@@ -1468,6 +1723,8 @@ function ConnectorConfigDrawer({
             )}
           {(entry.auth_kind === "personal_token" ||
             entry.auth_kind === "auth_code" ||
+            entry.kind === "wps-knowledgebase" ||
+            entry.kind === "cnb" ||
             (entry.auth_kind === "api_key" &&
               entry.kind !== "feishu-cli" &&
               entry.kind !== "wecom-cli")) && (
@@ -1479,6 +1736,71 @@ function ConnectorConfigDrawer({
             </Button>
           )}
         </div>
+        {isBrowserLoginKind && browserLoginPhase !== "idle" && (
+          <div className={styles.feishuUserAuthBox}>
+            {browserLoginPhase === "authorized" && (
+              <Alert
+                type="success"
+                showIcon
+                message={t(
+                  "connectors.feishuUserAuthSuccess",
+                  "授权完成，请保存连接器",
+                )}
+              />
+            )}
+            {browserLoginPhase === "error" && (
+              <Alert
+                type="error"
+                showIcon
+                message={
+                  browserLoginError ||
+                  t("connectors.feishuUserAuthFailed", "授权失败")
+                }
+              />
+            )}
+            {(browserLoginPhase === "starting" ||
+              browserLoginPhase === "pending") && (
+              <div className={styles.feishuUserAuthHint}>
+                <Spin size="small" />{" "}
+                {t(
+                  "connectors.agentlyPending",
+                  "请打开授权页面完成登录，结果会自动同步。",
+                )}
+              </div>
+            )}
+            {browserLoginPhase === "pending" && browserLoginUserCode && (
+              <div className={styles.quickAuthBar}>
+                <span>
+                  {t("connectors.agentlyUserCode", "授权码")}：
+                  <code>{browserLoginUserCode}</code>
+                </span>
+                <Button
+                  size="small"
+                  icon={<Copy size={12} />}
+                  onClick={() => {
+                    void copyText(browserLoginUserCode).then((ok) => {
+                      if (ok) {
+                        message.success(t("common.copied", "已复制到剪贴板"));
+                      }
+                    });
+                  }}
+                >
+                  {t("common.copy", "复制")}
+                </Button>
+              </div>
+            )}
+            {browserLoginPhase === "pending" && browserLoginUrl && (
+              <div className={styles.quickAuthBar}>
+                <Button size="small" onClick={() => openUrl(browserLoginUrl)}>
+                  {t("connectors.feishuUserAuthReopen", "未弹出？再打开一次")}
+                </Button>
+                <Button size="small" onClick={cancelBrowserLogin}>
+                  {t("connectors.agentlyCancel", "取消授权")}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
 
         {entry && isHostCliConnector(entry.kind) && cliInfo && (
           <div

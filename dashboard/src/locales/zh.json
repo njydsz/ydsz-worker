@@ -6607,7 +6607,8 @@
     "weknoraFound": "已检测到本机 WeKnora 并填入地址",
     "weknoraNotFound": "未在 云顶数字工作台 主机的 127.0.0.1:8080 检测到 WeKnora",
     "weknoraStep1": "打开 WeKnora 并创建 API Key",
-    "weknoraStep2": "检测本机服务，或手动填写部署地址"
+    "weknoraStep2": "检测本机服务，或手动填写部署地址",
+    "baseUrlSchemeRequired": "API 地址需以 https:// 或 http:// 开头（留空将使用官方默认地址）"
   },
   "mbtiPage": {
     "pickAgent": "请先选择一个专家"

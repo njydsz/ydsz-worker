@@ -7,19 +7,24 @@ from typing import Any, Protocol
 from ydsz.infra.connectors.gateway.adapters import (
     agently_cli,
     baidu_map,
+    cnb,
     ctrip_wendao,
     dingtalk_cli,
+    eastmoney_mxds,
     feishu_cli,
     fliggy,
+    gitea,
     meituan_travel,
     obsidian_cli,
     qq_mail,
     qq_music,
+    ragflow,
     tencent_ima,
     tencent_news,
     wechat_reading,
     wecom_cli,
     weknora,
+    wps_knowledgebase,
     yuandian,
 )
 
@@ -49,6 +54,11 @@ _ADAPTERS: dict[str, GatewayAdapter] = {
     "dingtalk-cli": dingtalk_cli,
     "obsidian-cli": obsidian_cli,
     "weknora": weknora,
+    "gitea": gitea,
+    "cnb": cnb,
+    "eastmoney-mxds": eastmoney_mxds,
+    "ragflow": ragflow,
+    "wps-knowledgebase": wps_knowledgebase,
 }
 
 

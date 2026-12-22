@@ -67,6 +67,11 @@ from ydsz.infra.connectors.probe import (
     probe_custom_mcp_server,
 )
 from ydsz.infra.connectors.service import ConnectorNameTakenError, ConnectorService
+from ydsz.infra.connectors.wps_auth import (
+    WPS_BROWSER_LOGIN_KINDS,
+    poll_wps_browser_login,
+    start_wps_browser_login,
+)
 from ydsz.infra.db.repos.connectors import ConnectorRepo
 from ydsz.infra.errors import ErrorCode, YdszError
 from ydsz.infra.utils.locale import resolve_request_locale
@@ -126,6 +131,15 @@ class ExchangeAuthCodeBody(BaseModel):
     code: str
     bkn: str | None = None
     knowledge_base_id: str | None = None
+
+
+class BrowserLoginStartBody(BaseModel):
+    base_url: str | None = None
+
+
+class BrowserLoginPollBody(BaseModel):
+    code: str = Field(..., min_length=8, max_length=512)
+    base_url: str | None = None
 
 
 class TestCredentialsBody(BaseModel):
@@ -365,6 +379,12 @@ def _merge_credentials(
         if isinstance(value, str) and not value.strip():
             continue
         merged[key] = value
+    if kind == "cnb" and str(new.get("token") or new.get("api_key") or "").strip():
+        if not str(new.get("refresh_token") or "").strip():
+            for oauth_key in ("refresh_token", "expires_at", "oauth_client_id"):
+                merged.pop(oauth_key, None)
+        elif new.get("expires_in") is not None and new.get("expires_at") is None:
+            merged.pop("expires_at", None)
     return merged
 
 
@@ -1433,6 +1453,52 @@ async def auth_exchange_code(
     except ValueError as exc:
         raise YdszError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, str(exc)) from exc
     return {"credentials": tokens}
+
+
+@router.post("/connectors/auth/{kind}/browser-login/start", summary="Start connector browser login")
+async def auth_browser_login_start(
+    kind: str,
+    body: BrowserLoginStartBody,
+    user: Any = Depends(current_user),
+) -> dict[str, Any]:
+    """Start a browser or device-code login session for supported connectors."""
+    del user
+    if kind not in WPS_BROWSER_LOGIN_KINDS:
+        raise YdszError(ErrorCode.CONNECTOR_KIND_UNSUPPORTED, f"{kind} does not use browser login")
+    try:
+        return await start_wps_browser_login(kind, base_url=body.base_url or "")
+    except ValueError as exc:
+        raise YdszError(
+            ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
+            str(exc),
+            details={"reason": str(exc)},
+        ) from exc
+
+
+@router.post("/connectors/auth/{kind}/browser-login/poll", summary="Poll connector browser login")
+async def auth_browser_login_poll(
+    kind: str,
+    body: BrowserLoginPollBody,
+    request: Request,
+    user: Any = Depends(current_user),
+) -> dict[str, Any]:
+    """Poll whether a started browser or device-code login session has completed."""
+    del user
+    if kind not in WPS_BROWSER_LOGIN_KINDS:
+        raise YdszError(ErrorCode.CONNECTOR_KIND_UNSUPPORTED, f"{kind} does not use browser login")
+    try:
+        return await poll_wps_browser_login(
+            kind,
+            body.code,
+            base_url=body.base_url or "",
+            locale=resolve_request_locale(request),
+        )
+    except ValueError as exc:
+        raise YdszError(
+            ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
+            str(exc),
+            details={"reason": str(exc)},
+        ) from exc
 
 
 @router.post("/connectors/oauth/start", summary="Start OAuth flow (unified)")

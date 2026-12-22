@@ -1,5 +1,11 @@
 import tencentArdot from "./tencent-ardot.png";
 import baiduMap from "./baidu-map.png";
+import cnb from "./cnb.svg";
+import eastmoneyMxds from "./eastmoney-mxds.svg";
+import gitea from "./gitea.svg";
+import kdocs from "./kdocs.svg";
+import ragflow from "./ragflow.svg";
+import wpsKnowledgebase from "./wps-knowledgebase.svg";
 import ctripWendao from "./ctrip-wendao.png";
 import didi from "./didi.svg";
 import dingtalkCli from "./dingtalk-cli.png";
@@ -33,6 +39,12 @@ export const CONNECTOR_LOGOS: Record<string, string> = {
   "tencent-ardot": tencentArdot,
   "tencent-docs": tencentDocs,
   "baidu-map": baiduMap,
+  gitea,
+  cnb,
+  kdocs,
+  "eastmoney-mxds": eastmoneyMxds,
+  ragflow,
+  "wps-knowledgebase": wpsKnowledgebase,
   "qq-mail": qqMail,
   "qq-music": qqMusic,
   fliggy,

@@ -6607,7 +6607,8 @@
     "weknoraFound": "Detected local WeKnora and filled in the URL",
     "weknoraNotFound": "WeKnora not found at 127.0.0.1:8080 on the Ydsz Worker host",
     "weknoraStep1": "Open WeKnora and create an API Key",
-    "weknoraStep2": "Detect the local service or enter the deployment URL manually"
+    "weknoraStep2": "Detect the local service or enter the deployment URL manually",
+    "baseUrlSchemeRequired": "API URL must start with https:// or http:// (leave empty to use the default)"
   },
   "mbtiPage": {
     "pickAgent": "Select an Agent first"

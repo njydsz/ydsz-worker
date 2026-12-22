@@ -76,13 +76,18 @@ are updating `catalog.json` in the same change.
 | `rss-feed` | RSS / Atom Feed | RSS / Atom 订阅 | media | none | internal |
 | `linear` | Linear | Linear | project | api_key | internal |
 | `tyc-mcp` | Tianyancha | 天眼查 | professional | api_key | remote |
-| `kdocs` | Kingsoft Docs (WPS) | 金山文档 | office | personal_token | remote |
+| `kdocs` | KDocs (WPS Cloud Docs) | 金山文档 | office | personal_token | remote |
 | `tapd` | TAPD | TAPD | project | api_token | remote |
 | `tencent-survey` | Tencent Survey | 腾讯问卷 | productivity | personal_token | remote |
 | `pkulaw` | PKULaw | 北大法宝 | professional | api_key | remote |
 | `tushare` | Tushare | Tushare | professional | api_token | remote |
 | `weknora` | WeKnora | WeKnora | knowledge | custom_fields | gateway |
 | `dify` | Dify | Dify | self_hosted | custom_fields | remote |
+| `ragflow` | ragflow | ragflow | knowledge | custom_fields | gateway |
+| `gitea` | Gitea | Gitea | professional | custom_fields | gateway |
+| `eastmoney-mxds` | Eastmoney Miaoxiang | 东方财富妙想 | professional | api_key | gateway |
+| `cnb` | CNB | CNB 代码托管 | professional | custom_fields | gateway |
+| `wps-knowledgebase` | WPS Knowledge Base | WPS 知识库 | knowledge | custom_fields | gateway |
 
 ## MCP modes / MCP 模式
 
