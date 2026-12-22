@@ -7,6 +7,7 @@
 <p align="center">
   <a href="https://www.python.org/downloads/"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" /></a>
+  <a href="#"><img alt="Version 0.2.261222" src="https://img.shields.io/badge/version-0.2.261222-7b61ff?style=flat-square" /></a>
   <a href="https://pypi.org/project/ydsz-worker/"><img src="https://img.shields.io/pypi/v/ydsz-worker" alt="PyPI" /></a>
   <a href="https://github.com/astral-sh/ruff"><img alt="Code Style: Ruff" src="https://img.shields.io/badge/code%20style-ruff-000000?logo=ruff&logoColor=white" /></a>
 </p>
@@ -29,7 +30,7 @@
 
 **Ydsz Worker** (云顶数字工作台) is an open-source, self-hosted enterprise AI assistant platform. More than just a tool — it is an intelligent partner that works in parallel. Through its multi-agent architecture, it builds a digital work environment that is both independent and collaborative for teams and enterprises. Chat is the interface, configuration is the capability, and all data stays on your own machine.
 
-Talk to agents through the Web Dashboard, Feishu, DingTalk, WeCom, QQ, WeChat, and other IM platforms. Extend capabilities with the **expert library**, **Connectors** (OAuth + MCP), and **ACP** integration for IDE workflows.
+Talk to agents through the Web Dashboard, Feishu, DingTalk, WeCom, QQ, WeChat, Telegram, Discord, Slack, WhatsApp, and other IM platforms. Extend capabilities with the **expert library**, **Connectors** (OAuth + MCP), and **ACP** integration for IDE workflows.
 
 ## ✨ Highlights
 
@@ -56,7 +57,7 @@ Talk to agents through the Web Dashboard, Feishu, DingTalk, WeCom, QQ, WeChat, a
 
 ## 📌 Overview
 
-Ydsz Worker (云顶数字工作台) is a self-hosted AI assistant platform for enterprises and teams. It runs a single process that serves a web dashboard, a CLI, IM channels (Feishu, DingTalk, WeCom, QQ, WeChat, and more), and cron automation — all sharing one control-plane database under `~/.ydsz-worker/` (SQLite by default; PostgreSQL optional).
+Ydsz Worker (云顶数字工作台) is a self-hosted AI assistant platform for enterprises and teams. It runs a single process that serves a web dashboard, a CLI, IM channels (Feishu, DingTalk, WeCom, QQ, WeChat, Telegram, Discord, Slack, WhatsApp, and more), and cron automation — all sharing one control-plane database under `~/.ydsz-worker/` (SQLite by default; PostgreSQL optional).
 
 > **Core idea:** Let AI not only answer questions, but also get things done. Knowledge accumulates through conversation, skills evolve through use, and the platform grows with your business.
 
@@ -102,7 +103,7 @@ Ydsz Worker routes every surface — Web UI, IM, and cron — through one in-pro
 - Workspace backends (expert files): local disk, Docker sandbox, PostgreSQL, COS/S3, and other remote stores — distinct from the control-plane database
 
 ### Channels & automation
-- IM channels: Feishu, DingTalk, WeCom, QQ, WeChat, and more
+- IM channels: Feishu, DingTalk, WeCom, QQ, WeChat, Telegram, Discord, Slack, WhatsApp, and more
 - Proactive cron jobs with natural-language and slash-command triggers
 - Unified message processing across Web UI, IM, and cron surfaces
 
@@ -142,7 +143,7 @@ Here are our mid-to-long term plans:
 - [x] **Shared resource pool** — a central pool of skills and sub-agents that any user can drop into a new expert without rebuilding from scratch.
 - [x] **Expert sharing** — publish your experts to other users in the same deployment, so good configurations are reused instead of recreated.
 - [x] **PC client** — native desktop apps for Windows / macOS / Linux alongside the web dashboard and IM channels.
-- [x] **IM channel integration** — Feishu, DingTalk, WeCom, QQ, WeChat, Telegram, Discord — full platform coverage.
+- [x] **IM channel integration** — Feishu, DingTalk, WeCom, QQ, WeChat, Telegram, Discord, Slack, WhatsApp — full platform coverage.
 
 **In progress**
 - [ ] **AgentTeams** *(Beta)* — let one coordinator autonomously schedule and orchestrate multiple experts to tackle multi-step tasks.
@@ -188,7 +189,7 @@ install.bat
 
 After installation, open a **new terminal** or reload your shell. The installer places `ydsz-worker` on your PATH via `~/.ydsz-worker/bin`. See [scripts/README.md](scripts/README.md) for all install options.
 
-**Desktop app** (GUI, no terminal) — grab the artifact for your platform from [GitHub Releases](https://gitee.com/njydsz/ydsz-worker/releases/latest):
+**Desktop app** (GUI, no terminal) — grab the artifact for your platform from [Releases](https://gitee.com/njydsz/ydsz-worker/releases/latest):
 
 | Platform | Artifact |
 |----------|----------|
@@ -348,6 +349,10 @@ OpenAI-compatible APIs, DashScope (Qwen), Ollama, and other presets — configur
 | **QQ** | Bot AppID, Token |
 | **WeChat** | QR bind / account credentials; [CLI](docs/cli.md) |
 | **WeCom** | Corp ID, Agent Secret |
+| **Discord** | Bot Token (Message Content Intent required) |
+| **Telegram** | Bot Token |
+| **Slack** | Bot / App-Level Token (Socket Mode or Events API) |
+| **WhatsApp** | Cloud API credentials, WAHA, or Evolution |
 | **Web Dashboard** | Enabled by default |
 
 Other kinds (e.g. MQTT) are available via the gateway — see channel setup in the dashboard or CLI.
@@ -444,13 +449,22 @@ See [docs/architecture.md](docs/architecture.md).
 src/ydsz/
   config.py    env-var config
   launch.py    YdszServer boot + uvicorn
+  version.py   package version
   infra/       business core (agents, gateway, cron, db, users, ...)
   api/         HTTP layer — FastAPI app, routers, JWT, SSE
   cli/         CLI layer — Click commands
+  i18n/        backend locale bundles (zh / en)
   dashboard/   built React SPA (wheel artifact)
 
 dashboard/     frontend source (Vite) — edit here, run make build-frontend
-
+gateway/       ydzs-gateway source — IM channel bridge package
+harness/       ydzs-harness source — agent runtime package
+memory/        ydzs-memory source — memory system package
+browser/       ydzs-browser source — browser automation package
+docs/          human-written documentation
+plugins/       bundled plugin examples (skills / tools / channels)
+website/       product website (React + Tailwind)
+desktop/       Wails desktop client shell
 docker/        Docker Compose, entrypoint, build & deploy scripts
 tests/         unit/ + integration/
 ```

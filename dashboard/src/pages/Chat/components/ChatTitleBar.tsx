@@ -3,6 +3,7 @@ import { Dropdown, Switch } from "antd";
 import type { MenuProps } from "antd";
 import { useTranslation } from "react-i18next";
 import {
+  Link2,
   MoreVertical,
   Pin,
   PinOff,
@@ -26,6 +27,7 @@ interface ChatTitleBarProps {
   onRename: (id: string, name: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   onFork: (id: string) => void;
+  onShare?: () => void;
   onDelete: (id: string, compact: boolean) => void | Promise<boolean | void>;
   forkDisabled?: boolean;
   forkDisabledHint?: string;
@@ -43,6 +45,7 @@ export default function ChatTitleBar({
   onRename,
   onPin,
   onFork,
+  onShare,
   onDelete,
   forkDisabled,
   forkDisabledHint,
@@ -93,6 +96,16 @@ export default function ChatTitleBar({
         onClick: () => setCollapseThinking(!collapseThinking),
       },
       { type: "divider" },
+      ...(onShare
+        ? [
+            {
+              key: "share",
+              label: t("chat.publicShare.action", "分享链接"),
+              icon: <Link2 size={14} />,
+              onClick: () => onShare(),
+            },
+          ]
+        : []),
       {
         key: "pin",
         label: session.pinned
@@ -128,6 +141,7 @@ export default function ChatTitleBar({
       session.pinned,
       onPin,
       onFork,
+      onShare,
       onDelete,
       forkDisabled,
       forkDisabledHint,

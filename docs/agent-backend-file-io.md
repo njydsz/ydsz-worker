@@ -1,7 +1,7 @@
 # Agent 内容文件 Backend 严格化改造方案
 
-> 目标：Ydsz Worker 服务端对 agent workspace **内容文件**的读写，一律经 `agent.backend`（或 `resolve_harness_backend`），不再用 `Path(...).write_text` / `read_text` 直连磁盘。  
-> 记忆相关路径除外。不新增统一 I/O 抽象层。
+> 目标：Ydsz Worker 服务端对 agent workspace **内容文件**的读写，一律经 `HarnessAgent.workspace`（ydsz-harness 的 `BackendWorkspace`）并传工作区相对路径，不再用 `Path(...).write_text` / `read_text` 直连磁盘。  
+> 记忆相关路径除外。不得直接使用 `agent.backend` / `resolve_harness_backend`；本文档 §2–§11 为改造过程记录，方法与路径以 §2.2 及现行代码为准。
 
 ---
 
@@ -28,31 +28,31 @@
 workspace_dir = paths.ensure_agent_workspace(agent_id)
 (workspace_dir / "SOUL.md").write_text(text, encoding="utf-8")
 
-# 以后 — path 字符串不变，只换 IO
-soul_path = str(workspace_dir / "SOUL.md")
-backend = await agent_registry.resolve_harness_backend(agent_id)
-await backend.aupload_files([(soul_path, text.encode("utf-8"))])
+# 现在 — 经 BackendWorkspace，传工作区相对路径
+await agent.workspace.aupload_bytes("SOUL.md", text.encode("utf-8"))
+# 同步版：agent.workspace.write_text("SOUL.md", text)
 ```
 
-- **禁止**在 Ydsz Worker 层把 `~/.ydsz-worker/agents/<id>/SOUL.md`「转换」为 `/SOUL.md`、`SOUL.md` 等另一套命名。
-- 专家模板、skills、seed 等：backend 参数中的 path 与原先 `disk_path = workspace_dir / rel` 的字符串形式一致。
+- 路径统一使用**工作区相对路径**（如 `SOUL.md`、`skills/foo/SKILL.md`）；Docker / 对象存储 / bwrap 的映射由 `BackendWorkspace` 内部完成，宿主不按 backend 类型或 `virtual_mode` 分支。
+- 专家模板、skills、seed 等同样以相对路径写入；具体入口按 §2.2 选择。
 
-### 2.2 Backend 获取方式
+### 2.2 BackendWorkspace 获取方式
 
 | 场景 | 用法 |
 |------|------|
-| Agent 已运行 | `agent.backend` |
-| 启动前 / 未运行 | `await agent_registry.resolve_harness_backend(agent_id)` |
+| HTTP（agent 必须运行中） | `require_running_workspace()` — `api/common/workspace.py` |
+| Gateway / IM / 媒体 | `harness_workspace_for_agent()` — `infra/gateway/process/agent_resolve.py` |
+| Agent 启动 seed（SOUL / 专家模板 / 插件） | `_start_agent` 之后使用 `agent.workspace` |
 
-`resolve_harness_backend` 内部已调用 `resolve_backend(spec, workspace_dir=str(workspace))`，`root_dir` 在**创建 backend 时**挂载，日常读写只传业务路径。
+`BackendWorkspace` 由 harness 按 backend 类型构造，内部完成虚拟路径到物理存储的映射；Ydzs 层不感知 backend 种类，也不自行拼接宿主机绝对路径。
 
 ### 2.3 不新增 `workspace_io` 模块
 
-直接调用 backend 协议即可：
+直接调用 `BackendWorkspace` 的接口即可：
 
-- 读：`aread(path)`、`als(path)`、`adownload_files([path])`
-- 写：`aupload_files([(path, bytes)])`
-- 搜：`aglob` / `agrep`
+- 读：`aread_text(path)`、`als(path)`、`adownload_bytes(path)`
+- 写：`aupload_bytes(path, data)` / `aupload_many([(path, bytes)])`
+- 搜：`aglob(pattern)`
 
 现有薄 helper（如 `api/common/workspace.py` 的 `coerce_read_content`、`gateway/backend_files.backend_download_bytes`）可复用，不包装成新层。
 
@@ -107,13 +107,13 @@ await backend.aupload_files([(soul_path, text.encode("utf-8"))])
 
 | 位置 | 现状 | 改造 |
 |------|------|------|
-| `infra/agents/manager.py` `_seed_workspace` | `init_workspace(ws_dir)` 写本地 | `init_workspace(tmp_dir)` → 收集文件 → `backend.aupload_files`，path 为 `str(workspace_dir / rel)` |
-| `infra/agents/persona/` (SOUL / persona render) | `Path.write_text` | 改为 async，参数含 `backend`；`aupload_files([(str(workspace_dir / "SOUL.md"), ...)])` |
+| `infra/agents/manager.py` `_seed_workspace` | `init_workspace(ws_dir)` 写本地 | `init_workspace(tmp_dir)` → 收集文件 → `backend.aupload_many`，path 为 `str(workspace_dir / rel)` |
+| `infra/agents/persona/` (SOUL / persona render) | `Path.write_text` | 改为 async，参数含 `backend`；`aupload_many([(str(workspace_dir / "SOUL.md"), ...)])` |
 | `infra/agents/manager.py` `_start_agent` | 调 `write_soul_md(workspace_dir=...)` | 先 `resolve_harness_backend`，再写 SOUL |
-| `infra/agents/plugins/manager.py` `sync_skills_to_workspace` | `shutil.copytree` 到本地 | 重命名为 `sync_skills_to_backend`；遍历插件目录 → `aupload_files`，path 为 `str(workspace_dir / "skills" / name / ...)` |
-| `infra/agents/manager.py` `_apply_expert_template` | 本地 `write_text` + 可选 `aupload_files` | **删除本地写**；path 用 `str(ws / rel_path.lstrip("/"))`，与原先 `disk_path` 一致 |
+| `infra/agents/plugins/manager.py` `sync_skills_to_workspace` | `shutil.copytree` 到本地 | 重命名为 `sync_skills_to_backend`；遍历插件目录 → `aupload_many`，path 为 `str(workspace_dir / "skills" / name / ...)` |
+| `infra/agents/manager.py` `_apply_expert_template` | 本地 `write_text` + 可选 `aupload_many` | **删除本地写**；path 用 `str(ws / rel_path.lstrip("/"))`，与原先 `disk_path` 一致 |
 | `infra/agents/manager.py` `_ensure_skills_dir` | 本地 `mkdir` | 删除（由 upload 隐式建目录） |
-| `infra/utils/browser_media.py` | 截图写本地 `outbound/screenshots` | 截图后 `aupload_files` 到同逻辑路径，或短期标注仅本地 backend |
+| `infra/utils/browser_media.py` | 截图写本地 `outbound/screenshots` | 截图后 `aupload_many` 到同逻辑路径；截图落点由 `BrowserProfileMiddleware` 限制在专家工作区 `outbound/screenshots` 内 |
 
 ### 4.2 读路径
 
@@ -149,10 +149,10 @@ await backend.aupload_files([(soul_path, text.encode("utf-8"))])
 create(agent)
   ├─ DB insert
   ├─ backend = resolve_harness_backend(agent_id)
-  ├─ _seed_workspace(agent_id)     # tmp → aupload_files，path 带 workspace_dir 前缀
+  ├─ _seed_workspace(agent_id)     # tmp → aupload_many，path 带 workspace_dir 前缀
   ├─ write_soul_md(backend, ...)   # 若需要
   ├─ create_agent(..., init_workspace=False)
-  └─ _apply_expert_template(...)   # 仅 aupload_files
+  └─ _apply_expert_template(...)   # 仅 aupload_many
 ```
 
 - 全程不对内容文件 `Path.write_text`。
@@ -167,7 +167,7 @@ create(agent)
 | **终端** `api/routers/terminal.py` | PTY cwd 仍为 `workspace_dir`；远程 backend 时 UI 禁用或提示「仅本地 backend」 |
 | **记忆删除** `agent_files.delete_daily_memory` | 暂保留本地 `unlink`；待 backend 支持 delete 后统一 |
 | **sessions JSONL** | 记忆豁免 |
-| **默认 filesystem** | `root_dir` = `workspace_dir` 时，`aupload_files` 与原先 `write_text` 落同一文件，默认用户无感 |
+| **默认 filesystem** | `root_dir` = `workspace_dir` 时，`aupload_many` 与原先 `write_text` 落同一文件，默认用户无感 |
 
 ---
 
@@ -179,7 +179,7 @@ create(agent)
 
 1. `resolve_harness_backend(agent_id)`
 2. 若 backend 根目录 listing 为空且本地 `workspace_dir` 有内容文件
-3. 将本地文件（排除记忆豁免目录）`aupload_files` 到 backend，path 仍为 `str(workspace_dir / rel)`
+3. 将本地文件（排除记忆豁免目录）`aupload_many` 到 backend，path 仍为 `str(workspace_dir / rel)`
 
 ### 7.2 默认 filesystem 用户
 
@@ -204,11 +204,11 @@ create(agent)
 
 | 类型 | 内容 |
 |------|------|
-| 单元 | `FakeBackend` 记录 `aupload_files` 的 path 与 bytes；创建 agent 后断言 path 为 `workspace_dir` 下的绝对路径形式 |
+| 单元 | `FakeBackend` 记录 `aupload_many` 的 path 与 bytes；创建 agent 后断言 path 为 `workspace_dir` 下的绝对路径形式 |
 | 单元 | `_apply_expert_template` 不再调用 `Path.write_text` |
 | 单元 | `bootstrap_pending` 经 backend 判断 |
 | 集成 | 默认 filesystem：创建专家 agent 后 `GET workspace/file` 与磁盘一致 |
-| 集成 | Mock 远程 backend：`aupload_files` 收到文件后，本地 staging 无对应内容文件（记忆/ checkpoint 目录除外） |
+| 集成 | Mock 远程 backend：`aupload_many` 收到文件后，本地 staging 无对应内容文件（记忆/ checkpoint 目录除外） |
 
 ---
 
@@ -219,7 +219,7 @@ create(agent)
 - [ ] `gateway/backend_files` 无 agent workspace 本地 fallback
 - [ ] `system_archive` 备份含 backend 内容
 - [ ] `make all` 绿；涉及 dashboard 时 `cd dashboard && npx tsc -b`
-- [ ] 代码审查：新增 agent 内容文件 IO 必须出现 `backend.aread` / `aupload_files` 等，不得 `ensure_agent_workspace(...) / "xxx").write_text`
+- [ ] 代码审查：新增 agent 内容文件 IO 必须出现 `backend.aread` / `aupload_many` 等，不得 `ensure_agent_workspace(...) / "xxx").write_text`
 
 ---
 
@@ -290,7 +290,7 @@ Harness 侧只认调用方传入的 ``workspace_dir``；Docker 默认把它镜�
 | `sandbox_id` | `fixed` 必填 |
 | `username` | `user` 用；缺省时 Ydsz Worker 注入专家所有者用户名 |
 | `previewable` | 仅影响 Admin「我的存储」浏览按钮；默认仅 `fixed` 为 true。专家工作区始终可预览 |
-| `volumes` | 用户自行配置的挂载，原样透传；**不**自动 named volume |
+| `volumes` | 用户自行配置的挂载；运行时会剥离指向宿主机目录的挂载（`omit_docker_volumes`），**不**自动 named volume |
 
 容器命名：
 

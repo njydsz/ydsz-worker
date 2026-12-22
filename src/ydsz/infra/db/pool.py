@@ -134,7 +134,10 @@ class SqlitePool:
                 raise
 
     def close(self) -> None:
-        self._conn.close()
+        # Wait for an in-flight query under the pool lock. Closing the shared
+        # connection underneath another thread is an access violation on Windows.
+        with self._lock:
+            self._conn.close()
 
 
 class _CompatRow(Mapping[str, Any]):
@@ -179,6 +182,14 @@ class _PgConnectionProxy:
 
     def execute(self, sql: str, params: Any = None) -> Any:
         return self._conn.execute(qmark_to_pyformat(sql), params)
+
+    def executemany(self, sql: str, seq_of_params: Any) -> None:
+        # psycopg put executemany on the cursor, not the connection; without
+        # this shim the attribute lookup falls through ``__getattr__`` and
+        # raises AttributeError on sqlite-shaped batch inserts (e.g.
+        # care_push_records on a PostgreSQL control plane).
+        with self._conn.cursor() as cur:
+            cur.executemany(qmark_to_pyformat(sql), seq_of_params)
 
     def executescript(self, sql: str) -> None:
         # Used only if something still calls it; prefer migrate splitter.

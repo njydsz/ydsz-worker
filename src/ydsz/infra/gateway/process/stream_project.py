@@ -10,7 +10,7 @@ from ydsz_gateway.media import MediaBackend
 from ydsz_gateway.models import MessageEvent
 
 from ydsz.i18n import channel_tool_hint_end, channel_tool_hint_start, tool_display_name
-from ydsz.infra.gateway.hitl.format import format_hitl_card, normalize_hitl_request
+from ydsz.infra.gateway.hitl.format import normalize_hitl_request
 from ydsz.infra.gateway.hitl.stream_compat import install_harness_hitl_compat
 from ydsz.infra.gateway.media.tool_media import (
     dedup_tool_result_messages,
@@ -197,15 +197,12 @@ async def _project_chunks(
             if hitl_coordinator is not None and hitl_ctx is not None:
                 record = hitl_coordinator.register_from_request(request, ctx=hitl_ctx)
                 request["pending_id"] = record.pending_id
-                card = format_hitl_card(
-                    record.action_requests,
-                    pending_id=record.pending_id,
-                    locale=loc,
-                )
                 if projection_state is not None:
                     projection_state.hitl_paused = True
                     projection_state.hitl_pending_id = record.pending_id
-                yield MessageEvent.text(card)
+                fallback_event = await hitl_coordinator.present_pending(record, locale=loc)
+                if fallback_event is not None:
+                    yield fallback_event
             return
 
         elif ctype == "state_update":

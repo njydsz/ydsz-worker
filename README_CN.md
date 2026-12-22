@@ -7,6 +7,7 @@
 <p align="center">
   <a href="https://www.python.org/downloads/"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" /></a>
+  <a href="#"><img alt="版本 0.2.261222" src="https://img.shields.io/badge/version-0.2.261222-7b61ff?style=flat-square" /></a>
   <a href="https://pypi.org/project/ydsz-worker/"><img src="https://img.shields.io/pypi/v/ydsz-worker" alt="PyPI" /></a>
   <a href="https://github.com/astral-sh/ruff"><img alt="Code Style: Ruff" src="https://img.shields.io/badge/code%20style-ruff-000000?logo=ruff&logoColor=white" /></a>
 </p>
@@ -29,7 +30,7 @@
 
 **云顶数字工作台（Ydsz Worker）** 是一个开源、自托管的企业级 AI 助手平台。它不仅是工具，更是可并行运作的智能伙伴——通过多 Agent 架构，为团队和企业构建既独立又协作的数字工作环境。对话即操作，配置即能力，所有数据完全留存在你自己的机器上。
 
-借助飞书、钉钉、企业微信、QQ、微信等 IM 平台与 Agent 对话；通过**专家库**一键创建专业角色，通过 **Connector**（OAuth + MCP）接入外部服务，通过 **ACP** 与 IDE / 终端 AI 工具双向协作。
+借助飞书、钉钉、企业微信、QQ、微信、Telegram、Discord、Slack、WhatsApp 等 IM 平台与 Agent 对话；通过**专家库**一键创建专业角色，通过 **Connector**（OAuth + MCP）接入外部服务，通过 **ACP** 与 IDE / 终端 AI 工具双向协作。
 
 ## ✨ 亮点
 
@@ -56,7 +57,7 @@
 
 ## 📌 概述
 
-云顶数字工作台（Ydsz Worker）是面向企业与团队的自托管 AI 助手平台。单进程同时提供 Web 控制台、CLI、IM 通道（飞书、钉钉、企业微信、QQ、微信等）与定时任务，共享 `~/.ydsz-worker/` 下的控制面数据库（默认 SQLite；可选 PostgreSQL）。
+云顶数字工作台（Ydsz Worker）是面向企业与团队的自托管 AI 助手平台。单进程同时提供 Web 控制台、CLI、IM 通道（飞书、钉钉、企业微信、QQ、微信、Telegram、Discord、Slack、WhatsApp 等）与定时任务，共享 `~/.ydsz-worker/` 下的控制面数据库（默认 SQLite；可选 PostgreSQL）。
 
 > **核心理念：** 让 AI 不仅回答问题，更能动手做事。知识在对话中积累，技能在使用中沉淀，陪伴企业每一步成长。
 
@@ -102,7 +103,7 @@
 - 工作区后端（专家文件）：本地磁盘、Docker 沙箱、PostgreSQL、COS/S3 及其他远程存储 — 与控制面数据库分离
 
 ### 通道与自动化
-- IM 通道：飞书、钉钉、企业微信、QQ、微信等
+- IM 通道：飞书、钉钉、企业微信、QQ、微信、Telegram、Discord、Slack、WhatsApp 等
 - 主动定时任务，支持自然语言和斜杠命令触发
 - Web UI、IM、定时任务共用同一套消息处理链路
 
@@ -142,7 +143,7 @@
 - [x] **资源共享池** — 构建技能 / 子智能体共享池，用户在创建专家时可直接取用。
 - [x] **专家共享** — 支持用户将自有专家共享给其他用户使用。
 - [x] **PC 端客户端** — Windows / macOS / Linux 原生桌面应用。
-- [x] **IM 通道集成** — 飞书、钉钉、企业微信、QQ、微信、Telegram、Discord 全平台覆盖。
+- [x] **IM 通道集成** — 飞书、钉钉、企业微信、QQ、微信、Telegram、Discord、Slack、WhatsApp 全平台覆盖。
 
 **进行中**
 - [ ] **AgentTeams** *（Beta）* — 协调者自主调度多位专家协同完成复杂多步骤任务。
@@ -329,6 +330,10 @@ OpenAI 兼容 API、DashScope（千问）、Ollama 等预设 — 在控制台或
 | **QQ** | Bot AppID、Token |
 | **微信** | 扫码绑定 / 账号凭证；见 [CLI](docs/cli.md) |
 | **企业微信** | Corp ID、Agent Secret |
+| **Discord** | Bot Token（需开启 Message Content Intent） |
+| **Telegram** | Bot Token |
+| **Slack** | Bot / App-Level Token（Socket Mode 或 Events API） |
+| **WhatsApp** | Cloud API 凭证、WAHA 或 Evolution |
 | **Web 控制台** | 默认启用 |
 
 ### 支持的连接器
@@ -417,14 +422,26 @@ YdszServer
 
 ```
 src/ydsz/
-  config.py    环境变量配置
-  launch.py    YdszServer 启动 + uvicorn
-  infra/       业务核心（agents、gateway、cron、db、users …）
-  api/         HTTP 层 — FastAPI 路由、JWT、SSE
-  cli/         CLI 层 — Click 命令
-  dashboard/   构建后的 React SPA（wheel 产物）
+ config.py    环境变量配置
+ launch.py    YdszServer 启动 + uvicorn
+ version.py   包版本
+ infra/       业务核心（agents、gateway、cron、db、users …）
+ api/         HTTP 层 — FastAPI 路由、JWT、SSE
+ cli/         CLI 层 — Click 命令
+ i18n/        后端语言包（zh / en）
+ dashboard/   构建后的 React SPA（wheel 产物）
 
 dashboard/     前端源码（Vite）— 在此编辑，运行 make build-frontend
+gateway/       ydzs-gateway 源码 — IM 通道桥接包
+harness/        ydzs-harness 源码 — Agent 运行时包
+memory/         ydzs-memory 源码 — 记忆系统包
+browser/        ydzs-browser 源码 — 浏览器自动化包
+docs/          项目文档
+plugins/       内置插件示例（技能 / 工具 / 通道）
+website/       产品官网（React + Tailwind）
+desktop/       Wails 桌面客户端外壳
+docker/        Docker Compose、入口脚本、构建与部署脚本
+tests/         单元测试 + 集成测试
 ```
 
 ## 🛠️ 开发

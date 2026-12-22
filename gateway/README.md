@@ -28,7 +28,7 @@
 
 ---
 
-**ydsz-gateway** is a multi-platform IM channel bridge with a unified message abstraction for AI agents and bots. It connects to mainstream IM platforms and normalizes every inbound message into one processing pipeline, so your agent logic is written **once** and runs across Feishu, DingTalk, QQ, WeCom, WeChat iLink, Yuanbao, Xiaoyi, MQTT, and Telegram.
+**ydsz-gateway** is a multi-platform IM channel bridge with a unified message abstraction for AI agents and bots. It connects to mainstream IM platforms and normalizes every inbound message into one processing pipeline, so your agent logic is written **once** and runs across Feishu, DingTalk, QQ, WeCom, WeChat iLink, Yuanbao, Xiaoyi, MQTT, Telegram, Discord, Slack, and WhatsApp.
 
 > ydsz-gateway's design goal: you write a single async message processor, and the gateway handles transport, parsing, media, and delivery for every platform behind a common interface.
 
@@ -36,7 +36,7 @@
 
 | | Feature | Description |
 |---|---------|-------------|
-| 🔌 | **10 platforms, one processor** | Feishu, DingTalk, QQ, WeCom, WeChat iLink, Yuanbao, Xiaoyi, MQTT, Telegram, Discord — all behind one interface |
+| 🔌 | **12 platforms, one processor** | Feishu, DingTalk, QQ, WeCom, WeChat iLink, Yuanbao, Xiaoyi, MQTT, Telegram, Discord, Slack, WhatsApp — all behind one interface |
 | 🧩 | **Unified abstraction** | `BaseChannel` turns each platform's quirks into a common `InboundMessage` / `MessageEvent` model |
 | 📨 | **Streaming events** | Your processor is an async generator yielding `MessageEvent` — first-class token streaming |
 | 💾 | **Pluggable media** | `MediaBackend` stores attachments; `FileSystemMediaBackend` ships by default |
@@ -56,7 +56,7 @@ Harness Gateway sits between your agent and the outside world. Each platform is 
 | Layer | Technology |
 |-------|-----------|
 | **Language** | Python 3.12+ |
-| **Channel model** | `BaseChannel` + per-platform adapter (10 built-in) |
+| **Channel model** | `BaseChannel` + per-platform adapter (12 built-in) |
 | **Messaging model** | `InboundMessage` / `MessageEvent` / `ContentPart` |
 | **Orchestration** | `ChannelManager` (async queues, worker pools) |
 | **Media** | `MediaBackend` (`FileSystemMediaBackend` default) |
@@ -78,10 +78,21 @@ Harness Gateway sits between your agent and the outside world. Each platform is 
 | Xiaoyi (小艺) | `xiaoyi` | — | ✅ | ✅ |
 | MQTT | `mqtt` | MQTT | ✅ | ✅ |
 | Telegram | `telegram` | Long-polling | ✅ | ✅ |
+| Discord | `discord` | Gateway WebSocket | ✅ | ✅ |
+| Slack | `slack` | Socket Mode / Events API | ✅ | ✅ |
+| WhatsApp | `whatsapp` | Cloud API / WAHA / Evolution | ✅ | ✅ |
 
 ##### Discord
 
 Use a Bot Token and enable Message Content Intent in the developer portal. `allow_all_channels` defaults to `True`, including configurations without this field, allowing all guild channels accessible to the bot. Set it to `False` to restrict access to `allowed_channel_ids` (empty denies guild messages). DMs always require `allowed_user_ids`; an empty user list denies DMs. Guild messages require a direct bot mention by default, and threads inherit parent-channel access. Supports HTTP proxying, attachments, typing and split replies. See [`examples/discord_bot.py`](examples/discord_bot.py).
+
+##### Slack
+
+Connect with a Bot Token plus an App-Level Token in Socket Mode, or via the Events API HTTP endpoint. Configure rate limits, media handling and DM/policy rules from the host channel config; see `examples/slack_bot.py`.
+
+##### WhatsApp
+
+Three transports are supported: the official Cloud API, a self-hosted WAHA instance, or an Evolution API server. Credentials and webhooks are configured from the host channel config; see `examples/whatsapp_bot.py`.
 
 #### Telegram delivery and callbacks
 

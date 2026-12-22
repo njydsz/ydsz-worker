@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -12,9 +12,11 @@ from ydsz_harness.slash import SlashCommand
 
 from ydsz.i18n.domains.slash import tr
 from ydsz.infra.agents.security.hitl_session import HitlSessionPolicyStore
+from ydsz.infra.gateway.hitl.approval_prompt import parse_prompt_request_id
 from ydsz.infra.gateway.hitl.format import (
     extract_questions,
     format_ask_card,
+    format_hitl_card,
     is_ask_action_requests,
     parse_action_requests,
     parse_ask_reply,
@@ -31,6 +33,23 @@ if TYPE_CHECKING:
     from ydsz.infra.gateway.slash.ctx import SlashCtx
 
 _log = logging.getLogger(__name__)
+
+ApprovalSticky = Literal["once", "tool", "all"]
+
+
+def split_approve_command(arg: str) -> tuple[str, ApprovalSticky]:
+    """Split ``/approve <id> tool|all`` into the pending id and the bypass."""
+    parts = arg.split()
+    if len(parts) >= 2:
+        pending = " ".join(parts[:-1])
+        suffix = parts[-1]
+        if suffix == "tool":
+            return pending, "tool"
+        if suffix == "all":
+            return pending, "all"
+        if suffix == "once":
+            return pending, "once"
+    return arg.strip(), "once"
 
 
 @dataclass
@@ -223,6 +242,56 @@ class HitlChannelCoordinator:
     ) -> None:
         self._store = store or HitlPendingStore()
         self.session_policies = session_policies or HitlSessionPolicyStore()
+        self._native_approval_sender: Callable[[HitlPendingRecord], Awaitable[bool]] | None = None
+
+    def set_native_approval_sender(
+        self,
+        sender: Callable[[HitlPendingRecord], Awaitable[bool]] | None,
+    ) -> None:
+        """Route a pause to the channel's native approval card when it has one."""
+        self._native_approval_sender = sender
+
+    async def send_native_approval(self, record: HitlPendingRecord) -> bool:
+        """True when a native card was sent and the text card can be skipped."""
+        sender = self._native_approval_sender
+        if sender is None:
+            return False
+        try:
+            return bool(await sender(record))
+        except Exception:
+            _log.exception("native approval card failed pending=%s", record.pending_id)
+            return False
+
+    async def present_pending(
+        self,
+        record: HitlPendingRecord,
+        *,
+        locale: str | Locale,
+        next_card_text: str | None = None,
+    ) -> MessageEvent | None:
+        """Single presentation entry for approvals, question 1, and follow-up questions.
+
+        Returns ``None`` when the channel already delivered the prompt natively
+        (or via its own text fallback), or a ``MessageEvent`` for text-only
+        surfaces (dashboard / CLI / channels without ``request_approval``).
+        """
+        lang = normalize_locale(str(locale))
+        if await self.send_native_approval(record):
+            return None
+        if next_card_text is not None:
+            return MessageEvent.text(
+                f"{tr('ask.answer_recorded', lang)}\n\n{next_card_text}",
+                metadata={"ydsz_hitl_pending_id": record.pending_id},
+            )
+        card = format_hitl_card(
+            record.action_requests,
+            pending_id=record.pending_id,
+            locale=lang,
+        )
+        return MessageEvent.text(
+            card,
+            metadata={"ydsz_hitl_pending_id": record.pending_id},
+        )
 
     @property
     def store(self) -> HitlPendingStore:
@@ -302,6 +371,7 @@ class HitlChannelCoordinator:
         *,
         agent_id: str,
         user_id: int,
+        thread_id: str | None = None,
     ) -> HitlPendingRecord | None:
         """Return the open ``ask_user_question`` pause this user may answer.
 
@@ -315,7 +385,43 @@ class HitlChannelCoordinator:
             return None
         if not is_ask_action_requests(record.action_requests):
             return None
+        inbound = (thread_id or "").strip()
+        if inbound:
+            room_match = record.thread_id == inbound
+            member_match = bool(record.resume_thread_id) and record.resume_thread_id == inbound
+            if not room_match and not member_match:
+                return None
         return record
+
+    def resolve_ask_card_callback(
+        self,
+        session_key: str,
+        *,
+        request_id: str,
+        agent_id: str,
+        user_id: int,
+        thread_id: str | None = None,
+    ) -> tuple[HitlPendingRecord | None, bool]:
+        """Match a native question-card click against the active pending step.
+
+        Returns ``(record, stale)``. When ``stale`` is True, the clicked card
+        belongs to an expired, superseded, or out-of-order question and must
+        not be forwarded to the model as a regular chat turn.
+        """
+        target_pending_id, target_index = parse_prompt_request_id(request_id)
+        if not target_pending_id:
+            return None, True
+        record = self.resolve_ask_pending(
+            session_key,
+            agent_id=agent_id,
+            user_id=user_id,
+            thread_id=thread_id,
+        )
+        if record is None:
+            return None, True
+        if record.pending_id != target_pending_id or record.ask_question_index != target_index:
+            return None, True
+        return record, False
 
     @staticmethod
     def build_answer_decisions(
@@ -421,7 +527,14 @@ class HitlChannelCoordinator:
         if next_card is not None:
             if outcome is not None:
                 outcome.awaiting_more = True
-            yield MessageEvent.text(f"{tr('ask.answer_recorded', lang)}\n\n{next_card}")
+            latest = self._store.get(record.pending_id) or record
+            fallback_event = await self.present_pending(
+                latest,
+                locale=lang,
+                next_card_text=next_card,
+            )
+            if fallback_event is not None:
+                yield fallback_event
             return
         if resume_message is None:
             yield MessageEvent.error_event(tr("hitl.expired", lang))
@@ -494,12 +607,15 @@ class HitlChannelCoordinator:
         yield MessageEvent.typing()
 
         approve = cmd.name == "approve"
-        arg = cmd.args.strip()
+        arg, sticky = split_approve_command(cmd.args) if approve else (cmd.args.strip(), "once")
         record = self._resolve_slash_record(ctx, approve=approve, arg=arg, lang=lang)
         if isinstance(record, MessageEvent):
             yield record
             return
 
+        effective: ApprovalSticky = sticky
+        if record is not None and approve and sticky != "once":
+            effective = self._apply_sticky(record, sticky)
         reject_message = None if approve else (arg or None)
         thread_id = record.thread_id if record is not None else await ensure_thread_id(ctx)
         action_requests = record.action_requests if record is not None else []
@@ -517,10 +633,9 @@ class HitlChannelCoordinator:
             )
             if handed is not None:
                 if handed:
-                    ack = (
-                        tr("hitl.approved_ack", lang) if approve else tr("hitl.rejected_ack", lang)
+                    yield MessageEvent.text(
+                        self._decision_ack(lang, approve=approve, sticky=effective)
                     )
-                    yield MessageEvent.text(ack)
                 else:
                     yield MessageEvent.error_event(tr("hitl.expired", lang))
                 return
@@ -564,10 +679,9 @@ class HitlChannelCoordinator:
                 hitl_ctx=hitl_ctx,
             ):
                 if record is not None and not ack_sent:
-                    ack = (
-                        tr("hitl.approved_ack", lang) if approve else tr("hitl.rejected_ack", lang)
+                    yield MessageEvent.text(
+                        self._decision_ack(lang, approve=approve, sticky=effective)
                     )
-                    yield MessageEvent.text(ack)
                     ack_sent = True
                 had_output = True
                 yield ev
@@ -588,8 +702,7 @@ class HitlChannelCoordinator:
             return
 
         if record is not None and not ack_sent:
-            ack = tr("hitl.approved_ack", lang) if approve else tr("hitl.rejected_ack", lang)
-            yield MessageEvent.text(ack)
+            yield MessageEvent.text(self._decision_ack(lang, approve=approve, sticky=effective))
 
         if record is not None and resolved_status is not None:
             self._store.mark_resolved(record.pending_id, resolved_status)
@@ -599,6 +712,45 @@ class HitlChannelCoordinator:
 
         if outcome is not None and (had_output or projection_state.hitl_paused):
             outcome.completed_turn = True
+
+    def _apply_sticky(
+        self,
+        record: HitlPendingRecord,
+        sticky: ApprovalSticky,
+    ) -> ApprovalSticky:
+        """Remember a chat-scoped bypass before the graph resumes."""
+        if sticky == "once":
+            return "once"
+        thread_ids: list[str] = []
+        for raw_thread_id in (record.thread_id, record.resume_thread_id):
+            if isinstance(raw_thread_id, str) and raw_thread_id.strip():
+                tid = raw_thread_id.strip()
+                if tid not in thread_ids:
+                    thread_ids.append(tid)
+        if sticky == "all":
+            for thread_id in thread_ids:
+                self.session_policies.set(thread_id, {"mode": "allow_all"})
+            return "all"
+        names: list[str] = []
+        for action in record.action_requests:
+            if isinstance(action, dict):
+                name = action.get("name")
+                if isinstance(name, str) and name and name not in names:
+                    names.append(name)
+        for thread_id in thread_ids:
+            current = self.session_policies.get(thread_id)
+            self.session_policies.set(thread_id, current.with_tools(names))
+        return "tool"
+
+    @staticmethod
+    def _decision_ack(lang: Locale, *, approve: bool, sticky: ApprovalSticky) -> str:
+        if not approve:
+            return tr("hitl.rejected_ack", lang)
+        if sticky == "tool":
+            return tr("hitl.approved_tool_ack", lang)
+        if sticky == "all":
+            return tr("hitl.approved_all_ack", lang)
+        return tr("hitl.approved_ack", lang)
 
     def _resolve_slash_record(
         self,

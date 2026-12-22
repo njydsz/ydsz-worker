@@ -1,6 +1,8 @@
 import { Switch, Tooltip } from "antd";
 import { CheckCircle, Loader2, Plug } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useServerTimezone } from "@/hooks/useServerTimezone";
+import { formatServerDateTime } from "@/utils/formatMessageTime";
 import {
   CHANNEL_LABEL_KEYS,
   CHANNEL_LABELS,
@@ -42,6 +44,7 @@ export function ChannelCard({
   onToggleEnabled,
 }: ChannelCardProps) {
   const { t } = useTranslation();
+  const timeZone = useServerTimezone();
   const icon = CHANNEL_ICONS[channelKey];
   const labelKey = CHANNEL_LABEL_KEYS[channelKey];
   const label = labelKey
@@ -113,6 +116,16 @@ export function ChannelCard({
     );
   };
 
+  const healthHint = runtime?.last_inbound_at
+    ? `${t("channels.lastInbound", {
+        time: formatServerDateTime(runtime.last_inbound_at, timeZone),
+      })} · ${t("channels.channelHealth", {
+        reconnect: runtime.reconnect_count ?? 0,
+        stale: runtime.dropped_stale ?? 0,
+        duplicate: runtime.dropped_duplicate ?? 0,
+      })}`
+    : null;
+
   const cardClass = [
     styles.channelCard,
     enabled ? styles.enabled : styles.normal,
@@ -154,7 +167,14 @@ export function ChannelCard({
         {t(`channels.intro_${channelKey}`, label)}
       </p>
 
-      <div className={styles.cardBottom}>{renderStatusBadge()}</div>
+      <div className={styles.cardBottom}>
+        {renderStatusBadge()}
+        {healthHint ? (
+          <span className={styles.channelHealthHint} title={healthHint}>
+            {healthHint}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }

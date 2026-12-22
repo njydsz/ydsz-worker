@@ -4,7 +4,7 @@
 
 ## 用户命令与表现
 
-升级本次 Ydsz Worker 和 ydsz-memory 0.9.11 或更新版本，重启 Ydsz Worker 一次加载控制入口。之后每次整理无需停服：
+升级本次 Ydsz Worker 和 ydsz-memory 1.0.9 或更新版本，重启 Ydsz Worker 一次加载控制入口。之后每次整理无需停服：
 
 ```bash
 ydsz memory list             # 只看可整理的智能体名称和 ID，不触发维护
@@ -16,12 +16,12 @@ ydsz memory slim --all       # 顺序整理列表中所有符合条件的智能�
 不需要记住 agent 名称或 ID；没有默认智能体时会列出运行中、使用兼容 SQLite 记忆库的智能体，
 输入编号即可。重名时可用同时显示的 ID 区分，Ctrl+C 可退出选择，不会触发整理。
 已用 `ydsz-worker agent use` 选择默认智能体时会沿用该选择，执行前打印目标 ID。
-本地源码也可从 ydsz-memory 目录执行：
+本地源码也可从 monorepo 的 `memory/` 目录执行：
 
 ```bash
-./scripts/memory-slim --online       # 同样支持默认智能体或编号选择
-./scripts/memory-slim --online ID    # 指定 ID
-./scripts/memory-slim --online --all # 顺序整理所有符合条件的智能体
+./memory/scripts/memory-slim --online       # 同样支持默认智能体或编号选择
+./memory/scripts/memory-slim --online ID    # 指定 ID
+./memory/scripts/memory-slim --online --all # 顺序整理所有符合条件的智能体
 ```
 
 `--all` 在启动时获取一次 `memory list` 的候选列表，范围是当前 YDSZ_HOME 内所有用户的
@@ -35,7 +35,7 @@ ydsz memory slim --all       # 顺序整理列表中所有符合条件的智能�
 
 上述终端命令直接触发维护，不是预览。它连接运行中的同一个 YDSZ_HOME 实例，不会启动第二份 Ydsz Worker；
 不指定数据库路径，服务使用该智能体实际打开的 SQLite 文件。
-原 `ydsz-memory db slim FILE` / `scripts/memory-slim FILE` 仍然是离线预览入口。
+原 `ydsz-memory db slim FILE` / `memory/scripts/memory-slim FILE` 仍然是离线预览入口。
 
 终端和聊天页面显示：等待当前任务结束 → 备份 → 去重历史上下文 → 压缩 → 恢复。
 等待期间不强行中断当前对话；120 秒内找不到空闲窗口时失败退出，不迁移。

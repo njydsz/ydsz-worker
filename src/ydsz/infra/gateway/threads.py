@@ -433,6 +433,9 @@ class ThreadRegistry:
     def get_thread(self, thread_id: str) -> ThreadRow | None:
         return self._threads.get(thread_id)
 
+    def save_turn(self, thread_id: str, turn_id: str, data: str, expected: str | None) -> bool:
+        return self._threads.save_turn(thread_id, turn_id, data, expected)
+
     def list_threads(self, *, agent_id: str, user_id: int, limit: int = 50) -> list[ThreadRow]:
         return self._threads.list_by_agent_user(agent_id=agent_id, user_id=user_id, limit=limit)
 

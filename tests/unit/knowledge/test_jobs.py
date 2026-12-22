@@ -247,3 +247,47 @@ def test_resume_pending_index_jobs_resets_processing_and_enqueues(
 
     assert repo.get_document(doc.id).status == "pending"
     assert enqueued == [(kb.id, doc.id)]
+
+
+def test_enqueue_index_document_serializes_same_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs.reset_index_semaphore_for_tests()
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    entered = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def blocking(_services: object, _kb: str, _doc: str) -> None:
+        nonlocal active, peak, calls
+        with lock:
+            active += 1
+            calls += 1
+            peak = max(peak, active)
+        entered.set()
+        assert release.wait(timeout=2)
+        with lock:
+            active -= 1
+
+    monkeypatch.setattr(jobs, "process_document", blocking)
+    services = SimpleNamespace(
+        config=SimpleNamespace(knowledge=SimpleNamespace(index_concurrency=2))
+    )
+
+    async def run() -> None:
+        first = jobs.enqueue_index_document(services, "kb", "same")
+        second = jobs.enqueue_index_document(services, "kb", "same")
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert peak == 1
+        release.set()
+        await asyncio.gather(first, second)
+
+    asyncio.run(run())
+    assert calls == 2
+    assert peak == 1

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import random
 import shutil
 import threading
 import time
@@ -31,7 +33,11 @@ from ydsz.infra.agents.memory.settings import (
 )
 from ydsz.infra.agents.memory.slim import MemorySlimCoordinator
 from ydsz.infra.agents.providers import ProviderStore, sync_providers_to_harness
-from ydsz.infra.agents.providers.health import ModelHealthRegistry
+from ydsz.infra.agents.providers.health import (
+    ModelHealthRegistry,
+    provider_status,
+    transient_model_failure,
+)
 from ydsz.infra.agents.security import SecuritySettingsStore, ToolGuardRulesStore
 from ydsz.infra.agents.security.hitl_session import (
     HitlSessionPolicyStore,
@@ -60,6 +66,7 @@ from ydsz.infra.agents.settings.runtime_limits import (
     AGENT_RUNTIME_CONFIG_KEYS,
     apply_agent_runtime_to_stream_request,
     merge_agent_runtime_values,
+    resolve_model_retry,
 )
 from ydsz.infra.agents.settings.runtime_limits import (
     resolve_context_max_tokens as config_context_max_tokens,
@@ -72,6 +79,7 @@ from ydsz.infra.agents.spec import (
 from ydsz.infra.backend.docker_spec import (
     enrich_docker_backend_spec,
     inject_docker_global_environment,
+    omit_docker_volumes,
 )
 from ydsz.infra.backend.resolver import (
     default_agent_backend_spec,
@@ -1637,6 +1645,69 @@ class AgentManager:
         finally:
             self._end_invocation(agent_id)
 
+    def _chat_recovery(
+        self, agent_id: str, req: dict[str, Any], state: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Build harness resume/retry options from the host's private turn state."""
+        agent = None
+        with suppress(Exception):
+            agent = (
+                self._harness_manager.get_agent(agent_id).agent if self._harness_manager else None
+            )
+        protocol = getattr(agent, "protocol", None)
+        manual = state.pop("resume_checkpoint", None)
+        if getattr(protocol, "supports_model_resume", False) is not True:
+            if manual:
+                raise ValueError("This agent does not support model recovery")
+            return {}
+        cfg = self.get_config(agent_id)
+        retry = resolve_model_retry(cfg)
+        attempts = cfg.get("turn_resume_max_attempts")
+        maximum = min(10, max(0, attempts)) if isinstance(attempts, int) else 0
+        # The signature is a guard, never a source of authority. Every request
+        # is rebuilt with the current user's permissions and resource policies.
+        scope = {
+            k: req.get(k)
+            for k in (
+                "agent_id",
+                "thread_id",
+                "user",
+                "allowed_tools",
+                "skills",
+                "mcp_servers",
+                "conversation_mode",
+            )
+        }
+        fingerprint = hashlib.sha256(
+            json.dumps(scope, sort_keys=True, default=str).encode()
+        ).hexdigest()
+        state.update(scope=fingerprint, maximum=maximum)
+        state.pop("checkpoint", None)
+        if manual and state.pop("resume_scope", None) != fingerprint:
+            raise ValueError("Turn resources changed, cannot resume")
+        opts = req.get("configurable") or {}
+        automatic = opts.get("ydsz_auto_route") is True
+        ref = str(req.get("model") or opts.get("model") or "")
+
+        def decide(exc: Exception, checkpoint: dict[str, Any]) -> float | None:
+            from langgraph.errors import GraphRecursionError
+
+            if isinstance(exc, GraphRecursionError) or transient_model_failure(exc):
+                state["checkpoint"] = checkpoint
+            count = int(state.get("count", 0))
+            if (
+                not transient_model_failure(exc)
+                or count >= maximum
+                or state.get("sent_partial")
+                or state.get("stopped")
+            ):
+                return None
+            state["interruption"] = provider_status(exc) or type(exc).__name__
+            delay = min(retry.max_delay, retry.initial_delay * 2**count) * random.uniform(0.8, 1.0)
+            return float(max(delay, self._model_health.retry_after(ref) if automatic else 0.0))
+
+        return {"on_model_failure": decide, "resume_checkpoint": manual}
+
     async def stream(self, agent_id: str, request: dict[str, Any]) -> AsyncIterator[Any]:
         """Stream harness chunks (Langfuse tracing handled inside ydsz-harness)."""
         if self._harness_manager is None:
@@ -1648,12 +1719,21 @@ class AgentManager:
             self._track_invocation(agent_id),
         ):
             self._apply_pending_bootstrap_graph_refresh(agent_id)
+            request = dict(request)
+            recovery = request.pop("_ydsz_turn", None)
             req = self._prepare_stream_request(agent_id, request)
+            if recovery is not None:
+                recovery["recursion_limit"] = req.get("recursion_limit") or 9999
             with (
                 hitl_thread_scope(thread_id_from_request(req)),
                 turn_model_scope(self._stream_model_label(agent_id, req, thread_id)),
             ):
-                async for chunk in self._harness_manager.stream(agent_id, cast(Any, req)):
+                options = (
+                    self._chat_recovery(agent_id, req, recovery) if recovery is not None else {}
+                )
+                async for chunk in self._harness_manager.stream(
+                    agent_id, cast(Any, req), **options
+                ):
                     yield chunk
             self._apply_pending_bootstrap_graph_refresh(agent_id)
 
@@ -3167,7 +3247,8 @@ class AgentManager:
         )
         # Windows: the dashboard defaults local backends to root_dir "/", which
         # resolves to a drive other than the workspace and breaks path checks.
-        return windows_neutralize_host_root(resolved, workspace_dir=workspace_dir)
+        neutralized = windows_neutralize_host_root(resolved, workspace_dir=workspace_dir)
+        return omit_docker_volumes(neutralized)
 
     def resolved_backend_spec(self, agent_id: str) -> Any:
         """Backend spec for *agent_id* with Ydsz Worker docker enrichments applied."""
@@ -3663,6 +3744,9 @@ class AgentManager:
         from ydsz.infra.agents.middleware.binary_read_guard import BinaryReadGuardMiddleware
         from ydsz.infra.agents.middleware.browser_profile import BrowserProfileMiddleware
         from ydsz.infra.agents.middleware.reasoning import ReasoningRequestMiddleware
+        from ydsz.infra.agents.middleware.shared_asset_guard import (
+            SharedAgentAssetGuardMiddleware,
+        )
         from ydsz.infra.agents.middleware.thread_artifacts import ThreadArtifactsMiddleware
         from ydsz.infra.agents.middleware.token_quota import TokenQuotaMiddleware
         from ydsz.infra.agents.middleware.workspace_image import (
@@ -3687,7 +3771,12 @@ class AgentManager:
             ),
             ReasoningRequestMiddleware(),
             KnowledgeSearchHintMiddleware(),
-            BrowserProfileMiddleware(),
+            BrowserProfileMiddleware(workspace_dir=ws.workspace_dir),
+            SharedAgentAssetGuardMiddleware(
+                owner_user_id=getattr(row, "user_id", None),
+                user_repo=self._repos.user_repo,
+                workspace=ws,
+            ),
             BinaryReadGuardMiddleware(),
             WorkspaceImageMaterializeMiddleware(workspace=ws),
             ThreadArtifactsMiddleware(

@@ -87,7 +87,7 @@ This starts a **standalone** `YdszServer` (reads `~/.ydsz-worker`), boots the ag
 Pin the default agent for convenience:
 
 ```bash
-ydsz-worker user login --username you
+ydsz-worker config set-user you          # pin acting user (or pass root --user)
 # set default_agent in ~/.ydsz-worker/cli_state.json, or:
 ydsz-worker --agent main acp
 ```

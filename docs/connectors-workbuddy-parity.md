@@ -32,14 +32,14 @@
 
 ## 3. 对照总表
 
-图例：✅ 已有 ｜ 🆕 本次新增（available） ｜ ⏳ 本次新增（coming_soon） ｜ ❌ 不纳入
+图例：✅ 已有 ｜ ❌ 不纳入
 
 | WorkBuddy 连接器 | ydsz kind | 状态 | 说明 |
 |------------------|-----------|------|------|
 | 腾讯文档 | `tencent-docs` | ✅ | 端点同为 docs.qq.com MCP |
 | 企业微信 | `wecom-cli` | ✅ | |
 | 企查查 | `qcc` | ✅ | oauth2/internal，另有 `connectors-qcc.md` 专篇 |
-| 天眼查 | `tyc-mcp` | 🆕 | 端点已核验：`https://mcp.tianyancha.com/v1`（Authorization 头传 API Key） |
+| 天眼查 | `tyc-mcp` | ✅ | 端点：`https://mcp.tianyancha.com/v1`（Authorization 头传 API Key） |
 | 邓白氏查全球 | — | ❌ | 外资商业数据，公开 MCP 端点未核验到 |
 | GitHub | `github` | ✅ | |
 | 华宇元典法律数据 | `yuandian` | ✅ | |
@@ -51,14 +51,14 @@
 | 乐享知识库 | `tencent-lexiang` | ✅ | |
 | 飞书 | `feishu-cli` | ✅ | |
 | 钉钉 | `dingtalk-cli` | ✅ | |
-| 腾讯问卷 | `tencent-survey` | ⏳ | 官方地址 wj.qq.com；接线待做（logo 资源本次已接入映射） |
-| TAPD | `tapd` | ⏳ | 官方帮助文档已给出 MCP 接入方式（`mcp-server-tapd`，uvx/stdio），接线待做 |
+| 腾讯问卷 | `tencent-survey` | ✅ | 官方地址 wj.qq.com，已接线 |
+| TAPD | `tapd` | ✅ | 经 `mcp-server-tapd`（uvx/stdio）已接线 |
 | ima 知识管家 | `tencent-ima` | ✅ | |
 | 腾讯金融科技 NeoData | — | ❌ | 金融数据服务，端点待核验 |
-| 金山文档 \| WPS | `kdocs` | 🆕 | 端点已核验：`https://mcp-center.wps.cn/skill_hub/mcp`（Authorization: Bearer） |
+| 金山文档 \| WPS | `kdocs` | ✅ | 端点：`https://mcp-center.wps.cn/skill_hub/mcp`（Authorization: Bearer） |
 | 通达信 | — | ❌ | 金融行情垂类，端点待核验 |
-| 北大法宝 | `pkulaw` | ⏳ | 官方地址 pkulaw.com；接线待做 |
-| Tushare | `tushare` | ⏳ | 官方地址 tushare.pro；接线待做 |
+| 北大法宝 | `pkulaw` | ✅ | 官方地址 pkulaw.com，已接线 |
+| Tushare | `tushare` | ✅ | 官方地址 tushare.pro，已接线 |
 | OpenBoost 跨境数据 | — | ❌ | 跨境电商垂类商业插件 |
 | 同程程心 | — | ❌ | 出行垂类，与现有 `ctrip-wendao` / `meituan-travel` 场景重叠 |
 | 东方财富妙想 MCP | — | ❌ | 金融垂类，端点待核验 |

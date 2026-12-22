@@ -4,7 +4,7 @@
 
 ## 1. 安装依赖并启动
 
-Discord 适配器已随 `ydsz-gateway 0.9.9` 发布。Ydsz Worker 要求 `ydsz-gateway>=0.9.9`，可直接使用发布包，无需克隆相邻网关仓库：
+Discord 适配器已随 `ydsz-gateway 1.0.8` 发布。Ydsz Worker 要求 `ydsz-gateway>=1.0.8`，可直接使用发布包，无需克隆相邻网关仓库：
 
 ```sh
 cd Ydsz Worker

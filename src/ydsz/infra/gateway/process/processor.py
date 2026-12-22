@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -71,6 +72,7 @@ from ydsz.infra.gateway.process.stream_project import (
     enrich_tool_stream_chunk,
     project_stream,
 )
+from ydsz.infra.gateway.process.turn import ChatTurn
 from ydsz.infra.gateway.process.usage_record import UsageTracker, record_turn_usage
 from ydsz.infra.gateway.slash.catalog import HITL_APPROVAL_COMMANDS, spec_for
 from ydsz.infra.gateway.slash.ctx import SlashCtx, build_slash_ctx
@@ -101,6 +103,29 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 install_harness_hitl_compat()
+
+
+def _inbound_thread_id(msg: InboundMessage) -> str | None:
+    """Dashboard turns stamp ``metadata.thread_id``; IM often omits it."""
+    raw = (msg.metadata or {}).get("thread_id")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def _card_callback_request_id(msg: InboundMessage) -> tuple[bool, str]:
+    """Detect native HITL card click metadata; return ``(is_callback, request_id)``."""
+    meta = msg.metadata if isinstance(msg.metadata, dict) else {}
+    interaction = meta.get("interaction")
+    is_card_callback = isinstance(interaction, dict) or bool(meta.get("ydsz_hitl_card_callback"))
+    if not is_card_callback:
+        return False, ""
+    request_id = str(
+        (interaction.get("request_id") if isinstance(interaction, dict) else None)
+        or meta.get("ydsz_hitl_request_id")
+        or ""
+    ).strip()
+    return True, request_id
 
 
 def _stream_error(exc: Exception, locale: str) -> tuple[str, str | None]:
@@ -187,6 +212,7 @@ class GlobalProcessor:
         self._hitl = hitl or HitlChannelCoordinator()
         self._trajectory_service = trajectory_service
         self._history_archive = history_archive
+        self._chat_turns: dict[str, ChatTurn] = {}
         self.teams = TeamManager(
             agent_manager=agent_manager,
             thread_registry=thread_registry,
@@ -715,11 +741,31 @@ class GlobalProcessor:
         # An open ``ask_user_question`` pause turns the user's next message into
         # the answer for that paused turn instead of starting a new one.
         if cmd is None and msg.text.strip():
-            ask_record = self._hitl.resolve_ask_pending(
-                session_key,
-                agent_id=agent_id,
-                user_id=user_id,
+            active_thread_id = _inbound_thread_id(msg) or self._thread_registry.get_bound_thread_id(
+                session_key
             )
+            is_card_callback, card_req_id = _card_callback_request_id(msg)
+            if is_card_callback:
+                ask_record, stale_card = self._hitl.resolve_ask_card_callback(
+                    session_key,
+                    request_id=card_req_id,
+                    agent_id=agent_id,
+                    user_id=user_id,
+                    thread_id=active_thread_id,
+                )
+                if stale_card:
+                    from ydsz.i18n.domains.slash import tr as slash_tr  # noqa: PLC0415
+
+                    yield MessageEvent.text(slash_tr("hitl.expired", locale))
+                    yield MessageEvent.completed()
+                    return
+            else:
+                ask_record = self._hitl.resolve_ask_pending(
+                    session_key,
+                    agent_id=agent_id,
+                    user_id=user_id,
+                    thread_id=active_thread_id,
+                )
             if ask_record is not None:
                 usage_tracker = UsageTracker()
                 history_tracker = await self._begin_history(
@@ -942,6 +988,102 @@ class GlobalProcessor:
         """
         if self._agent_manager is not None:
             self._agent_manager.cancel_stream(agent_id, thread_id)
+        self.mark_turn_stopped(thread_id)
+
+    async def _begin_chat(
+        self,
+        agent_id: str,
+        thread_id: str,
+        user_id: int,
+        *,
+        turn_id: str = "",
+        resume: str = "",
+    ) -> ChatTurn:
+        """Open (or re-open) the per-thread turn record used for resume."""
+        active = self._chat_turns.get(thread_id)
+        if active is not None and active.id == turn_id:
+            return active
+        row = await asyncio.to_thread(self._thread_registry.get_thread, thread_id)
+        expected = getattr(row, "last_turn_json", None)
+        turn = ChatTurn(
+            turn_id or new_ulid(),
+            agent_id,
+            thread_id,
+            user_id,
+            expected if isinstance(expected, str) else None,
+        )
+        if resume:
+            previous = json.loads(turn.expected or "{}")
+            if (
+                active
+                or previous.get("id") != resume
+                or previous.get("_owner") != user_id
+                or not previous.get("can_resume")
+                or not previous.get("_checkpoint")
+            ):
+                raise ValueError("No matching resumable turn")
+            turn.recovery.update(
+                resume_checkpoint=previous["_checkpoint"],
+                resume_scope=previous.get("_scope"),
+            )
+            turn.result["resume_of_turn_id"] = resume
+        self._chat_turns[thread_id] = turn
+        try:
+            await self._turn_progress(turn)
+        except BaseException:
+            self._chat_turns.pop(thread_id, None)
+            raise
+        return turn
+
+    async def _turn_progress(self, turn: ChatTurn) -> None:
+        save = getattr(self._thread_registry, "save_turn", None)
+        if callable(save):
+            data = turn.encode()
+            if not await asyncio.to_thread(save, turn.thread_id, turn.id, data, turn.expected):
+                raise ValueError("Thread changed while processing turn")
+            turn.expected = data
+
+    def mark_turn_stopped(self, thread_id: str) -> None:
+        turn = self._chat_turns.get(thread_id)
+        if turn:
+            turn.stopped = True
+            turn.recovery["stopped"] = True
+
+    def turn_outcome(self, thread_id: str) -> dict[str, Any] | None:
+        """Public projection of the last persisted turn for this thread."""
+        row = self._thread_registry.get_thread(thread_id)
+        return getattr(row, "last_turn", None) if row is not None else None
+
+    async def finish_chat(
+        self,
+        thread_id: str,
+        turn_id: str,
+        error: Exception | None = None,
+        *,
+        paused: bool = False,
+    ) -> dict[str, Any] | None:
+        """Close the turn record, persisting the outcome and ledger row once."""
+        turn = self._chat_turns.get(thread_id)
+        if not turn or turn.id != turn_id or turn.finished:
+            return None
+        if paused and error is None and not turn.stopped:
+            turn.paused = True
+            turn.result["phase"] = "waiting_approval"
+            await self._turn_progress(turn)
+        else:
+            turn.finish(error)
+            self._chat_turns.pop(thread_id, None)
+            if self._usage_repo is not None and turn.expected is not None:
+                await asyncio.to_thread(
+                    self._record_turn_usage,
+                    agent_id=turn.agent_id,
+                    user_id=turn.user_id,
+                    thread_id=thread_id,
+                    usage=turn.usage.usage,
+                    outcome=turn.result,
+                    expected_turn=turn.expected,
+                )
+        return turn.result
 
     # -- Raw harness-chunk stream (Dashboard WS, etc.) -------------------------
     # IM channels (DingTalk, Feishu, …) stream via __call__ → MessageEvent instead.
@@ -1034,10 +1176,14 @@ class GlobalProcessor:
             return
 
         if cmd is None and bool(msg.text and msg.text.strip()):
+            active_thread_id = _inbound_thread_id(msg) or self._thread_registry.get_bound_thread_id(
+                session_key
+            )
             ask_record = self._hitl.resolve_ask_pending(
                 session_key,
                 agent_id=agent_id,
                 user_id=user_id,
+                thread_id=active_thread_id,
             )
             if ask_record is not None:
                 usage_tracker = UsageTracker()
@@ -1145,6 +1291,20 @@ class GlobalProcessor:
 
         self._hitl.expire_pending_for_thread(thread_id, agent_id=agent_id, user_id=user_id)
         self.teams.cancel_member_hitl(thread_id)
+        try:
+            turn = await self._begin_chat(
+                agent_id,
+                thread_id,
+                user_id,
+                turn_id=str(meta.get("_turn_id") or ""),
+                resume=str(meta.get("_resume_of") or ""),
+            )
+        except ValueError as exc:
+            yield _maybe_stamp_team_host(
+                {"type": "error", "message": str(exc)}, agent_id, team_host
+            )
+            yield _maybe_stamp_team_host({"type": "done"}, agent_id, team_host)
+            return
         request = await self._build_dashboard_request(
             msg,
             agent_id=agent_id,
@@ -1153,6 +1313,21 @@ class GlobalProcessor:
             thread_id=thread_id,
             meta=meta,
         )
+        turn.recovery["manual_allowed"] = not team_host and bool(meta.get("_turn_id"))
+        turn.recovery["options"] = {
+            k: meta[k]
+            for k in (
+                "mcp_servers",
+                "skills",
+                "knowledge_base_ids",
+                "conversation_mode",
+                "session_mode",
+            )
+            if k in meta
+        }
+        if meta.get("_resume_of"):
+            request["messages"] = []
+        turn.bind(request)
         history_tracker = await self._begin_history(agent_id, thread_id, request)
         await self._observe_turn_start_context(
             agent_id=agent_id,
@@ -1180,7 +1355,7 @@ class GlobalProcessor:
         stream_ok = False
         failure_saved = False
         harness_workspace = harness_workspace_for_agent(self._agent_manager, agent_id)
-        usage_tracker = UsageTracker()
+        usage_tracker = turn.usage
         # Align with IM stream_project: only push after a live tool_call this
         # turn, then dedupe Overwrite replays and identical path/URL frames.
         saw_tool_call = False
@@ -1208,6 +1383,9 @@ class GlobalProcessor:
                     chunk=chunk,
                     enabled=traj_on,
                 )
+                if chunk.get("type") == "turn.retrying":
+                    turn.progress(chunk)
+                    await self._turn_progress(turn)
                 if chunk.get("type") == "hitl_required":
                     request_payload = chunk.get("request")
                     if isinstance(request_payload, dict):
@@ -1270,6 +1448,7 @@ class GlobalProcessor:
                 yield _maybe_stamp_team_host(chunk, agent_id, team_host)
             stream_ok = True
         except Exception as exc:
+            await self.finish_chat(thread_id, turn.id, exc)
             await self._record_stream_error(
                 user_id=user_id, agent_id=agent_id, thread_id=thread_id, exc=exc
             )
@@ -1291,12 +1470,11 @@ class GlobalProcessor:
                 await self._finish_history(history_tracker, completed=stream_ok)
         if stream_ok:
             self._touch_thread_after_turn(thread_id, msg.text)
-            self._record_turn_usage(
-                agent_id=agent_id,
-                user_id=user_id,
-                thread_id=thread_id,
-                usage=usage_tracker.usage,
+            paused = (
+                self._hitl.store.resolve_pending_for_thread(thread_id, agent_id=agent_id)
+                is not None
             )
+            await self.finish_chat(thread_id, turn.id, paused=paused)
             await self._record_turn_history(thread_id, history_tracker)
         yield _maybe_stamp_team_host(self._done_chunk(thread_id), agent_id, team_host)
 
@@ -1763,15 +1941,19 @@ class GlobalProcessor:
         user_id: int,
         thread_id: str,
         usage: dict[str, Any] | None,
+        outcome: dict[str, Any] | None = None,
+        expected_turn: str | None = None,
     ) -> None:
-        if self._usage_repo is None or not usage:
+        if self._usage_repo is None or (not usage and outcome is None):
             return
         record_turn_usage(
             self._usage_repo,
             agent_id=agent_id,
             user_id=user_id,
             thread_id=thread_id,
-            usage=usage,
+            usage=usage or {},
+            outcome=outcome,
+            expected_turn=expected_turn,
         )
 
     async def _persist_incomplete_turn(

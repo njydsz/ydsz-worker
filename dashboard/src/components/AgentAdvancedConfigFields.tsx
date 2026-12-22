@@ -89,6 +89,14 @@ export function AgentAdvancedConfigFields({
       >
         <InputNumber style={{ width: "100%" }} min={1} step={256} />
       </Form.Item>
+
+      <Form.Item
+        label={t("agentConfig.turnResumeMaxAttempts")}
+        name="turn_resume_max_attempts"
+        tooltip={t("agentConfig.turnResumeMaxAttemptsTooltip")}
+      >
+        <InputNumber style={{ width: "100%" }} min={0} max={10} step={1} />
+      </Form.Item>
     </>
   );
 }

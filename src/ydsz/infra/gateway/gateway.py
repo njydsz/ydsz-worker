@@ -218,11 +218,35 @@ class Gateway:
             if status.detail:
                 detail = self._format_probe_error(RuntimeError(status.detail), locale)
                 error = f"{error}: {detail}"
-        return {
+        out: dict[str, Any] = {
             "connected": status.connected,
             "error": error,
             "updated_at": status.updated_at,
         }
+        channel = self._channel_manager.get_channel(channel_id) if self._channel_manager else None
+        metrics = getattr(channel, "health_metrics", None)
+        if callable(metrics):
+            out.update(metrics())
+        return out
+
+    def channel_health(self) -> list[dict[str, Any]]:
+        """Per-channel liveness counters. Message bodies are not included."""
+        if self._channel_manager is None:
+            return []
+        rows: list[dict[str, Any]] = []
+        for channel_id in self._channel_manager.channel_ids:
+            channel = self._channel_manager.get_channel(channel_id)
+            status = self.get_runtime_status(channel_id)
+            metrics = getattr(channel, "health_metrics", None)
+            row: dict[str, Any] = {
+                "id": channel_id,
+                "type": getattr(channel, "channel_type", ""),
+                "connected": bool(status.connected) if status is not None else False,
+            }
+            if callable(metrics):
+                row.update(metrics())
+            rows.append(row)
+        return rows
 
     async def boot(self) -> None:
         from ydsz.infra.gateway.process.channel_thinking import (
@@ -247,6 +271,8 @@ class Gateway:
             trajectory_service=self._trajectory_service,
             history_archive=self._history_archive,
         )
+
+        self._processor.hitl_coordinator.set_native_approval_sender(self._send_native_approval)
 
         self._channel_manager = ChannelManager(channels={})
         self._channel_manager.set_pre_lock_handler(self._preempt_cancel_on_stop)
@@ -437,6 +463,57 @@ class Gateway:
         manager = self._require_channel_manager()
         channel_id = self._channel_id_for_session(session)
         await manager.run_in_session(channel_id, session_key, operation)
+
+    async def _send_native_approval(self, record: Any) -> bool:
+        """Send a HITL pause as the channel's native approval card.
+
+        False means the caller should emit the plain-text card instead. The
+        dashboard and CLI keep their own approval UI.
+        """
+        if record.channel_type in (
+            ThreadRegistry.CHANNEL_DASHBOARD,
+            ThreadRegistry.CHANNEL_CLI,
+        ):
+            return False
+        session = self._thread_registry.get_session(record.session_key)
+        if session is None:
+            return False
+        from ydsz.infra.gateway.hitl.approval_prompt import build_approval_prompt
+        from ydsz.infra.utils.locale import resolve_user_locale
+
+        locale = resolve_user_locale(
+            user_repo=self._repos.user_repo,
+            user_id=record.user_id,
+            channel_type=record.channel_type,
+        )
+        question_index = int(getattr(record, "ask_question_index", 0) or 0)
+        prompt = build_approval_prompt(
+            record.action_requests,
+            record.pending_id,
+            locale,
+            question_index=question_index,
+        )
+        if prompt is None:
+            return False
+        return await self.request_session_approval(session, prompt)
+
+    async def request_session_approval(self, session: SessionRow, prompt: Any) -> bool:
+        """Show a native approval card on this session's channel.
+
+        False means the caller should send the plain-text card instead.
+        """
+        if self._channel_manager is None:
+            return False
+        try:
+            channel_id = self._channel_id_for_session(session)
+        except Exception:
+            return False
+        channel = self._channel_manager.get_channel(channel_id)
+        request_approval = getattr(channel, "request_approval", None)
+        if not callable(request_approval):
+            return False
+        await request_approval(session.to_channel_subject(), prompt)
+        return True
 
     async def push_text_from_session(
         self,

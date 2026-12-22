@@ -42,6 +42,20 @@ export function normalizeThreadArtifacts(
   return out;
 }
 
+/** Last persisted turn outcome for checkpoint resume / failure display. */
+export interface ThreadTurnOutcome {
+  id: string;
+  status: string;
+  phase: string;
+  resume_count?: number;
+  max_attempts?: number;
+  retry_after?: number;
+  provider_status?: number;
+  recursion_limit?: number;
+  reason?: string;
+  can_resume?: boolean;
+}
+
 export interface YdszThread {
   thread_id: string;
   title: string | null;
@@ -67,6 +81,8 @@ export interface YdszThread {
   turn_active?: boolean;
   /** True when this thread is paused on a HITL approval or question. */
   awaiting_user?: boolean;
+  /** Last persisted turn outcome; ``can_resume`` gates the resume entry. */
+  last_turn?: ThreadTurnOutcome | null;
 }
 
 export interface YdszThreadHistory {
@@ -102,6 +118,8 @@ export interface YdszThreadHistory {
   turn_active?: boolean;
   /** Pending tool approval for this thread (survives page reload). */
   hitl_pending?: HitlPendingPayload | null;
+  /** Last persisted turn outcome; ``can_resume`` gates the resume entry. */
+  last_turn?: ThreadTurnOutcome | null;
   /** Legacy path list (compat). Prefer ``artifact_refs`` when present. */
   artifacts?: Array<string | ThreadArtifact>;
   /** Structured refs with producer ``agent_id``. */
@@ -159,6 +177,47 @@ export interface HistoryMigrationStatus {
 }
 
 export const CHAT_HISTORY_PAGE_SIZE = 25;
+
+export interface ThreadShareLink {
+  active: boolean;
+  share_id?: string | null;
+  created_at?: number | null;
+}
+
+export interface PublicShareMessage {
+  role: "user" | "assistant" | "tool";
+  content: unknown;
+  timestamp?: number;
+  author_name?: string;
+  /** Preset portrait key; public pages never get signed-in ``/api/`` avatars. */
+  author_avatar_icon?: string;
+  author_avatar_url?: string;
+  speaker_name?: string;
+  speaker_icon_url?: string;
+  speaker_icon_name?: string;
+  speaker_color?: string;
+  decision?: unknown;
+}
+
+export interface PublicShareView {
+  title: string;
+  agent_name: string;
+  timezone: string;
+  ready: boolean;
+  truncated: boolean;
+  messages: PublicShareMessage[];
+}
+
+function threadSharePath(agentId: string, threadId: string): string {
+  return `/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(
+    threadId,
+  )}/share`;
+}
+
+/** Read-only transcript. The share token is the credential. */
+export function fetchPublicShare(shareId: string): Promise<PublicShareView> {
+  return request<PublicShareView>(`/shares/${encodeURIComponent(shareId)}`);
+}
 
 export const ydszThreadsApi = {
   list: (agentId: string, limit = 50) =>
@@ -290,6 +349,18 @@ export const ydszThreadsApi = {
       )}/read`,
       { method: "POST" },
     ),
+
+  shareStatus: (agentId: string, threadId: string) =>
+    request<ThreadShareLink>(threadSharePath(agentId, threadId)),
+
+  createShare: (agentId: string, threadId: string, rotate = false) =>
+    request<ThreadShareLink>(threadSharePath(agentId, threadId), {
+      method: "POST",
+      body: JSON.stringify({ rotate }),
+    }),
+
+  revokeShare: (agentId: string, threadId: string) =>
+    request<void>(threadSharePath(agentId, threadId), { method: "DELETE" }),
 
   rebind: (agentId: string, threadId: string) =>
     request<{ session_key: string; thread_id: string }>(

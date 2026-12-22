@@ -175,3 +175,41 @@ async def test_probe_weixin_without_token_fails_before_start(tmp_path: Path) -> 
     result = await gw._probe_row(row, locale="zh")
     assert result["ok"] is False
     assert "Token" in result["error"]
+
+
+def test_runtime_status_includes_channel_health_metrics(tmp_path: Path) -> None:
+    gw = _make_gateway(tmp_path)
+    channel = MagicMock()
+    channel.health_metrics = lambda: {
+        "last_inbound_at": 100.0,
+        "last_outbound_at": 99.0,
+        "reconnect_count": 2,
+        "last_reconnect_at": 98.0,
+        "dropped_duplicate": 1,
+        "dropped_stale": 3,
+    }
+    gw._channel_manager = MagicMock()
+    gw._channel_manager.channel_ids = ["ch1"]
+    gw._channel_manager.get_channel = MagicMock(return_value=channel)
+    gw._set_runtime_status("ch1", connected=True)
+
+    rendered = gw.runtime_status_to_dict("ch1", locale="zh")
+    assert rendered is not None
+    assert rendered["reconnect_count"] == 2
+    assert rendered["dropped_stale"] == 3
+    assert rendered["last_inbound_at"] == 100.0
+
+    health = gw.channel_health()
+    assert health == [
+        {
+            "id": "ch1",
+            "type": channel.channel_type,
+            "connected": True,
+            "last_inbound_at": 100.0,
+            "last_outbound_at": 99.0,
+            "reconnect_count": 2,
+            "last_reconnect_at": 98.0,
+            "dropped_duplicate": 1,
+            "dropped_stale": 3,
+        }
+    ]

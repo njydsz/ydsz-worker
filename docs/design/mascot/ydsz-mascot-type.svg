@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="856" height="812" viewBox="0 0 856 812">
+  <!-- ground shadow -->
+  <ellipse cx="430" cy="690" rx="290" ry="26" fill="#1F2430" opacity="0.12"/>
+
+  <!-- feet (behind body) -->
+  <ellipse cx="252" cy="648" rx="48" ry="26" fill="#C53A23"/>
+  <ellipse cx="438" cy="648" rx="48" ry="26" fill="#C53A23"/>
+
+  <!-- body -->
+  <rect x="140" y="180" width="380" height="430" rx="128" fill="#E2472E"/>
+
+  <!-- laptop screen -->
+  <rect x="452" y="392" width="330" height="222" rx="22" fill="#1F2430"/>
+  <g transform="translate(574,426) scale(0.56)">
+    <path d="M51.47 81.25 L73.48 40 L103.73 40 L103.73 81.25 Z" fill="#1F2430"/>
+    <path d="M73.48 40 L128.50 40 L164.26 103.25 L109.24 103.25 Z" fill="#FFFFFF"/>
+    <path d="M147.75 119.74 L125.75 160.99 L95.49 160.99 L95.49 119.74 Z" fill="#1F2430"/>
+    <path d="M125.76 160.99 L70.74 160.99 L34.98 97.74 L90.00 97.74 Z" fill="#FFFFFF"/>
+  </g>
+  <rect x="528" y="552" width="180" height="12" rx="6" fill="#FFFFFF" opacity="0.4"/>
+  <rect x="528" y="574" width="126" height="12" rx="6" fill="#FFFFFF" opacity="0.25"/>
+
+  <!-- laptop base -->
+  <rect x="424" y="614" width="386" height="54" rx="20" fill="#1F2430"/>
+  <rect x="560" y="630" width="114" height="12" rx="6" fill="#FFFFFF" opacity="0.18"/>
+
+  <!-- face -->
+  <ellipse cx="272" cy="414" rx="27" ry="36" fill="#FFFFFF"/>
+  <circle cx="278" cy="420" r="13" fill="#1F2430"/>
+  <circle cx="283" cy="415" r="4.5" fill="#FFFFFF"/>
+  <path d="M386 422 Q398 404 410 422" stroke="#1F2430" stroke-width="9" stroke-linecap="round" fill="none"/>
+  <path d="M318 470 Q340 490 366 466" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" fill="none"/>
+  <circle cx="214" cy="460" r="15" fill="#F5C0B4" opacity="0.9"/>
+  <circle cx="436" cy="460" r="15" fill="#F5C0B4" opacity="0.9"/>
+
+  <!-- sparkles -->
+  <path d="M0 -16 C2.5 -5 5 -2.5 16 0 C5 2.5 2.5 5 0 16 C-2.5 5 -5 2.5 -16 0 C-5 -2.5 -2.5 -5 0 -16 Z" transform="translate(122,226)" fill="#F5C0B4"/>
+  <path d="M0 -16 C2.5 -5 5 -2.5 16 0 C5 2.5 2.5 5 0 16 C-2.5 5 -5 2.5 -16 0 C-5 -2.5 -2.5 -5 0 -16 Z" transform="translate(736,282) scale(0.75)" fill="#F5C0B4"/>
+  <circle cx="782" cy="404" r="9" fill="#F5C0B4"/>
+</svg>

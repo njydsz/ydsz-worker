@@ -187,6 +187,28 @@ async def dashboard_chat_ws(
                 )
                 continue
 
+            resume_of = ""
+            if msg_type == "resume_turn":
+                thread_id = str(payload.get("thread_id") or "")
+                resume_of = str(payload.get("expected_turn_id") or "")
+                previous = gateway.thread_registry.get_thread(thread_id)
+                saved = json.loads(getattr(previous, "last_turn_json", None) or "{}")
+                if (
+                    not resume_of
+                    or previous is None
+                    or previous.agent_id != agent_id
+                    or previous.user_id != user.id
+                    or saved.get("_owner") != user.id
+                    or saved.get("id") != resume_of
+                    or not saved.get("can_resume")
+                    or hub.is_turn_active(thread_id)
+                    or _thread_hitl_paused(gateway, thread_id, agent_id)
+                ):
+                    await send_frame({"type": "resume.rejected", "thread_id": thread_id})
+                    continue
+                payload = {**saved.get("_options", {}), "thread_id": thread_id}
+                msg_type = "user_turn"
+
             if msg_type != "user_turn":
                 await send_frame({"type": "error", "message": f"unknown message type: {msg_type}"})
                 continue
@@ -227,7 +249,7 @@ async def dashboard_chat_ws(
             if steered:
                 continue
 
-            if not turn_has_content(turn):
+            if not resume_of and not turn_has_content(turn):
                 await send_frame({"type": "error", "message": "empty message"})
                 await send_frame({"type": "done"})
                 continue
@@ -240,6 +262,8 @@ async def dashboard_chat_ws(
                 ws_connection_id=connection_id,
                 user_is_admin=bool(getattr(user, "is_admin", False)),
             )
+            if resume_of:
+                inbound.metadata = {**(inbound.metadata or {}), "_resume_of": resume_of}
             hub.subscribe(prepared_early.thread_id, connection_id)
             channel_manager.enqueue(WS_CHANNEL_ID, inbound)
 

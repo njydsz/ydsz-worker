@@ -11,7 +11,10 @@ import type {
   CallEntry,
 } from "../../../api/types";
 import type { HitlSessionPolicy } from "../../../api/types/hitl";
-import type { ThreadArtifact } from "../../../api/modules/ydszThreads";
+import type {
+  ThreadArtifact,
+  ThreadTurnOutcome,
+} from "../../../api/modules/ydszThreads";
 import * as chatStore from "./chatStore";
 import { shouldBlockHistoryRefresh } from "./wsResumeGate";
 import {
@@ -745,6 +748,7 @@ async function loadThreadHistory(
   nextOffset: number;
   nextCursor: string | null;
   turnActive: boolean;
+  lastTurn: ThreadTurnOutcome | null;
   artifacts: ThreadArtifact[];
   projectionLoading: boolean;
   retryAfterMs: number;
@@ -796,6 +800,7 @@ async function loadThreadHistory(
     nextOffset: offset + limit,
     nextCursor: history.next_cursor ?? null,
     turnActive: Boolean(history.turn_active),
+    lastTurn: history.last_turn ?? null,
     artifacts,
     projectionLoading: Boolean(history.history_loading),
     retryAfterMs:
@@ -862,6 +867,7 @@ export function useChat(
     pendingPlanPath,
     liveSpeakers,
     activeTurnId,
+    lastTurn,
   } = useSyncExternalStore(subscribeStore, getStoreSnapshot);
 
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -1013,6 +1019,7 @@ export function useChat(
           },
         );
         setHistoryError(false);
+        chatStore.hydrateTurn(key, loaded.lastTurn, loaded.turnActive);
         attachAfterHistory(key, targetThreadId);
       } catch {
         if (loadGenRef.current === gen) {
@@ -1192,6 +1199,15 @@ export function useChat(
     chatStore.clearMessages(stableSessionId);
   }, [stableSessionId]);
 
+  const resumeLastTurn = useCallback(
+    (storeKey?: string) => {
+      if (!agentId) return;
+      const key = storeKey || stableSessionId;
+      void chatStore.resumeTurn(key, agentId, "", key);
+    },
+    [agentId, stableSessionId],
+  );
+
   const resumeHitl = useCallback(
     (
       decisions: Array<{ type: string; message?: string }>,
@@ -1236,7 +1252,9 @@ export function useChat(
     pendingPlanPath,
     liveSpeakers,
     activeTurnId,
+    lastTurn,
     sendMessage,
+    resumeLastTurn,
     editAndResend,
     cancelStream,
     loadHistory,

@@ -707,3 +707,137 @@ async def test_slash_outcome_completed_turn() -> None:
     ):
         pass
     assert outcome.completed_turn is True
+
+
+def test_build_approval_prompt_uses_gateway_contract() -> None:
+    from ydsz_gateway.approval import ApprovalPrompt
+
+    from ydsz.infra.gateway.hitl.approval_prompt import build_approval_prompt
+
+    prompt = build_approval_prompt(
+        [{"name": "execute", "args": {"command": "ls -la"}}],
+        "p1",
+        "zh",
+    )
+    assert isinstance(prompt, ApprovalPrompt)
+    assert prompt.request_id == "p1"
+    assert prompt.kind == "approval"
+    assert [c.choice_id for c in prompt.choices] == [
+        "approve",
+        "allow_tools",
+        "allow_all",
+        "reject",
+    ]
+    assert prompt.choices[0].value == "/approve p1"
+    assert prompt.choices[1].value == "/approve p1 tool"
+    assert prompt.choices[2].value == "/approve p1 all"
+
+    question = build_approval_prompt(
+        [
+            {
+                "name": "ask_user_question",
+                "args": {
+                    "questions": [
+                        {
+                            "header": "DB",
+                            "question": "Pick one",
+                            "options": [{"label": "Postgres"}, {"label": "SQLite"}],
+                        },
+                        {
+                            "question": "Second question",
+                            "options": [{"label": "Yes"}, {"label": "No"}],
+                        },
+                    ]
+                },
+            }
+        ],
+        "p2",
+        "zh",
+        question_index=1,
+    )
+    assert question.request_id == "p2-q2"
+    assert question.kind == "question"
+    assert question.choices[0].choice_id == "opt_0"
+    assert question.choices[0].value == "Yes"
+
+
+@pytest.mark.asyncio
+async def test_present_pending_prefers_native_card() -> None:
+    coordinator = HitlChannelCoordinator()
+    ctx = HitlStreamContext(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk1",
+        channel_type="slack",
+    )
+    record = coordinator.register_from_request(
+        {"action_requests": [{"name": "execute", "args": {"command": "ls"}}]},
+        ctx=ctx,
+    )
+    seen = []
+
+    async def sender(item: object) -> bool:
+        seen.append(item)
+        return True
+
+    coordinator.set_native_approval_sender(sender)
+    assert await coordinator.present_pending(record, locale="en") is None
+    assert seen == [record]
+
+
+def test_resolve_ask_card_callback_rejects_stale_question_index() -> None:
+    coordinator = HitlChannelCoordinator()
+    ctx = HitlStreamContext(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk1",
+        channel_type="feishu",
+    )
+    record = coordinator.register_from_request(
+        {
+            "action_requests": [
+                {
+                    "name": "ask_user_question",
+                    "args": {
+                        "questions": [
+                            {"question": "first"},
+                            {"question": "second"},
+                        ]
+                    },
+                }
+            ]
+        },
+        ctx=ctx,
+    )
+    matched, stale = coordinator.resolve_ask_card_callback(
+        "sk1",
+        request_id=record.pending_id,
+        agent_id="agent1",
+        user_id=7,
+    )
+    assert stale is False and matched is record
+    coordinator.store.append_ask_answer(record.pending_id, "answer-1")
+    _, stale_old = coordinator.resolve_ask_card_callback(
+        "sk1",
+        request_id=record.pending_id,
+        agent_id="agent1",
+        user_id=7,
+    )
+    assert stale_old is True
+    matched_next, stale_next = coordinator.resolve_ask_card_callback(
+        "sk1",
+        request_id=f"{record.pending_id}-q2",
+        agent_id="agent1",
+        user_id=7,
+    )
+    assert stale_next is False and matched_next is record
+
+
+def test_split_approve_command_modes() -> None:
+    from ydsz.infra.gateway.hitl.coordinator import split_approve_command
+
+    assert split_approve_command("ab12 tool") == ("ab12", "tool")
+    assert split_approve_command("ab12 all") == ("ab12", "all")
+    assert split_approve_command("ab12") == ("ab12", "once")

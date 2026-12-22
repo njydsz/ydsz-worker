@@ -330,18 +330,17 @@ def build_harness_request(
 
     payload = content if content is not None else build_content(text=text, images=images)
 
-    if isinstance(payload, list):
+    from ydsz.infra.gateway.process.message_keys import AUTHOR_USER_ID_KEY  # noqa: PLC0415
+
+    kwargs = dict(message_kwargs or {})
+    if user_id > 0:
+        kwargs[AUTHOR_USER_ID_KEY] = user_id
+    if isinstance(payload, list) or kwargs:
         from langchain_core.messages import HumanMessage  # noqa: PLC0415
 
-        kwargs = dict(message_kwargs or {})
         msg_list: list[Any] = [HumanMessage(content=payload, additional_kwargs=kwargs)]  # type: ignore[arg-type]
     else:
-        if message_kwargs:
-            from langchain_core.messages import HumanMessage  # noqa: PLC0415
-
-            msg_list = [HumanMessage(content=payload, additional_kwargs=dict(message_kwargs))]
-        else:
-            msg_list = [{"role": "user", "content": payload}]
+        msg_list = [{"role": "user", "content": payload}]
 
     req = {
         "messages": msg_list,

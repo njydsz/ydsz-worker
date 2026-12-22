@@ -93,6 +93,41 @@ export interface YdszBotConfig extends BaseChannelConfig {
   system_prompt: string;
 }
 
+export interface SlackConfig extends BaseChannelConfig {
+  bot_token: string;
+  app_token?: string;
+  signing_secret?: string;
+  api_base?: string;
+  allow_all_channels?: boolean;
+  allowed_channel_ids?: string[];
+  allowed_user_ids?: string[];
+  reply_in_thread?: boolean;
+  reply_broadcast?: "off" | "first" | "all";
+  thread_follow_up?: boolean;
+  fetch_thread_context?: boolean;
+  thread_isolation?: boolean;
+  streaming_mode?: string;
+  http_proxy?: string;
+}
+
+export interface WhatsAppConfig extends BaseChannelConfig {
+  provider?: "cloud" | "waha" | "evolution";
+  access_token?: string;
+  phone_number_id?: string;
+  business_account_id?: string;
+  verify_token?: string;
+  app_secret?: string;
+  api_version?: string;
+  api_base?: string;
+  bridge_url?: string;
+  bridge_api_key?: string;
+  session_name?: string;
+  allowed_user_ids?: string[];
+  allowed_group_ids?: string[];
+  reply_to_message?: boolean;
+  http_proxy?: string;
+}
+
 export interface ChannelConfig {
   discord: DiscordConfig;
   dingtalk: DingTalkConfig;
@@ -102,6 +137,8 @@ export interface ChannelConfig {
   dashboard: DashboardConfig;
   wecom: WeComConfig;
   weixin: WeixinConfig;
+  slack: SlackConfig;
+  whatsapp: WhatsAppConfig;
   ydszbot: YdszBotConfig;
 }
 
@@ -114,4 +151,6 @@ export type SingleChannelConfig =
   | DashboardConfig
   | WeComConfig
   | WeixinConfig
+  | SlackConfig
+  | WhatsAppConfig
   | YdszBotConfig;

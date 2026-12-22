@@ -96,7 +96,7 @@ class TeamProcessor(Protocol):
     async def on_reply(self, event: ReplyEvent) -> None: ...
 ```
 
-- `compose_followup` 默认实现放在 `teams/processor.py`（等价现 `delegation/synthesis.py`）。
+- `compose_followup` 默认实现位于 `ydsz_harness/teams/processor.py`；宿主侧由 `infra/gateway/process/processor.py` 委托给 `infra/agents/teams/team_manager.py`。
 - `on_reply` 是「让用户感知主动推送」的唯一出口；宿主在此投递文本。
 
 ---
@@ -224,7 +224,7 @@ def team_tools(self) -> list[StructuredTool]:
 
 ### 7.1 实现 `TeamProcessor`
 
-`infra/gateway/processor.py` — `GlobalProcessor` 实现 `TeamProcessor`（`compose_followup` / `on_reply`）
+`infra/gateway/process/processor.py` — `GlobalProcessor` 实现 `TeamProcessor`（`compose_followup` / `on_reply`）
 
 ```python
 class DelegationProcessor(TeamProcessor):
@@ -297,10 +297,10 @@ inbox worker：
 
 | 文件 | 操作 |
 |------|------|
-| `infra/gateway/processor.py` | `GlobalProcessor` 实现 `TeamProcessor`；`on_reply` 投递未读/IM |
+| `infra/gateway/process/processor.py` | `GlobalProcessor` 实现 `TeamProcessor`；`on_reply` 投递未读/IM |
 | `infra/agents/manager.py` | 构造 `team_processor=...`；`team_tools()` 注册；`apply_mention_agent_calls` 透传 |
 | `infra/agents/agent_call.py` | 重导出从 `ydsz_harness.teams.util` |
-| `api/routers/chat.py`、`infra/gateway/processor.py` | 导入路径调整，逻辑不变 |
+| `api/routers/chat/`、`infra/gateway/process/processor.py` | 导入路径调整，逻辑不变 |
 | 相关单测 | 跟随导入调整 |
 
 ---

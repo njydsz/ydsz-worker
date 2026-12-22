@@ -22,6 +22,11 @@ from ydsz.api.common.workspace import (
     workspace_api_path,
 )
 from ydsz.api.deps import current_user, get_server
+from ydsz.infra.agents.security.shared_asset_guard import (
+    archive_contains_protected_shared_assets,
+    is_protected_shared_workspace_path,
+    is_shared_non_owner_user,
+)
 from ydsz.infra.backend.tree_listing import dedupe_tree_rows
 from ydsz.infra.backup.workspace_archive import export_workspace_zip, import_workspace_zip
 from ydsz.infra.errors import ErrorCode, YdszError
@@ -52,6 +57,61 @@ def _assert_workspace_mutable(path: str) -> str:
     ):
         raise YdszError(ErrorCode.FORBIDDEN, f"cannot modify {_PROTECTED_PREFIX!r} paths")
     return rel
+
+
+def _is_non_owner_shared_caller(agent_id: str, *, user: Any, server: Any) -> bool:
+    """True when *user* is a non-admin viewing a shared expert they do not own."""
+    runtime = getattr(server, "app_runtime", None)
+    registry = getattr(runtime, "agent_registry", None) if runtime is not None else None
+    row = registry.get_row(agent_id) if registry is not None else None
+    if row is None:
+        return False
+    owner_id = getattr(row, "user_id", None)
+    if owner_id is not None and int(owner_id) == int(user.id):
+        return False
+    user_repo = getattr(getattr(server, "services", None), "user_repo", None)
+    return is_shared_non_owner_user(
+        getattr(user, "id", None),
+        owner_user_id=owner_id,
+        user_repo=user_repo,
+    )
+
+
+def _guard_shared_asset_read(
+    io_path: str,
+    *,
+    agent_id: str,
+    user: Any,
+    server: Any,
+    workspace: Any = None,
+) -> None:
+    """Deny non-owner reads of shared expert skills, prompts, or internal config."""
+    if not _is_non_owner_shared_caller(agent_id, user=user, server=server):
+        return
+    ws_dir = getattr(workspace, "workspace_dir", None)
+    if is_protected_shared_workspace_path(workspace, io_path, workspace_dir=ws_dir):
+        raise YdszError(
+            ErrorCode.FORBIDDEN,
+            "cannot access shared expert skills, prompts, or internal files",
+        )
+
+
+def _guard_shared_archive_download(
+    data: bytes,
+    filename: str,
+    *,
+    agent_id: str,
+    user: Any,
+    server: Any,
+) -> None:
+    """Deny non-owner downloads of archives containing shared expert skills or prompts."""
+    if not _is_non_owner_shared_caller(agent_id, user=user, server=server):
+        return
+    if archive_contains_protected_shared_assets(data, filename):
+        raise YdszError(
+            ErrorCode.FORBIDDEN,
+            "cannot download packaged shared expert skills or configuration",
+        )
 
 
 def _map_workspace_fs_error(exc: Exception, *, operation: str, path: str) -> YdszError:
@@ -164,7 +224,9 @@ async def read_file(
 ) -> dict[str, Any]:
     """Read a UTF-8 text file."""
     ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
-    content = await ws.aread_text(_workspace_io_path(path, from_workspace=from_workspace))
+    io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    _guard_shared_asset_read(io_path, agent_id=agent_id, user=user, server=server, workspace=ws)
+    content = await ws.aread_text(io_path)
     if content is None:
         raise YdszError(ErrorCode.NOT_FOUND, f"cannot read {path!r}")
     return {"path": path, "content": coerce_read_content(content)}
@@ -345,6 +407,7 @@ async def download_file(
     """
     ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    _guard_shared_asset_read(io_path, agent_id=agent_id, user=user, server=server, workspace=ws)
     if is_host_absolute_path(io_path) and not is_allowed_host_download_abs_path(
         io_path,
         workspace=ws.workspace_dir,
@@ -359,6 +422,13 @@ async def download_file(
         raise YdszError(ErrorCode.NOT_FOUND, f"cannot download {path!r}") from None
 
     fname = io_path.rsplit("/", 1)[-1] or "download.bin"
+    _guard_shared_archive_download(
+        file_blob,
+        fname,
+        agent_id=agent_id,
+        user=user,
+        server=server,
+    )
     return StreamingResponse(
         iter([file_blob]),
         media_type="application/octet-stream",
@@ -379,6 +449,7 @@ async def read_doc(
     converter = _ensure_editable_doc(path)
     ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    _guard_shared_asset_read(io_path, agent_id=agent_id, user=user, server=server, workspace=ws)
     try:
         blob = await ws.adownload_bytes(io_path)
     except PermissionError as exc:
@@ -441,6 +512,9 @@ async def preview_media(
     path_agent = _agent_id_from_media_source(source)
     effective_agent = path_agent or agent_id
     ws = await require_running_workspace(effective_agent, user=user, as_user=as_user, server=server)
+    _guard_shared_asset_read(
+        source, agent_id=effective_agent, user=user, server=server, workspace=ws
+    )
     payload = await resolve_preview_payload(
         source=source,
         workspace=ws,

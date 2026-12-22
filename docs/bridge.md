@@ -53,11 +53,15 @@
 
 | 路径 | 职责 |
 |------|------|
-| `infra/bridge/connections.py` | 连接 CRUD、加密凭证、`connection_id`、多节点 |
-| `infra/bridge/transport.py` | 出站 WS 客户端 + 入站 WS 端点；重连；同 `connection_id` 去重合并 |
-| `infra/bridge/http_tunnel.py` | 通用 `method/path/query/headers/body` ↔ 响应；分片、超时、取消 |
-| `infra/bridge/router.py` | 本机侧：目标为 `bridge:*`（或显式 connection 上下文）时改走隧道 |
-| `infra/bridge/chat_bridge.py` | 远程对话：本机 chat WS ↔ 桥上对端 turn 流 |
+| `infra/bridge/manager.py` | 连接生命周期、活跃会话、HTTP 隧道与 turn 中继（`BridgeManager`） |
+| `infra/bridge/peer_turn.py` | 对端 turn 帧协议、runner 协议与拒绝类型（不依赖 `api/`） |
+| `infra/bridge/transport.py` | 进程内 Bridge WebSocket 会话：多路复用 HTTP 隧道 + turn 帧 |
+| `infra/bridge/http_tunnel.py` | 针对本地 ASGI 应用执行/解码 Bridge HTTP 隧道帧 |
+| `infra/bridge/crypto.py` | 桥接凭证与对等令牌的 Fernet 加密 |
+| `infra/bridge/tunnel_policy.py` | 隧道请求的路径白名单策略（与前端 SURFACES 对齐） |
+| `infra/bridge/ids.py` | `bridge:{connection_id}:{remote_agent_id}` 远程 agent ID 生成 |
+| `infra/bridge/icons.py` | 对等 agent 图标 URL 重写为本地影子专家 |
+| `infra/bridge/peer_auth.py` | 对端 Ydsz Worker 的 HTTP 登录与令牌交换 |
 | `api/routers/bridge.py` | 连接管理 HTTP（探测/添加/列表/删除/连接/改名）；Dashboard 入口在 **设置 → 远程桥接**（`/bridge`，知识库下方） |
 | `cli/commands/bridge.py` | 同一套管理面的 CLI：`ydsz-worker bridge`（list/get/probe/create/patch/delete/connect/disconnect/agents） |
 

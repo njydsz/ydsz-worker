@@ -92,6 +92,8 @@ import {
 } from "./ChatToolDockContext";
 import ChatSidebarPanel from "./components/ChatSidebarPanel";
 import ChatTitleBar from "./components/ChatTitleBar";
+import ShareConversationDialog from "./components/ShareConversationDialog";
+import { publicShareAvailable } from "./utils/publicShareHost";
 import TeamChatBadge from "./components/TeamChatBadge";
 import RemoteExpertHint from "./components/RemoteExpertHint";
 import ChatComposerChrome from "./components/ChatComposerChrome";
@@ -360,7 +362,9 @@ function ChatPageInner() {
     pendingPlanPath,
     liveSpeakers,
     activeTurnId,
+    lastTurn,
     sendMessage,
+    resumeLastTurn,
     editAndResend,
     cancelStream,
     loadHistory,
@@ -1160,6 +1164,7 @@ function ChatPageInner() {
   );
 
   const [forking, setForking] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const forkDisabled = forking || isStreaming || hasPendingHitlPause;
   const forkDisabledHint =
     !forking && (isStreaming || hasPendingHitlPause)
@@ -1474,6 +1479,11 @@ function ChatPageInner() {
                 onRename={renameSession}
                 onPin={pinSession}
                 onFork={handleForkSession}
+                onShare={
+                  publicShareAvailable() && activeThreadId && resolvedAgentId
+                    ? () => setShareOpen(true)
+                    : undefined
+                }
                 onDelete={handleDeleteSession}
                 forkDisabled={sessionForkDisabled}
                 forkDisabledHint={sessionForkDisabledHint}
@@ -1481,6 +1491,14 @@ function ChatPageInner() {
                 agent={activeAgent}
               />
             )}
+            {shareOpen && activeThreadId && resolvedAgentId ? (
+              <ShareConversationDialog
+                open
+                agentId={resolvedAgentId}
+                threadId={activeThreadId}
+                onClose={() => setShareOpen(false)}
+              />
+            ) : null}
 
             {memoryMaintVisible && memoryMaint && (
               <MemoryMaintenanceBanner
@@ -1499,6 +1517,18 @@ function ChatPageInner() {
               />
             )}
 
+            {lastTurn?.can_resume && !isStreaming && (
+              <Alert
+                type="warning"
+                showIcon
+                message={t("chat.turnInterrupted")}
+                action={
+                  <Button size="small" onClick={() => resumeLastTurn()}>
+                    {t("chat.turnResume")}
+                  </Button>
+                }
+              />
+            )}
             {historyError && (
               <Alert
                 type="error"

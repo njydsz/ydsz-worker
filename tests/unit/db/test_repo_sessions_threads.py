@@ -305,3 +305,34 @@ def test_threads_hitl_policy_roundtrip(repos):
     row = threads.get("thr_hitl")
     assert row is not None
     assert row.hitl_policy == '{"mode":"allow_all"}'
+
+
+def test_save_turn_requires_expected_snapshot(repos):
+    _sessions, threads = repos
+    sk = ThreadRegistry.make_key(agent_id="a1", channel_type="dashboard", channel_subject_id="1")
+    threads.insert(
+        thread_id="thr_resume",
+        agent_id="a1",
+        user_id=1,
+        channel_type="dashboard",
+        session_key=sk,
+    )
+    assert threads.save_turn("thr_resume", "turn_1", '{"id":"turn_1"}', None) is True
+    row = threads.get("thr_resume")
+    assert row is not None
+    assert row.last_turn_json == '{"id":"turn_1"}'
+    assert row.last_turn == {"id": "turn_1"}
+
+    # A stale writer must not overwrite the newer turn.
+    assert threads.save_turn("thr_resume", "turn_0", '{"id":"turn_0"}', None) is False
+    assert threads.save_turn("thr_resume", "turn_2", '{"id":"turn_2"}', '{"id":"turn_1"}') is True
+    assert threads.get("thr_resume").last_turn == {"id": "turn_2"}
+
+    # Private resume keys are stripped from the public projection.
+    threads.save_turn(
+        "thr_resume",
+        "turn_3",
+        '{"id":"turn_3","can_resume":true,"_checkpoint":{"id":"cp"}}',
+        '{"id":"turn_2"}',
+    )
+    assert threads.get("thr_resume").last_turn == {"id": "turn_3", "can_resume": True}

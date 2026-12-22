@@ -9,6 +9,8 @@ import weixinIcon from "../../../../assets/channels/weixin.svg";
 import ydszIcon from "../../../../assets/channels/ydsz.svg";
 import consoleIcon from "../../../../assets/channels/console.svg";
 import telegramIcon from "../../../../assets/channels/telegram.svg";
+import slackIcon from "../../../../assets/channels/slack.svg";
+import whatsappIcon from "../../../../assets/channels/whatsapp.svg";
 import mqttIcon from "../../../../assets/channels/mqtt.png";
 import xiaoyiIcon from "../../../../assets/channels/xiaoyi.png";
 
@@ -27,6 +29,8 @@ export type ChannelKey =
   | "xiaoyi"
   | "mqtt"
   | "telegram"
+  | "slack"
+  | "whatsapp"
   | "dashboard"
   | "agentchat"
   | "YdszBot";
@@ -46,10 +50,17 @@ export const CHANNEL_KEYS: ChannelKey[] = [
   "discord",
   "xiaoyi",
   "mqtt",
+  "slack",
+  "whatsapp",
 ];
 
 /** Overseas / less-common kinds hidden behind "更多通道" until expanded. */
-const COLLAPSED_CHANNEL_KEYS = new Set<ChannelKey>(["telegram", "discord"]);
+const COLLAPSED_CHANNEL_KEYS = new Set<ChannelKey>([
+  "telegram",
+  "discord",
+  "slack",
+  "whatsapp",
+]);
 
 export function isCollapsedChannelKey(key: ChannelKey): boolean {
   return COLLAPSED_CHANNEL_KEYS.has(key);
@@ -87,6 +98,8 @@ export const CHANNEL_LABEL_KEYS: Record<ChannelKey, string> = {
   xiaoyi: "channels.label_xiaoyi",
   mqtt: "channels.label_mqtt",
   telegram: "channels.label_telegram",
+  slack: "channels.label_slack",
+  whatsapp: "channels.label_whatsapp",
   dashboard: "channels.label_dashboard",
   agentchat: "channels.label_agentchat",
   YdszBot: "channels.label_ydszbot",
@@ -104,6 +117,8 @@ export const CHANNEL_LABELS: Record<ChannelKey, string> = {
   xiaoyi: "小艺",
   mqtt: "MQTT",
   telegram: "Telegram",
+  slack: "Slack",
+  whatsapp: "WhatsApp",
   dashboard: "控制台",
   agentchat: "AgentChat",
   YdszBot: "YdszBot",
@@ -120,6 +135,8 @@ export const CHANNEL_ICONS: Record<ChannelKey, string> = {
   xiaoyi: xiaoyiIcon,
   mqtt: mqttIcon,
   telegram: telegramIcon,
+  slack: slackIcon,
+  whatsapp: whatsappIcon,
   dashboard: dashboardIcon,
   agentchat: consoleIcon,
   YdszBot: ydszIcon,
@@ -134,6 +151,8 @@ export const CHANNEL_COLORS: Record<ChannelKey, string> = {
   yuanbao: "#E8A317",
   dingtalk: "#0089FF",
   telegram: "#229ED9",
+  slack: "#4A154B",
+  whatsapp: "#25D366",
   xiaoyi: "#CF0A2C",
   mqtt: "#7C3AED",
   discord: "#5865F2",
@@ -158,6 +177,8 @@ export const CHANNEL_URLS: Partial<Record<ChannelKey, string>> = {
   yuanbao: "https://yuanbao.tencent.com/bot",
   wecom: "https://work.weixin.qq.com/wework_admin/frame#/aiHelper/create",
   telegram: "https://t.me/BotFather",
+  slack: "https://api.slack.com/apps",
+  whatsapp: "https://developers.facebook.com/apps/",
   YdszBot: "https://ydsz.cloud.tencent.com",
 };
 
@@ -412,6 +433,106 @@ export const CHANNEL_FIELDS: Partial<Record<ChannelKey, ChannelField[]>> = {
       placeholder: "http://127.0.0.1:18118",
     },
   ],
+  slack: [
+    {
+      name: "bot_token",
+      label: "Bot Token",
+      type: "password",
+      placeholder: "xoxb-...",
+      required: true,
+    },
+    {
+      name: "app_token",
+      label: "App-Level Token (Socket Mode)",
+      type: "password",
+      placeholder: "xapp-...",
+    },
+    {
+      name: "signing_secret",
+      label: "Signing Secret",
+      type: "password",
+    },
+    {
+      name: "allowed_channel_ids",
+      label: "Allowed Channel IDs",
+      type: "textarea",
+      placeholder: "C01234567, C07654321",
+    },
+    {
+      name: "allowed_user_ids",
+      label: "Allowed User IDs",
+      type: "textarea",
+      placeholder: "U01234567",
+    },
+    {
+      name: "reply_in_thread",
+      label: "Reply in Thread",
+      type: "switch",
+    },
+    {
+      name: "reply_broadcast",
+      label: "Reply Broadcast (off / first / all)",
+      placeholder: "first",
+    },
+    {
+      name: "http_proxy",
+      label: "HTTP Proxy",
+      placeholder: "http://127.0.0.1:18118",
+    },
+  ],
+  whatsapp: [
+    {
+      name: "provider",
+      label: "Provider (cloud / waha / evolution)",
+      placeholder: "cloud",
+    },
+    {
+      name: "access_token",
+      label: "Access Token (Cloud API)",
+      type: "password",
+      placeholder: "EAAB...",
+    },
+    {
+      name: "phone_number_id",
+      label: "Phone Number ID (Cloud API)",
+      placeholder: "109876543210",
+    },
+    {
+      name: "verify_token",
+      label: "Webhook Verify Token",
+      type: "password",
+    },
+    {
+      name: "app_secret",
+      label: "App Secret (Cloud API)",
+      type: "password",
+    },
+    {
+      name: "bridge_url",
+      label: "Bridge URL (WAHA / Evolution)",
+      placeholder: "http://127.0.0.1:3000",
+    },
+    {
+      name: "bridge_api_key",
+      label: "Bridge API Key",
+      type: "password",
+    },
+    {
+      name: "session_name",
+      label: "Session Name",
+      placeholder: "default",
+    },
+    {
+      name: "reply_to_message",
+      label: "Reply to Message",
+      type: "switch",
+    },
+    {
+      name: "http_proxy",
+      label: "HTTP Proxy",
+      placeholder: "http://127.0.0.1:18118",
+    },
+  ],
   // dashboard & agentchat: no required credentials.
 };
 
@@ -447,6 +568,7 @@ export function applyQqChannelSaveConfig(
 export function normalizeChannelFieldValue(
   fieldName: string,
   value: unknown,
+  kind?: string,
 ): unknown {
   if (fieldName === "allowed_channel_ids" || fieldName === "allowed_user_ids") {
     const entries = Array.isArray(value)
@@ -455,10 +577,11 @@ export function normalizeChannelFieldValue(
           .trim()
           .split(/[,\s]+/)
           .filter(Boolean);
-    if (entries.some((entry) => !/^\d+$/.test(String(entry)))) {
+    const allowNonNumeric = kind === "slack" || kind === "whatsapp";
+    if (!allowNonNumeric && entries.some((entry) => !/^\d+$/.test(String(entry)))) {
       throw new Error("Invalid Discord ID");
     }
-    return [...new Set(entries.map(String))];
+    return [...new Set(entries.map((entry) => String(entry).trim()).filter(Boolean))];
   }
   if (fieldName !== "group_context") return value;
   return normalizeQqGroupContextConfig(value);

@@ -256,21 +256,30 @@ def record_turn_usage(
     thread_id: str,
     usage: dict[str, Any],
     source: str = "chat",
+    outcome: dict[str, Any] | None = None,
+    expected_turn: str | None = None,
 ) -> None:
     """Append one cache-aware turn row without allowing bad data to break chat."""
     normalized = normalize_usage(usage)
     with contextlib.suppress(Exception):
-        usage_repo.record(
-            agent_id=agent_id,
-            user_id=user_id,
-            thread_id=thread_id,
-            model=str(usage.get("model") or normalized.get("model") or ""),
-            input_tokens=normalized["input_tokens"],
-            uncached_input_tokens=normalized["uncached_input_tokens"],
-            cache_read_tokens=normalized["cache_read_tokens"],
-            cache_write_tokens=normalized["cache_write_tokens"],
-            output_tokens=normalized["output_tokens"],
-            reasoning_tokens=normalized["reasoning_tokens"],
-            model_calls=max(1, _token_int(usage.get("model_calls"))),
-            source=source,
-        )
+        kwargs: dict[str, Any] = {
+            "agent_id": agent_id,
+            "user_id": user_id,
+            "thread_id": thread_id,
+            "model": str(usage.get("model") or normalized.get("model") or ""),
+            "input_tokens": normalized["input_tokens"],
+            "uncached_input_tokens": normalized["uncached_input_tokens"],
+            "cache_read_tokens": normalized["cache_read_tokens"],
+            "cache_write_tokens": normalized["cache_write_tokens"],
+            "output_tokens": normalized["output_tokens"],
+            "reasoning_tokens": normalized["reasoning_tokens"],
+            "model_calls": max(1, _token_int(usage.get("model_calls"))),
+            "source": source,
+        }
+        if outcome is not None:
+            kwargs.update(
+                turn_id=str(outcome.get("id") or ""),
+                outcome_json=json.dumps(outcome),
+                expected_turn=expected_turn,
+            )
+        usage_repo.record(**kwargs)

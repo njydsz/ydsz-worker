@@ -21,6 +21,7 @@ from ydsz_harness.backends.storage_errors import (
 
 from ydsz.infra.backend.adapter import row_to_backend_spec
 from ydsz.infra.backend.compat import adapt_backend_protocol
+from ydsz.infra.backend.docker_spec import omit_docker_volumes
 from ydsz.infra.backend.tree_listing import dedupe_tree_rows
 from ydsz.infra.db.repos.backends import BackendRow
 
@@ -58,7 +59,7 @@ def resolve_storage_backend(row: BackendRow) -> Any:
         raise ValueError("configuration incomplete")
     workspace = tempfile.mkdtemp(prefix="ydsz-storage-browse-")
     try:
-        backend = adapt_backend_protocol(resolve_backend(spec, workspace_dir=workspace))
+        backend = adapt_backend_protocol(resolve_backend(omit_docker_volumes(spec), workspace_dir=workspace))
     except ValueError:
         shutil.rmtree(workspace, ignore_errors=True)
         raise

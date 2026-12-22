@@ -12,6 +12,7 @@ Configurable stream contract (``ChatRequest.configurable``)
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from ydsz_harness.middleware.model_settings import (
@@ -25,9 +26,84 @@ AGENT_RUNTIME_CONFIG_KEYS = (
     "temperature",
     "top_p",
     "max_tokens",
+    "model_retry_enabled",
+    "turn_resume_max_attempts",
+    "model_retry_max_retries",
+    "model_retry_initial_delay",
+    "model_retry_max_delay",
 )
 
 _DEFAULT_MAX_INPUT_TOKENS = 128_000
+DEFAULT_MODEL_RETRY_MAX_RETRIES = 2
+DEFAULT_RETRY_INITIAL_DELAY = 1.0
+DEFAULT_RETRY_MAX_DELAY = 60.0
+
+
+def _int_at_least(value: Any, minimum: int) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, float) and value.is_integer():
+        parsed = int(value)
+    elif isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+    else:
+        return None
+    return parsed if parsed >= minimum else None
+
+
+def _non_negative_int(value: Any) -> int | None:
+    return _int_at_least(value, 0)
+
+
+def _positive_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            parsed = float(stripped)
+        except ValueError:
+            return None
+    else:
+        parsed = float(value)
+    return parsed if parsed > 0 else None
+
+
+def _stored_bool(value: Any, *, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    return default
+
+
+@dataclass(frozen=True)
+class RetryBudget:
+    """Resolved model retry settings for one expert."""
+
+    enabled: bool
+    max_retries: int
+    initial_delay: float
+    max_delay: float
+
+
+def resolve_model_retry(cfg: dict[str, Any]) -> RetryBudget:
+    """Model-call retry budget. Missing keys keep the host default (on, 2)."""
+    initial = _positive_float(cfg.get("model_retry_initial_delay"))
+    maximum = _positive_float(cfg.get("model_retry_max_delay"))
+    retries = _non_negative_int(cfg.get("model_retry_max_retries"))
+    initial_delay = initial if initial is not None else DEFAULT_RETRY_INITIAL_DELAY
+    max_delay = maximum if maximum is not None else DEFAULT_RETRY_MAX_DELAY
+    if max_delay < initial_delay:
+        max_delay = initial_delay
+    return RetryBudget(
+        enabled=_stored_bool(cfg.get("model_retry_enabled"), default=True),
+        max_retries=retries if retries is not None else DEFAULT_MODEL_RETRY_MAX_RETRIES,
+        initial_delay=initial_delay,
+        max_delay=max_delay,
+    )
 
 
 def _positive_int(value: Any) -> int | None:
@@ -172,6 +248,10 @@ __all__ = [
     "AGENT_RUNTIME_CONFIG_KEYS",
     "CONFIGURABLE_MAX_INPUT_TOKENS",
     "CONFIGURABLE_MODEL_SETTINGS",
+    "DEFAULT_MODEL_RETRY_MAX_RETRIES",
+    "DEFAULT_RETRY_INITIAL_DELAY",
+    "DEFAULT_RETRY_MAX_DELAY",
+    "RetryBudget",
     "agent_max_input_tokens",
     "agent_model_settings",
     "agent_recursion_limit",
@@ -179,4 +259,5 @@ __all__ = [
     "apply_agent_runtime_to_stream_request",
     "merge_agent_runtime_values",
     "resolve_context_max_tokens",
+    "resolve_model_retry",
 ]

@@ -176,6 +176,9 @@ class WebSocketChannel(BaseChannel):
                     "thread_id": thread_id,
                 },
             )
+            msg_meta = dict(message.metadata) if isinstance(message.metadata, dict) else {}
+            msg_meta["_turn_id"] = turn_id
+            message.metadata = msg_meta
             current = message
             while True:
                 saw_tool_result = False
@@ -297,10 +300,16 @@ class WebSocketChannel(BaseChannel):
                 channel_type=str(getattr(message, "channel_type", "") or ""),
                 metadata=err_meta,
             )
+            outcome_fn = getattr(self._processor, "turn_outcome", None)
+            outcome = outcome_fn(thread_id) if callable(outcome_fn) else None
             try:
                 await self._hub.push_to_thread(
                     thread_id,
-                    {"type": "error", "message": format_stream_error(exc, locale)},
+                    {
+                        "type": "error",
+                        "message": format_stream_error(exc, locale),
+                        **({"last_turn": outcome} if outcome else {}),
+                    },
                 )
                 await self._hub.push_to_thread(thread_id, {"type": "done"})
             except Exception:
@@ -331,6 +340,8 @@ class WebSocketChannel(BaseChannel):
                 # survives the approval pause (drains after SSE resume) — the
                 # dashboard keeps its chips instead of clearing them.
                 hitl_parked = self._steer.is_hitl_paused(thread_id)
+                outcome_fn = getattr(self._processor, "turn_outcome", None)
+                outcome = outcome_fn(thread_id) if callable(outcome_fn) else None
                 await self._hub.push_to_thread(
                     thread_id,
                     {
@@ -339,6 +350,7 @@ class WebSocketChannel(BaseChannel):
                         "thread_id": thread_id,
                         "failed": failed or None,
                         **({"hitl_paused": True} if hitl_parked else {}),
+                        **({"last_turn": outcome} if outcome else {}),
                     },
                 )
             except Exception:

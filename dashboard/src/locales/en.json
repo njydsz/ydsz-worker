@@ -1851,9 +1851,39 @@
     "loadEarlierMessages": "Load earlier messages",
     "historyLoadFailed": "History could not be loaded. Existing messages have been kept. Please retry.",
     "historyRetry": "Retry",
+    "turnInterrupted": "The last run was interrupted before it finished.",
+    "turnResume": "Resume",
     "creatingSession": "Creating session…",
     "resizePopup": "Resize window",
-    "unreadMessages": "Unread messages"
+    "unreadMessages": "Unread messages",
+    "publicShare": {
+      "action": "Share link",
+      "hint": "Create a link. Anyone with it can read this conversation, including thinking and tool calls, and cannot send messages.",
+      "createdAt": "Created {{time}}",
+      "create": "Create link",
+      "copy": "Copy link",
+      "copied": "Link copied",
+      "copyFailed": "Couldn't copy the link",
+      "revoke": "Stop sharing",
+      "revoked": "Sharing stopped",
+      "revokeHint": "The link stops working after you stop sharing.",
+      "rotate": "Regenerate",
+      "rotateHint": "The previous link stops working immediately.",
+      "failed": "Couldn't create the share link. Try again."
+    },
+    "sharePage": {
+      "fallbackTitle": "Conversation",
+      "readonly": "Read-only",
+      "empty": "This conversation has nothing to read yet",
+      "notFound": "This link is invalid, or sharing has stopped",
+      "loadFailed": "Couldn't open this transcript",
+      "preparing": "The transcript is still being prepared. Open it again in a moment.",
+      "truncated": "Showing the most recent messages",
+      "refresh": "Refresh",
+      "user": "User",
+      "assistant": "Assistant",
+      "footer": "This is a read-only transcript"
+    }
   },
   "tools": {
     "unknown": "Unknown tool",
@@ -2763,7 +2793,11 @@
     "discordAllowAllChannelsHelp": "On by default; no channel IDs needed. Turn off to restrict access to the channels listed below. Mention the bot to get a reply.",
     "discordSetupHelp": "Enable Message Content Intent on the Discord Bot page and invite the bot to your server. All server text channels the bot can access are allowed by default; mention the bot to get a reply. DMs only accept the user IDs listed below; leave empty to disable DMs.",
     "telegramAllowedUsers": "Allowed Telegram user IDs (comma or newline separated)",
-    "telegramAllowedUsersHelp": "Only these numeric user IDs can talk to the bot, in private chats and groups. Leave empty to let anyone who finds the bot use it."
+    "telegramAllowedUsersHelp": "Only these numeric user IDs can talk to the bot, in private chats and groups. Leave empty to let anyone who finds the bot use it.",
+    "label_slack": "Slack",
+    "label_whatsapp": "WhatsApp",
+    "lastInbound": "Last inbound {{time}}",
+    "channelHealth": "Reconnects {{reconnect}}, dropped stale {{stale}}, duplicate {{duplicate}}"
   },
   "tokenUsage": {
     "title": "Token Usage Analytics",
@@ -3892,6 +3926,8 @@
     "maxInputLengthPlaceholder": "Enter max input length",
     "maxInputLengthRequired": "Max input length is required",
     "maxInputLengthMin": "Max input length must be at least 1000",
+    "turnResumeMaxAttempts": "Auto-resume Attempts per Turn",
+    "turnResumeMaxAttemptsTooltip": "How many times an interrupted model turn resumes from its checkpoint automatically. 0 disables auto-resume.",
     "enableTrajectory": "Record trajectory",
     "enableTrajectoryTooltip": "When on, this expert's chats are written to the trajectory ledger and can be opened from Chat. On by default.",
     "saveSuccess": "Configuration saved successfully",

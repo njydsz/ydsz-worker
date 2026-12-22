@@ -30,7 +30,7 @@
 
 ## 什么是 Ydsz Gateway？
 
-**ydsz-gateway** 是一个面向 AI Agent 与机器人的多平台 IM 通道桥接库，提供统一的消息抽象。它连接各大主流 IM 平台，把每一条入站消息归一为同一条处理管线——你的 Agent 逻辑**只写一次**，即可在飞书、钉钉、QQ、企业微信、微信 iLink、元宝、小艺、MQTT、Telegram 与 Discord 上运行。
+**ydsz-gateway** 是一个面向 AI Agent 与机器人的多平台 IM 通道桥接库，提供统一的消息抽象。它连接各大主流 IM 平台，把每一条入站消息归一为同一条处理管线——你的 Agent 逻辑**只写一次**，即可在飞书、钉钉、QQ、企业微信、微信 iLink、元宝、小艺、MQTT、Telegram、Discord、Slack 与 WhatsApp 上运行。
 
 > Harness Gateway 的设计目标：你只需写一个异步消息处理器，网关便会为每个平台处理连接、解析、媒体与回传，并以统一的接口交付给你。
 
@@ -38,7 +38,7 @@
 
 | | 特性 | 说明 |
 |---|------|------|
-| 🔌 | **10 个平台，一个处理器** | 飞书、钉钉、QQ、企业微信、微信 iLink、元宝、小艺、MQTT、Telegram、Discord —— 全部共用一套接口 |
+| 🔌 | **12 个平台，一个处理器** | 飞书、钉钉、QQ、企业微信、微信 iLink、元宝、小艺、MQTT、Telegram、Discord、Slack、WhatsApp —— 全部共用一套接口 |
 | 🧩 | **统一抽象** | `BaseChannel` 把各平台的差异，收敛为通用的 `InboundMessage` / `MessageEvent` 模型 |
 | 📨 | **流式事件** | 你的处理器是异步生成器，产出 `MessageEvent`，原生支持逐字流式输出 |
 | 💾 | **可插拔媒体** | `MediaBackend` 负责附件存储，默认提供 `FileSystemMediaBackend` |
@@ -52,7 +52,7 @@
 | 层级 | 技术 |
 |------|------|
 | **语言** | Python 3.12+ |
-| **通道模型** | `BaseChannel` + 10 个内置平台适配器 |
+| **通道模型** | `BaseChannel` + 12 个内置平台适配器 |
 | **消息模型** | `InboundMessage` / `MessageEvent` / `ContentPart` |
 | **编排** | `ChannelManager`（异步队列 + 工作池） |
 | **媒体** | `MediaBackend`（默认 `FileSystemMediaBackend`） |
@@ -74,10 +74,21 @@
 | 小艺 | `xiaoyi` | — | ✅ | ✅ |
 | MQTT | `mqtt` | MQTT | ✅ | ✅ |
 | Telegram | `telegram` | 长轮询 | ✅ | ✅ |
+| Discord | `discord` | Gateway 长连接 | ✅ | ✅ |
+| Slack | `slack` | Socket Mode / Events API | ✅ | ✅ |
+| WhatsApp | `whatsapp` | Cloud API / WAHA / Evolution | ✅ | ✅ |
 
 ##### Discord
 
 使用 Bot Token + Gateway 长连接；在开发者门户开启 Message Content Intent。`allow_all_channels` 默认 `True`（包括未填写此字段的旧配置），允许机器人有权限访问的所有服务器频道。设为 `False` 后仅允许 `allowed_channel_ids` 指定的频道，列表为空则拒绝服务器频道消息。私聊始终仅允许 `allowed_user_ids` 中的用户，列表为空则拒绝私聊。频道默认需要直接 @机器人，线程继承父频道权限。支持 HTTP 代理、附件、typing、长回复分段。参见 [`examples/discord_bot.py`](examples/discord_bot.py)。
+
+##### Slack
+
+支持 Socket Mode（Bot Token + App-Level Token）或 Events API HTTP 端点两种接入方式；限流、媒体与私聊策略均在宿主通道配置中设置。参见 [`examples/slack_bot.py`](examples/slack_bot.py)。
+
+##### WhatsApp
+
+支持三种接入方式：官方 Cloud API、自建 WAHA 实例、Evolution API 服务；凭证与回调均在宿主通道配置中设置。参见 [`examples/whatsapp_bot.py`](examples/whatsapp_bot.py)。
 
 #### Telegram 投递与按钮回调
 

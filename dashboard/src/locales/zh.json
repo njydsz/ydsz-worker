@@ -1851,9 +1851,39 @@
     "loadEarlierMessages": "加载更早的消息",
     "historyLoadFailed": "历史记录加载失败，已显示的消息仍然保留。请重试。",
     "historyRetry": "重试",
+    "turnInterrupted": "上一轮运行在完成前被中断。",
+    "turnResume": "继续",
     "creatingSession": "正在创建会话，请稍候",
     "resizePopup": "调整窗口大小",
-    "unreadMessages": "未读消息"
+    "unreadMessages": "未读消息",
+    "publicShare": {
+      "action": "分享链接",
+      "hint": "生成一个链接。别人打开后只能阅读这段对话，包括思考和工具调用，不能继续发消息。",
+      "createdAt": "生成于 {{time}}",
+      "create": "生成链接",
+      "copy": "复制链接",
+      "copied": "链接已复制",
+      "copyFailed": "没能复制链接",
+      "revoke": "停止分享",
+      "revoked": "已停止分享",
+      "revokeHint": "停止后，这个链接就打不开了。",
+      "rotate": "重新生成",
+      "rotateHint": "重新生成后，旧链接会立刻失效。",
+      "failed": "分享链接没能生成，请再试一次"
+    },
+    "sharePage": {
+      "fallbackTitle": "对话记录",
+      "readonly": "只读",
+      "empty": "这段对话还没有可阅读的内容",
+      "notFound": "链接无效，或分享已经停止",
+      "loadFailed": "没能打开这份对话记录",
+      "preparing": "对话记录还在准备，请稍后再打开",
+      "truncated": "只展示最近的对话",
+      "refresh": "刷新",
+      "user": "用户",
+      "assistant": "助手",
+      "footer": "这是一份只读的对话记录"
+    }
   },
   "tools": {
     "unknown": "未知工具",
@@ -2763,7 +2793,11 @@
     "discordAllowAllChannelsHelp": "默认开启，无需填写频道 ID。关闭后仅响应下方指定频道；频道内仍需 @机器人。",
     "discordSetupHelp": "在 Discord Bot 页面开启 Message Content Intent，并邀请机器人加入服务器。默认允许机器人有权限访问的所有服务器文字频道，频道内需 @机器人。私聊仅允许下方填写的用户 ID，留空则不接收私聊。",
     "telegramAllowedUsers": "允许的 Telegram 用户 ID（逗号或换行分隔）",
-    "telegramAllowedUsersHelp": "仅这些数字用户 ID 可以与机器人对话（私聊和群聊均生效）。留空则任何找到该机器人的人都能使用。"
+    "telegramAllowedUsersHelp": "仅这些数字用户 ID 可以与机器人对话（私聊和群聊均生效）。留空则任何找到该机器人的人都能使用。",
+    "label_slack": "Slack",
+    "label_whatsapp": "WhatsApp",
+    "lastInbound": "最近收到 {{time}}",
+    "channelHealth": "重连 {{reconnect}} 次，丢弃过期 {{stale}}、重复 {{duplicate}}"
   },
   "tokenUsage": {
     "title": "Token 消耗统计",
@@ -3892,6 +3926,8 @@
     "maxInputLengthPlaceholder": "请输入最大输入长度",
     "maxInputLengthRequired": "最大输入长度为必填项",
     "maxInputLengthMin": "最大输入长度必须大于等于 1000",
+    "turnResumeMaxAttempts": "每轮自动续跑次数",
+    "turnResumeMaxAttemptsTooltip": "模型回合中断后自动从检查点续跑的次数，0 表示关闭自动续跑。",
     "enableTrajectory": "记录运行轨迹",
     "enableTrajectoryTooltip": "开启后，该专家的对话会写入运行轨迹，可在聊天页查看。默认开启。",
     "saveSuccess": "配置保存成功",

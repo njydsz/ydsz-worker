@@ -19,6 +19,7 @@ import {
   type ChatMessage,
   type SessionSnapshot,
   type SessionStreamState,
+  type TurnOutcome,
 } from "./sseHelpers";
 import {
   parseHarnessChunk,
@@ -401,6 +402,7 @@ function buildSnapshot(state: SessionStreamState): SessionSnapshot {
     pendingPlanPath: state.pendingPlanPath ?? null,
     liveSpeakers: [...state.liveSpeakers].sort(),
     activeTurnId: state.activeTurnId ?? null,
+    lastTurn: state.lastTurn ?? null,
   };
 }
 
@@ -484,6 +486,7 @@ function getOrCreate(sessionId: string): SessionStreamState {
       isTeamRoom: false,
       liveSpeakers: new Set(),
       activeTurnId: null,
+      lastTurn: null,
       pendingSteers: [],
     };
     sessionStates.set(sessionId, state);
@@ -2599,6 +2602,7 @@ export async function attachThread(
         const data = JSON.parse(String(event.data)) as Record<string, unknown>;
         if (!data || typeof data !== "object") return;
         if (!frameBelongsToThread(data, live.threadId)) return;
+        absorbTurnOutcome(state, data);
 
         if (data.type === "turn_status") {
           if (turnStatusAction(Boolean(data.active)) === "expect_stream") {
@@ -2783,6 +2787,7 @@ async function sendTurnWebSocket(
   reasoningEffort?: string | null,
   conversationMode?: "ask" | "plan" | "craft" | null,
   hitlPolicy?: { mode: string; tools?: string[] } | null,
+  resumeId?: string | null,
 ): Promise<boolean> {
   const state = getOrCreate(sessionId);
   const resolvedThreadId = (threadId || sessionId).trim();
@@ -2834,6 +2839,16 @@ async function sendTurnWebSocket(
     ws.onopen = () => {
       openedForTurn = true;
       startSocketPing(live);
+      if (resumeId) {
+        ws.send(
+          JSON.stringify({
+            type: "resume_turn",
+            thread_id: resolvedThreadId,
+            expected_turn_id: resumeId,
+          }),
+        );
+        return;
+      }
       const payload: Record<string, unknown> = {
         type: "user_turn",
         text: typeof messageContent === "string" ? messageContent : text,
@@ -2872,6 +2887,17 @@ async function sendTurnWebSocket(
         const data = JSON.parse(String(event.data)) as HarnessChunk;
         if (!data || typeof data !== "object") return;
         if (!frameBelongsToThread(data, live.threadId)) return;
+        absorbTurnOutcome(state, data as unknown as Record<string, unknown>);
+        if ((data as { type?: string }).type === "resume.rejected") {
+          if (state.lastTurn)
+            state.lastTurn = { ...state.lastTurn, can_resume: false };
+          notify(state);
+          controller.signal.removeEventListener("abort", onAbort);
+          finish();
+          closeLiveSocket(sessionId, { intentional: true });
+          settle(true);
+          return;
+        }
         if ((data as { type?: string }).type === "turn_status") return;
         if (
           applySteerProtocolFrame(
@@ -3039,6 +3065,7 @@ export async function sendTurn(
   reasoningEffort?: string | null,
   conversationMode?: "ask" | "plan" | "craft" | null,
   hitlPolicy?: { mode: string; tools?: string[] } | null,
+  resumeId?: string | null,
 ): Promise<void> {
   const state = getOrCreate(sessionId);
   rememberRoomAgent(state, agentId);
@@ -3127,6 +3154,7 @@ export async function sendTurn(
     reasoningEffort,
     conversationMode,
     hitlPolicy,
+    resumeId,
   );
   if (!wsOk) {
     state.messages = [
@@ -3140,6 +3168,107 @@ export async function sendTurn(
         timestamp: Date.now(),
       },
     ];
+    finish();
+  }
+}
+
+/** Restore the persisted turn outcome when a history page loads. */
+export function hydrateTurn(
+  sessionId: string,
+  result: TurnOutcome | null | undefined,
+  turnActive: boolean,
+): void {
+  const state = getOrCreate(sessionId);
+  if (
+    state.isStreaming ||
+    (state.activeTurnId && state.activeTurnId !== result?.id)
+  )
+    return;
+  // A stored "running" without a live stream is unconfirmed — never resume it.
+  state.lastTurn =
+    !turnActive &&
+    result?.status === "running" &&
+    result.phase !== "waiting_approval"
+      ? { ...result, phase: "unconfirmed", can_resume: false }
+      : result;
+  notify(state);
+}
+
+/** Resume the last failed turn from its LangGraph checkpoint. */
+export async function resumeTurn(
+  sessionId: string,
+  agentId: string,
+  sessionKey: string,
+  threadId?: string | null,
+  onStreamEnd?: () => void,
+): Promise<void> {
+  const state = getOrCreate(sessionId);
+  const turn = state.lastTurn;
+  if (!turn?.can_resume || !turn.id) return;
+  if (state.isStreaming) return;
+
+  rememberRoomAgent(state, agentId);
+  const priorLive = liveSockets.get(sessionId);
+  if (priorLive?.listenOnly || !state.isStreaming) {
+    closeLiveSocket(sessionId, { intentional: true });
+    state.abortController = null;
+  }
+  state.toolCallIdIndex = {};
+  state.streamMsg = "";
+  state.streamId = "";
+  state.streamBlockType = "";
+  beginStream(state, sessionId);
+  state.runUsage = null;
+  usageSamplesByState.delete(state);
+  notify(state);
+  emitStreamEvent({ kind: "streamStart", sessionId });
+
+  const controller = new AbortController();
+  state.abortController = controller;
+  let finished = false;
+  const finish = (mode: "all" | "host" = "all") => {
+    if (finished) return;
+    finished = true;
+    clearStreamingFlags(state);
+    clearStreamActivity(sessionId);
+    pendingResumeBySession.delete(sessionId);
+    state.abortController = null;
+    state.streamMsg = "";
+    state.streamId = "";
+    state.streamBlockType = "";
+    if (mode === "host") {
+      finalizeHostTurn(state, sessionId);
+    } else {
+      sealInFlightAssistantMessages(state);
+    }
+    notify(state);
+    emitStreamEvent({ kind: "streamEnd", sessionId });
+    onStreamEnd?.();
+  };
+
+  const wsOk = await sendTurnWebSocket(
+    sessionId,
+    agentId,
+    sessionKey,
+    "",
+    "",
+    controller,
+    finish,
+    null,
+    threadId,
+    null,
+    null,
+    null,
+    onStreamEnd,
+    undefined,
+    undefined,
+    undefined,
+    null,
+    turn.id,
+  );
+  if (!wsOk) {
+    if (state.lastTurn)
+      state.lastTurn = { ...state.lastTurn, can_resume: false };
     finish();
   }
 }
@@ -3539,6 +3668,19 @@ function dropOptimisticSteerMessages(
     (m) => !clientPendingIds.some((c) => m.id === optimisticSteerMessageId(c)),
   );
   if (next.length !== state.messages.length) state.messages = next;
+}
+
+/** Remember the server's persisted outcome so the resume entry can appear. */
+function absorbTurnOutcome(
+  state: SessionStreamState,
+  data: Record<string, unknown>,
+): void {
+  const raw = data.last_turn;
+  if (!raw || typeof raw !== "object") return;
+  const result = raw as TurnOutcome;
+  if (!result || typeof result.id !== "string") return;
+  if (state.activeTurnId && state.activeTurnId !== result.id) return;
+  state.lastTurn = result;
 }
 
 function applySteerProtocolFrame(

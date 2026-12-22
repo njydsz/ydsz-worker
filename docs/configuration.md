@@ -10,7 +10,7 @@ on first server start (or by `ydsz-worker init` / `ydsz-worker run`).
 ├── config.json              # process-level settings (host, port, CORS, DB, TLS, …)
 ├── env                      # optional dotenv (YDSZ_DATABASE_*, API keys, …); loaded at server start
 ├── ydsz.db                 # SQLite — users, agents, providers, sessions, audit
-├── cli_state.json           # CLI token + pinned defaults (`ydsz-worker user login`)
+├── cli_state.json           # pinned defaults (`default_user` / `default_agent`)
 ├── repl_history             # readline-style history for `ydsz-worker chats repl`
 ├── secrets/
 │   └── jwt_secret           # 32-byte random; rotate with `ydsz-worker admin rotate-jwt-secret`

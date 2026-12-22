@@ -24,7 +24,6 @@ Commands:
   agent      Agent lifecycle commands.
   backup     Export and restore Ydsz Worker backups.
   bridge     Manage remote Ydsz Worker bridge peers.
-  chat       [deprecated] Alias for `ydsz-worker chats`.
   chats      Chat REPL and session management.
   channel    Channel management commands.
   clean      Remove CLI state or wipe all of ~/.ydsz-worker.
@@ -43,9 +42,6 @@ Commands:
   version    Show the installed ydsz-worker version.
 ```
 
-> **Tip.** Regenerate the per-subcommand listings below with
-> `make docs-cli` (each `ydsz-worker <cmd> --help` is captured to stdout).
-
 ## Global options
 
 | Option | Env | Effect |
@@ -62,7 +58,7 @@ Ydsz Worker commands pick one of these transports:
 | Layer | When | Login? | Examples |
 |-------|------|--------|----------|
 | **Offline** (local DB only) | Need to read/write `~/.ydsz-worker` without a running server | No | `init`, `backup`, `plugin`, `agent list`, `chats list/get/create/update/delete`, `cron list`, `user *`, `admin overview/audit`, `models presets/list/active`, `bridge list/get` |
-| **Attach** (HTTP / WS) | Need a live `ydsz-worker run` process (IM, streams, model pulls) | Yes (`ydsz-worker user login`) | `chats send/repl`, `channel test/probe`, `models ollama-*`, `skills enable/disable`, `provider test` |
+| **Attach** (HTTP / WS) | Need a live `ydsz-worker run` process (IM, streams, model pulls) | Yes (local filesystem trust / `--user`) | `chats send/repl`, `channel test/probe`, `models ollama-*`, `skills enable/disable`, `provider test` |
 | **Embedded** (in-process) | CLI boots `YdszServer` for a single command | No | `ydsz-worker acp`, `ydsz-worker chats repl`, `ydsz-worker chats send` (defaults to embedded), `ydsz-worker agent create/from-expert/start/stop/reload` |
 | **Embedded (bridge)** | In-process `BridgeManager` (no full server); CLI cannot keep the WS after exit | No | `bridge probe/create/patch/delete/connect/disconnect/agents` |
 

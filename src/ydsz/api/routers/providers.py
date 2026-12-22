@@ -35,6 +35,11 @@ from ydsz.infra.agents.providers.probe import (
     provider_headers,
 )
 from ydsz.infra.agents.providers.reasoning import reasoning_capability
+from ydsz.infra.agents.providers.references import (
+    clear_preferred_models_for_provider,
+    collect_provider_references,
+    provider_in_use_error,
+)
 from ydsz.infra.agents.providers.resolved import list_resolved_models as _list_resolved_models
 from ydsz.infra.agents.providers.store import (
     clear_stale_pins_for_provider,
@@ -314,6 +319,7 @@ async def admin_patch_provider(
 @admin_router.delete("/{provider_id}", status_code=204)
 async def admin_delete_provider(
     provider_id: int,
+    request: Request,
     _: Any = Depends(require_permission("providers")),
     server: Any = Depends(get_server),
 ) -> None:
@@ -329,14 +335,17 @@ async def admin_delete_provider(
             ErrorCode.PROVIDER_LOCAL_PROTECTED,
             "local runtime providers cannot be deleted",
         )
-    refs = server.app_runtime.agent_registry.find_agents_using_provider(row.name)
+    refs = collect_provider_references(
+        agent_repo=server.services.agent_repo,
+        settings_repo=server.services.settings_repo,
+        thread_repo=server.services.thread_repo,
+        provider_id=row.id,
+        provider_name=row.name,
+    )
     if refs:
-        raise YdszError(
-            ErrorCode.PROVIDER_REFERENCED,
-            f"provider {row.name!r} is referenced by {len(refs)} agent(s)",
-            details={"agents": refs},
-        )
+        raise provider_in_use_error(refs, locale=resolve_request_locale(request))
     name = row.name
+    clear_preferred_models_for_provider(server.services.user_repo, name)
     server.services.provider_repo.delete(provider_id)
     if server.app_runtime:
         await server.app_runtime.agent_registry.on_provider_changed(provider_name=name)

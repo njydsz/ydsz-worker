@@ -55,10 +55,71 @@ _MODEL_NOT_FOUND_MARKERS = (
     "does not exist",
     "no such model",
 )
+_TRANSPORT_TYPE_NAMES = frozenset(
+    {
+        "APIConnectionError",
+        "APITimeoutError",
+        "ConnectError",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+        "NetworkError",
+        "RemoteProtocolError",
+    }
+)
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    seen: set[int] = set()
+    chain: list[BaseException] = []
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        nxt = current.__cause__
+        if nxt is None and not current.__suppress_context__:
+            nxt = current.__context__
+        current = nxt
+    return chain
+
+
+def _is_transport_failure(exc: BaseException) -> bool:
+    """True for httpx/OpenAI connection wrappers, not only builtin ConnectionError."""
+    for item in _exception_chain(exc):
+        if isinstance(item, TimeoutError | ConnectionError):
+            return True
+        if type(item).__name__ in _TRANSPORT_TYPE_NAMES:
+            return True
+    return False
+
+
+_TRANSIENT_SERVER_ERRORS = frozenset({500, 502, 503, 504, 520, 521, 522, 523, 524})
+
+
+def provider_status(exc: BaseException) -> int | None:
+    for item in _exception_chain(exc):
+        code = getattr(item, "status_code", None) or getattr(
+            getattr(item, "response", None), "status_code", None
+        )
+        if isinstance(code, int):
+            return code
+    return None
+
+
+def transient_model_failure(exc: Exception) -> bool:
+    code = provider_status(exc)
+    if code is not None:
+        return code == 408 or code in _TRANSIENT_SERVER_ERRORS
+    return _is_transport_failure(exc) or any(
+        type(item).__name__ == "StreamChunkTimeoutError" for item in _exception_chain(exc)
+    )
 
 
 def classify_model_failure(exc: Exception) -> FailureDecision:
     """Decide whether AUTO routing may try another model after *exc*."""
+    if provider_status(exc) in _TRANSIENT_SERVER_ERRORS:
+        return FailureDecision(True, "provider_unavailable", FailureScope.PROVIDER)
     detail = exception_display_message(exc)
     lower = detail.lower()
     if any(marker in lower for marker in _MODEL_NOT_FOUND_MARKERS):
@@ -79,7 +140,7 @@ def classify_model_failure(exc: Exception) -> FailureDecision:
             classified.rsplit(".", 1)[-1],
             FailureScope.MODEL,
         )
-    if isinstance(exc, TimeoutError | ConnectionError):
+    if isinstance(exc, TimeoutError | ConnectionError) or _is_transport_failure(exc):
         return FailureDecision(True, type(exc).__name__.lower(), FailureScope.MODEL)
     return FailureDecision(False, "request_error", FailureScope.NONE)
 
@@ -184,6 +245,10 @@ class ModelHealthRegistry:
         provider = self._provider(ref)
         self._providers.pop(provider, None)
 
+    def retry_after(self, ref: str) -> float:
+        until = self.snapshot(ref).get("cooldown_until")
+        return max(0.0, float(until) - self._clock()) if isinstance(until, (int, float)) else 0.0
+
     def snapshot(self, ref: str) -> dict[str, object]:
         """Return a small UI/log-safe health snapshot."""
         provider = self._provider(ref)
@@ -201,5 +266,7 @@ __all__ = [
     "FailureDecision",
     "FailureScope",
     "ModelHealthRegistry",
+    "provider_status",
+    "transient_model_failure",
     "classify_model_failure",
 ]

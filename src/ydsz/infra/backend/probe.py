@@ -16,6 +16,7 @@ from ydsz.infra.backend.adapter import row_to_backend_spec
 from ydsz.infra.backend.docker_spec import (
     DEFAULT_SANDBOX_PREFIX,
     enrich_docker_backend_spec,
+    omit_docker_volumes,
 )
 from ydsz.infra.db.repos.backends import BackendRow
 
@@ -170,7 +171,7 @@ def _probe_docker(row: BackendRow) -> dict[str, Any]:
     test_path = f"/{test_name}"
     backend: Any = None
     try:
-        backend = resolve_backend(spec, workspace_dir=workspace)
+        backend = resolve_backend(omit_docker_volumes(spec), workspace_dir=workspace)
         write_result = backend.write(test_path, _PROBE_CONTENT)
         if getattr(write_result, "error", None):
             return {"ok": False, "message": f"write failed: {write_result.error}"}

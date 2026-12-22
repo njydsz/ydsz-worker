@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from ydsz.infra.db.pool import DatabasePool
 from ydsz.infra.db.repos._base import DbRow, bool_int, map_rows, now_ts
@@ -48,6 +49,15 @@ class ThreadRow:
     pending_plan_path: str | None = None
     hitl_policy: str | None = None
 
+    last_turn_json: str | None = field(default=None, repr=False)
+
+    @property
+    def last_turn(self) -> dict[str, Any] | None:
+        if not self.last_turn_json:
+            return None
+        data: dict[str, Any] = json.loads(self.last_turn_json)
+        return {k: v for k, v in data.items() if not k.startswith("_")}
+
     @classmethod
     def from_row(cls, r: DbRow) -> ThreadRow:
         try:
@@ -66,6 +76,10 @@ class ThreadRow:
             hitl_policy = r["hitl_policy"]
         except (KeyError, IndexError):
             hitl_policy = None
+        try:
+            last_turn_json = r["last_turn_json"]
+        except (KeyError, IndexError):
+            last_turn_json = None
         return cls(
             id=r["id"],
             thread_id=r["thread_id"],
@@ -84,6 +98,7 @@ class ThreadRow:
             conversation_mode=str(conversation_mode) if conversation_mode else None,
             pending_plan_path=str(pending_plan_path) if pending_plan_path else None,
             hitl_policy=str(hitl_policy) if hitl_policy else None,
+            last_turn_json=last_turn_json,
         )
 
 
@@ -189,6 +204,39 @@ class ThreadRepo:
         with self._db.connect() as conn:
             r = conn.execute("SELECT * FROM threads WHERE thread_id = ?", (thread_id,)).fetchone()
         return ThreadRow.from_row(r) if r else None
+
+    def save_turn(self, thread_id: str, turn_id: str, data: str, expected: str | None) -> bool:
+        """Only the current owner may advance an existing turn or resume it."""
+        with self._db.transaction() as conn:
+            result = conn.execute(
+                "UPDATE threads SET last_turn_id=?, last_turn_json=? WHERE thread_id=?"
+                + (
+                    " AND last_turn_json=?"
+                    if expected is not None
+                    else " AND last_turn_json IS NULL"
+                ),
+                (turn_id, data, thread_id, expected)
+                if expected is not None
+                else (turn_id, data, thread_id),
+            )
+            return bool(result.rowcount)
+
+    def list_persisted_model_refs(self) -> list[tuple[str, str | None, str]]:
+        """Return ``(thread_id, title, model_ref)`` for threads that pinned a model."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT thread_id, title, model_ref FROM threads "
+                "WHERE model_ref IS NOT NULL AND TRIM(model_ref) != ''"
+            ).fetchall()
+        found: list[tuple[str, str | None, str]] = []
+        for row in rows:
+            thread_id = str(row["thread_id"] or "")
+            model_ref = str(row["model_ref"] or "").strip()
+            if not thread_id or not model_ref:
+                continue
+            title = row["title"]
+            found.append((thread_id, title if isinstance(title, str) else None, model_ref))
+        return found
 
     def list_ids_for_agent(self, agent_id: str) -> set[str]:
         """Every thread id stored for ``agent_id``, with no row cap."""

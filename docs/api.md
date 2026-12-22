@@ -73,6 +73,8 @@ does not set these headers itself.
 |--------|------|------|-------|
 | `GET`    | `/setup/status` | public | `{required, completed, has_admin}` |
 | `GET`    | `/setup/presets` | public | Provider templates for the wizard |
+| `POST`   | `/setup/test-database` | public | Probe control-plane database connectivity |
+| `POST`   | `/setup/database` | public | Persist control-plane database and bind |
 | `POST`   | `/setup/begin` | public | Begin a wizard session (no password) |
 | `POST`   | `/setup/verify-password` | public | Exchange the wizard password for a session token |
 | `GET`    | `/setup/validate-token` | public | Check a wizard session token |
@@ -242,9 +244,10 @@ plugin returns a large `YDSZ_ui` payload, the backend offloads the envelope's
 | `DELETE` | `/agents/{aid}/channels/{cid}` | owner | `204` |
 | `POST`   | `/agents/{aid}/channels/{cid}/test` | owner | `{ok, error?}` (instantiate → start → stop) |
 | `POST`   | `/agents/{aid}/channels/probe` | owner | `{ok, reason?, detail?}` — preflight a candidate config |
-| `POST`   | `/agents/{aid}/channels/{platform}/qrcode/generate` | owner | platform-specific bot creator (wecom, weixin, feishu, yuanbao) |
-| `POST`   | `/agents/{aid}/channels/{platform}/qrcode/poll` | owner | poll bot creator state |
-| `POST`   | `/agents/{aid}/channels/{platform}/bot-creator/start` | owner | start a bot-creator flow |
+| `GET`    | `/channels/plugin-kinds` | user | plugin-contributed channel kinds |
+| `POST`   | `/agents/{aid}/channels/{platform}/qrcode/generate` | owner | QR login for a bot account (`dingtalk`, `wecom`, `weixin`) |
+| `POST`   | `/agents/{aid}/channels/{platform}/qrcode/poll` | owner | poll QR-login state |
+| `POST`   | `/agents/{aid}/channels/{platform}/bot-creator/start` | owner | start a bot-creator flow (`feishu`, `yuanbao`) |
 | `POST`   | `/agents/{aid}/channels/{platform}/bot-creator/poll` | owner | poll progress |
 | `POST`   | `/agents/{aid}/channels/{platform}/bot-creator/stop` | owner | stop an in-flight bot creator |
 
@@ -283,13 +286,10 @@ an optional display label; when omitted, the server derives one from
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
 | `GET`    | `/providers` | user | providers visible to the user (own + shared) |
-| `POST`   | `/providers` | user | body `{name, kind, base_url?, api_key?, model?, ...}` → `201` |
-| `PATCH`  | `/providers/{id}` | owner | body subset → updated row |
-| `DELETE` | `/providers/{id}` | owner | `204` (refuses if any agent references it) |
-| `POST`   | `/providers/{id}/test` | user | `{ok, latency_ms?, error?}` (one-token ping with 10 s timeout) |
-| `POST`   | `/admin/providers` | admin | same body as user POST; row has `user_id = NULL` |
-| `PATCH`  | `/admin/providers/{id}` | admin | as user PATCH but works on shared rows |
-| `DELETE` | `/admin/providers/{id}` | admin | `204` |
+| `POST`   | `/admin/providers` | admin | body `{name, kind, base_url?, api_key?, model?, ...}` → `201`; row has `user_id = NULL` |
+| `PATCH`  | `/admin/providers/{id}` | admin | body subset → updated row |
+| `DELETE` | `/admin/providers/{id}` | admin | `204` (refuses while agents, expert defaults or knowledge-base models reference it) |
+| `POST`   | `/admin/providers/{id}/test` | admin | `{ok, latency_ms?, error?}` (one-token ping with 10 s timeout) |
 
 ## Models
 
@@ -683,7 +683,8 @@ dashboard mirrors every code under `apiErrors.*` in
 | `PROVIDER_NAME_TAKEN` | 409 | Conflict on `providers.name` |
 | `PROVIDER_NOT_VISIBLE` | 400 | Agent config references a provider the user can't see |
 | `PROVIDER_REFERENCED` | 409 | Delete blocked because agents still reference the row |
-| `PROVIDER_TEST_FAILED` | 400 | `/providers/{id}/test` failed |
+| `PROVIDER_LOCAL_PROTECTED` | 409 | Local provider rows cannot be deleted |
+| `PROVIDER_TEST_FAILED` | 400 | `/admin/providers/{id}/test` failed |
 | `CHANNEL_KIND_UNSUPPORTED` | 400 | `kind` not in registered builders |
 | `CHANNEL_INVALID_CREDENTIALS` | 400 | Channel config rejected by the platform |
 | `CHANNEL_PROBE_INCOMPLETE` | 400 | Probe couldn't reach the platform |

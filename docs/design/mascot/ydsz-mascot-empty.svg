@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048" viewBox="0 0 2048 2048">
+  <!-- ground shadow -->
+  <ellipse cx="1024" cy="1790" rx="660" ry="58" fill="#1F2430" opacity="0.10"/>
+
+  <!-- body behind the card -->
+  <rect x="624" y="420" width="800" height="660" rx="200" fill="#E2472E"/>
+
+  <!-- face -->
+  <ellipse cx="870" cy="760" rx="56" ry="76" fill="#FFFFFF"/>
+  <circle cx="884" cy="774" r="28" fill="#1F2430"/>
+  <circle cx="896" cy="762" r="10" fill="#FFFFFF"/>
+  <path d="M1088 776 Q1120 734 1152 776" stroke="#1F2430" stroke-width="22" stroke-linecap="round" fill="none"/>
+  <path d="M940 884 Q990 924 1052 876" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" fill="none"/>
+  <circle cx="762" cy="862" r="34" fill="#F5C0B4" opacity="0.9"/>
+  <circle cx="1290" cy="862" r="34" fill="#F5C0B4" opacity="0.9"/>
+
+  <!-- card -->
+  <rect x="384" y="920" width="1280" height="800" rx="72" fill="#FFFFFF" stroke="#E8EAED" stroke-width="6"/>
+
+  <!-- hands over the card edge -->
+  <rect x="700" y="856" width="132" height="110" rx="42" fill="#E2472E"/>
+  <rect x="1216" y="856" width="132" height="110" rx="42" fill="#E2472E"/>
+
+  <!-- card content: user placeholder + add badge -->
+  <circle cx="1024" cy="1140" r="118" fill="#E8EAED"/>
+  <path d="M1024 1296 C 880 1296 780 1380 748 1500 L 1300 1500 C 1268 1380 1168 1296 1024 1296 Z" fill="#E8EAED"/>
+  <circle cx="1450" cy="1470" r="96" fill="#E2472E"/>
+  <rect x="1428" y="1414" width="44" height="112" rx="14" fill="#FFFFFF"/>
+  <rect x="1394" y="1448" width="112" height="44" rx="14" fill="#FFFFFF"/>
+
+  <!-- sparkles -->
+  <path d="M0 -22 C3 -7 7 -3 22 0 C7 3 3 7 0 22 C-3 7 -7 3 -22 0 C-7 -3 -3 -7 0 -22 Z" transform="translate(360,420) scale(1.2)" fill="#F5C0B4"/>
+  <path d="M0 -22 C3 -7 7 -3 22 0 C7 3 3 7 0 22 C-3 7 -7 3 -22 0 C-7 -3 -3 -7 0 -22 Z" transform="translate(1720,560) scale(0.9)" fill="#F5C0B4"/>
+  <circle cx="1780" cy="880" r="18" fill="#F5C0B4"/>
+</svg>

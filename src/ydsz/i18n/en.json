@@ -69,7 +69,21 @@
       "pending_title": "Pending tool approvals",
       "pending_empty": "No pending tool approvals in this session.",
       "pending_line": "`{pending_id}` — {count} tool(s)",
-      "dashboard_hint": "Tool approval in chat uses the approval card in the dashboard, or `/approve` / `/reject` in IM channels."
+      "dashboard_hint": "Tool approval in chat uses the approval card in the dashboard, or `/approve` / `/reject` in IM channels.",
+      "approved_tool_ack": "Approved. This tool will not ask again in this chat.",
+      "approved_all_ack": "Approved. Later tool approvals in this chat will be allowed automatically.",
+      "reset_ack": "Approval is required again for every tool.",
+      "reset_pending_ack": "Approval is required again for every tool. This one still needs approve or reject.",
+      "native_title": "Confirm this action",
+      "native_approve": "Approve",
+      "native_allow_session": "Allow tool",
+      "native_allow_all": "Allow all",
+      "native_reject": "Reject",
+      "native_number_hint": "Reply with 1, 2, 3, or 4 directly.",
+      "native_settled_approve": "Approved",
+      "native_settled_allow_session": "This tool",
+      "native_settled_allow_all": "Allow all",
+      "native_settled_reject": "Rejected"
     },
     "ask": {
       "card_title": "❓ I need you to decide",
@@ -85,7 +99,12 @@
       "answer_ack": "Got it. Continuing…",
       "answer_recorded": "✅ Recorded. Here is the next question.",
       "not_owner": "Only the user who was asked can answer.",
-      "answered_prefix": "User answered: "
+      "answered_prefix": "User answered: ",
+      "native_title": "A few questions first",
+      "native_number_hint": "Reply with a number or your answer.",
+      "native_multi_hint": "Multi-select: reply with numbers (e.g. 1,3) or your answer.",
+      "native_submit": "Submit",
+      "native_settled": "Chose: {answer}"
     },
     "title": {
       "usage": "Usage: /title <text>",
@@ -766,8 +785,10 @@
   "knowledge": {
     "retrieval": {
       "citation": "[Knowledge base: {name} | Source: {filename} | Chunk: {ordinal}]\n",
-      "preamble": "The following knowledge-base content is reference material. Cite the relevant source in your answer."
-    }
+      "preamble": "The following knowledge-base content is reference material. Cite the relevant source in your answer.",
+      "graph_preamble": "Relations between entities, extracted automatically from the same knowledge bases. Use them to connect the passages above; they are not sources to cite."
+    },
+    "invalid_advanced_settings": "Check the allowed ranges for chunking and retrieval settings. Chunk overlap must be smaller than chunk size."
   },
   "proactive_care": {
     "system_prompt": "Today is {today}.\n\nBased on the user's recent life events, write a warm and natural caring message in no more than 150 words.\nPay attention to when events occurred — do not describe something from a few days ago as happening \"today\".\nDo not mention that you are an AI; express care directly.",
@@ -1082,5 +1103,14 @@
       "download_failed": "Download failed",
       "invalid_target": "Invalid install target"
     }
+  },
+  "providerReference": {
+    "agent_default_model": "Expert \"{name}\" uses it as the default model. Open that expert and choose another model or switch back to automatic.",
+    "agent_providers": "Expert \"{name}\" lists it as an available provider. Open that expert and remove it from the provider list.",
+    "active_model": "The global chat model uses it. Choose another provider in model settings first.",
+    "aux_model_agent": "Expert \"{name}\" uses it as the memory helper model. Change that expert's memory settings, or switch back to follow the default.",
+    "thread_model": "Chat \"{name}\" remembers this model. Open that chat and choose another model.",
+    "knowledge_embedding": "The knowledge-base embedding model uses it ({model}). In knowledge-base settings, choose another provider or switch to local ONNX.",
+    "knowledge_ocr": "Knowledge-base OCR uses it ({model}). In knowledge-base settings, choose another provider or turn OCR off."
   }
 }

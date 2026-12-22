@@ -158,6 +158,20 @@ export interface ChatMessage {
   decision?: DecisionNotice;
 }
 
+/** Last persisted turn outcome for checkpoint resume / failure display. */
+export interface TurnOutcome {
+  id: string;
+  status: "running" | "done" | "failed" | "limit_reached" | "aborted" | string;
+  phase: string;
+  resume_count?: number;
+  max_attempts?: number;
+  retry_after?: number;
+  provider_status?: number;
+  recursion_limit?: number;
+  reason?: string;
+  can_resume?: boolean;
+}
+
 /** Per-session state held in the chat store's module-scoped Map. */
 export interface SessionStreamState {
   messages: ChatMessage[];
@@ -203,6 +217,8 @@ export interface SessionStreamState {
   liveSpeakers: Set<string>;
   /** Mid-turn steer: ``turn.started`` / ``turn.resumed`` id (issue #1300). */
   activeTurnId?: string | null;
+  /** Last persisted turn outcome (drives resume availability). */
+  lastTurn?: TurnOutcome | null;
   /** Server-acked undrained steers (internal; drives transcript lifecycle). */
   pendingSteers: Array<{
     clientPendingId: string;
@@ -232,4 +248,6 @@ export interface SessionSnapshot {
   /** Sorted speaker keys still generating (see SessionStreamState.liveSpeakers). */
   liveSpeakers: string[];
   activeTurnId?: string | null;
+  /** Last persisted turn outcome; ``can_resume`` gates the resume entry. */
+  lastTurn?: TurnOutcome | null;
 }

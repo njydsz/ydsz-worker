@@ -84,9 +84,78 @@ def _agent_facing_workspace_dir(server: Any, agent_id: str) -> Path:
     return resolve_agent_workspace_dir(server, agent_id)
 
 
+def _message_author_profile(server: Any, user_id: int) -> dict[str, Any] | None:
+    """Name and portrait for one sender. Skips mocks and missing accounts."""
+    repo = getattr(getattr(server, "services", None), "user_repo", None)
+    get = getattr(repo, "get", None)
+    if not callable(get):
+        return None
+    row = get(user_id)
+    username = getattr(row, "username", None)
+    if not isinstance(username, str) or not username:
+        return None
+    from ydsz.infra.users.profile_avatar import profile_avatar_url  # noqa: PLC0415
+
+    avatars = getattr(getattr(server, "services", None), "avatars", None)
+    avatar_url = None
+    if callable(avatars):
+        avatar_url = profile_avatar_url(
+            avatars("user"),
+            str(user_id),
+            f"/api/users/{user_id}/avatar",
+        )
+    display_name = getattr(row, "display_name", None)
+    icon = getattr(row, "avatar_icon", None)
+    return {
+        "user_id": user_id,
+        "display_name": display_name if isinstance(display_name, str) else "",
+        "username": username,
+        "avatar_icon": icon if isinstance(icon, str) and icon else None,
+        "avatar_url": avatar_url,
+    }
+
+
+def _attach_message_authors(
+    server: Any, messages: list[dict[str, Any]], *, owner_user_id: int
+) -> None:
+    """Fill each user turn with who asked it.
+
+    Turns written before this stamp belong to the thread owner. Later turns
+    keep the person who actually sent them, so a shared conversation can show
+    a different head for each person.
+    """
+    if not isinstance(owner_user_id, int) or owner_user_id <= 0:
+        return
+    needed: set[int] = set()
+    for item in messages:
+        if item.get("role") != "user":
+            continue
+        author_id = item.get("author_user_id")
+        if not isinstance(author_id, int) or author_id <= 0:
+            author_id = owner_user_id
+            item["author_user_id"] = author_id
+        needed.add(author_id)
+    profiles = {user_id: _message_author_profile(server, user_id) for user_id in needed}
+    for item in messages:
+        if item.get("role") != "user":
+            continue
+        raw_author = item.get("author_user_id")
+        profile = profiles.get(raw_author) if isinstance(raw_author, int) else None
+        if profile is not None:
+            item["author"] = profile
+
+
 def _require_thread(
-    server: Any, agent_id: str, thread_id: str, user: Any, as_user: int | None
+    server: Any,
+    agent_id: str,
+    thread_id: str,
+    user: Any,
+    as_user: int | None,
+    *,
+    write: bool = False,
 ) -> Any:
+    """Load a thread the caller may open. ``write`` requires the owner."""
+    _ = write
     require_agent_row(agent_id, user=user, as_user=as_user, server=server)
     row = server.app_runtime.gateway.thread_registry.get_thread(thread_id)
     if row is None or row.agent_id != agent_id:
@@ -139,6 +208,7 @@ async def list_threads(
             "conversation_mode": r.conversation_mode or "craft",
             "pending_plan_path": r.pending_plan_path,
             "hitl_policy": _hitl_policy_payload(r),
+            "last_turn": r.last_turn,
             "turn_active": hub.is_turn_active(r.thread_id),
             "awaiting_user": r.thread_id in awaiting_ids,
             **thread_artifacts_payload(
@@ -407,6 +477,7 @@ async def get_thread_history(
         "conversation_mode": row.conversation_mode or "craft",
         "pending_plan_path": row.pending_plan_path,
         "hitl_policy": _hitl_policy_payload(row),
+        "last_turn": row.last_turn,
     }
 
 

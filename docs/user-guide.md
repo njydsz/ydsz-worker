@@ -45,7 +45,7 @@
 
 ## 一、简介
 
-**Ydsz Worker** 是一个开源、自托管的 AI 助手平台，支持多用户、多 Agent。它在单进程中同时提供 Web 控制台、CLI、IM 通道（飞书、钉钉、QQ、Discord、企业微信等）和定时任务，所有数据都保存在你自己的机器上。
+**Ydsz Worker** 是一个开源、自托管的 AI 助手平台，支持多用户、多 Agent。它在单进程中同时提供 Web 控制台、CLI、IM 通道（飞书、钉钉、QQ、Discord、企业微信、Telegram、Slack、WhatsApp 等）和定时任务，所有数据都保存在你自己的机器上。
 
 ![图 1.1 — Ydsz Worker 产品总览](assets/overview.png)
 
@@ -330,7 +330,7 @@ ydsz-worker provider --help     # 供应商增删改查帮助
 
 ### 5.5 通道（Channels / IM）
 
-- 进入 **通道** 页面，安装并配置 IM 平台：飞书、钉钉、QQ、Discord、企业微信等。
+- 进入 **通道** 页面，安装并配置 IM 平台：飞书、钉钉、QQ、Discord、企业微信、Telegram、Slack、WhatsApp 等。
 - 各通道所需凭证见下表：
 
 | 通道 | 所需凭证 |
@@ -339,6 +339,9 @@ ydsz-worker provider --help     # 供应商增删改查帮助
 | 钉钉 | App Key、App Secret |
 | QQ | Bot AppID、Token |
 | Discord | Bot Token |
+| Telegram | Bot Token |
+| Slack | Bot / App-Level Token |
+| WhatsApp | Cloud API / WAHA / Evolution 凭证 |
 | 企业微信 | Corp ID、Agent Secret |
 | Web 控制台 | 默认启用 |
 
