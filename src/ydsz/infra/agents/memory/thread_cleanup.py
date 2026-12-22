@@ -122,6 +122,24 @@ def delete_thread_from_agent_stores(
             ydsz_config=ydsz_config,
             workspace_dir=workspace_dir,
         )
+    from ydsz.infra.agents.file_checkpoints import (  # noqa: PLC0415
+        delete_thread_checkpoints,
+        legacy_checkpoint_root,
+    )
+
+    delete_thread_checkpoints(
+        workspace_dir,
+        thread_id,
+        legacy_root=legacy_checkpoint_root(_ydsz_home(paths), agent_id),
+    )
+
+
+def _ydsz_home(paths: Any | None) -> Path:
+    if paths is not None:
+        return Path(paths.root)
+    from ydsz.infra.utils.paths import PathLayout  # noqa: PLC0415
+
+    return PathLayout.from_env().root
 
 
 def delete_agent_memory_and_checkpoints(
@@ -167,6 +185,15 @@ def delete_agent_memory_and_checkpoints(
             ydsz_config=ydsz_config,
             workspace_dir=workspace_dir,
         )
+    from ydsz.infra.agents.file_checkpoints import (  # noqa: PLC0415
+        delete_agent_checkpoints,
+        legacy_checkpoint_root,
+    )
+
+    delete_agent_checkpoints(
+        workspace_dir,
+        legacy_root=legacy_checkpoint_root(_ydsz_home(paths), agent_id),
+    )
 
 
 def delete_stored_thread(

@@ -211,6 +211,8 @@ def build_app(server: YdszServer) -> FastAPI:
         users,
         voice,
         workspace,
+        workspace_git,
+        file_checkpoints,
     )
     from ydsz.api.routers.decision import router as decision_router
     from ydsz.api.routers.filesystem import router as filesystem_router
@@ -276,6 +278,8 @@ def build_app(server: YdszServer) -> FastAPI:
             _RouterMount(experts.router, "/api", ["experts"]),
             _RouterMount(teams.router, "/api", ["teams"]),
             _RouterMount(workspace.router, "/api", ["workspace"]),
+            _RouterMount(workspace_git.router, "/api", ["workspace"]),
+            _RouterMount(file_checkpoints.router, "/api", ["workspace"]),
             _RouterMount(agent_files.router, "/api", ["agent_files"]),
             _RouterMount(memory.router, "/api", ["memory"]),
             _RouterMount(memory_portable.router, "/api", ["memory"]),

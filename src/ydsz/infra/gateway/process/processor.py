@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
@@ -103,6 +103,38 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 install_harness_hitl_compat()
+
+
+def call_capture_api(fn: Any, thread_id: str) -> Any:
+    """Call a harness capture hook, honoring its arity.
+
+    The hook lives in the external harness package; inspect its signature
+    instead of catching TypeError around the call, which would also trap
+    unrelated TypeErrors and double-drain the buffer.
+    """
+    import inspect  # noqa: PLC0415
+
+    params: Mapping[str, inspect.Parameter] | None
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = None
+    call_mode = "scopeless"
+    if params is not None:
+        for param in params.values():
+            if param.kind is inspect.Parameter.VAR_POSITIONAL:
+                call_mode = "positional"
+                break
+            if param.name == "thread_id" and param.kind is not inspect.Parameter.VAR_KEYWORD:
+                call_mode = (
+                    "keyword" if param.kind is inspect.Parameter.KEYWORD_ONLY else "positional"
+                )
+                break
+    if call_mode == "positional":
+        return fn(thread_id)
+    if call_mode == "keyword":
+        return fn(thread_id=thread_id)
+    return fn()
 
 
 def _inbound_thread_id(msg: InboundMessage) -> str | None:
@@ -1996,6 +2028,7 @@ class GlobalProcessor:
         *,
         completed: bool = True,
     ) -> None:
+        await self._record_file_checkpoints(thread_id, tracker)
         from ydsz.infra.history.recorder import RecordingTracker  # noqa: PLC0415
 
         if isinstance(tracker, RecordingTracker):
@@ -2016,6 +2049,47 @@ class GlobalProcessor:
             # successful model response into a failed chat turn.
             logger.warning(
                 "failed to append thread history projection for thread=%s",
+                thread_id,
+                exc_info=True,
+            )
+
+    async def _record_file_checkpoints(
+        self, thread_id: str, tracker: TurnHistoryTracker
+    ) -> None:
+        """Drain harness write checkpoints and persist them for this turn.
+
+        Best-effort: checkpoint capture must never fail a successful turn.
+        """
+        try:
+            row = self._thread_registry.get_thread(thread_id)
+            agent_id = getattr(row, "agent_id", None) if row is not None else None
+            if not agent_id:
+                return
+            agent = self._agent_manager.get_agent(agent_id)
+            pop = getattr(agent, "pop_file_changes", None)
+            if pop is None:
+                return
+            changes = call_capture_api(pop, thread_id)
+            if not changes:
+                return
+            # The key is the last assistant-role projection row id.
+            message_id = None
+            for m in reversed(tracker.inputs):
+                role = getattr(m, "role", None)
+                if role in ("human", "user"):
+                    break
+                if role in ("ai", "assistant") and getattr(m, "message_id", None):
+                    message_id = m.message_id
+                    break
+            if not message_id:
+                return
+            from ydsz.infra.agents.file_checkpoints import save_checkpoints  # noqa: PLC0415
+
+            workspace = self._agent_manager.resolve_workspace_dir(agent_id)
+            await asyncio.to_thread(save_checkpoints, workspace, thread_id, message_id, changes)
+        except Exception:
+            logger.warning(
+                "failed to persist file checkpoints for thread=%s",
                 thread_id,
                 exc_info=True,
             )
