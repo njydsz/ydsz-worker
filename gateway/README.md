@@ -4,7 +4,7 @@
 </div>
 
 <p align="center">
-  <strong>Multi-platform IM channel bridge — one abstraction layer that lets AI agents connect to any instant-messaging platform.</strong>
+  <strong>多平台 IM 通道桥接 —— 用一套抽象接口，让 AI Agent 连接任意即时通讯平台。</strong>
 </p>
 
 <p align="center">
@@ -16,126 +16,121 @@
 </p>
 
 <p align="center">
-  <a href="#what-is-ydsz-gateway">What is Ydsz Gateway?</a> ·
-  <a href="#why-ydsz-gateway">Why Ydsz Gateway?</a> ·
-  <a href="#how-to-use">How to Use</a> ·
-  <a href="#documentation">Documentation</a>
+  <a href="README.md">English</a> · <b>中文</b>
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="README_CN.md">中文</a>
+  <a href="#什么是-ydsz-gateway">什么是 Ydsz Gateway？</a> ·
+  <a href="#为什么选择-ydsz-gateway">为什么选择 Ydsz Gateway？</a> ·
+  <a href="#如何使用">如何使用</a> ·
+  <a href="#文档">文档</a>
 </p>
 
 ---
 
-**ydsz-gateway** is a multi-platform IM channel bridge with a unified message abstraction for AI agents and bots. It connects to mainstream IM platforms and normalizes every inbound message into one processing pipeline, so your agent logic is written **once** and runs across Feishu, DingTalk, QQ, WeCom, WeChat iLink, Yuanbao, Xiaoyi, MQTT, Telegram, Discord, Slack, and WhatsApp.
+## 什么是 Ydsz Gateway？
 
-> ydsz-gateway's design goal: you write a single async message processor, and the gateway handles transport, parsing, media, and delivery for every platform behind a common interface.
+**ydsz-gateway** 是一个面向 AI Agent 与机器人的多平台 IM 通道桥接库，提供统一的消息抽象。它连接各大主流 IM 平台，把每一条入站消息归一为同一条处理管线——你的 Agent 逻辑**只写一次**，即可在飞书、钉钉、QQ、企业微信、微信 iLink、元宝、小艺、MQTT、Telegram、Discord、Slack 与 WhatsApp 上运行。
 
-## What is Ydsz Gateway?
+> Harness Gateway 的设计目标：你只需写一个异步消息处理器，网关便会为每个平台处理连接、解析、媒体与回传，并以统一的接口交付给你。
 
-| | Feature | Description |
-|---|---------|-------------|
-| 🔌 | **12 platforms, one processor** | Feishu, DingTalk, QQ, WeCom, WeChat iLink, Yuanbao, Xiaoyi, MQTT, Telegram, Discord, Slack, WhatsApp — all behind one interface |
-| 🧩 | **Unified abstraction** | `BaseChannel` turns each platform's quirks into a common `InboundMessage` / `MessageEvent` model |
-| 📨 | **Streaming events** | Your processor is an async generator yielding `MessageEvent` — first-class token streaming |
-| 💾 | **Pluggable media** | `MediaBackend` stores attachments; `FileSystemMediaBackend` ships by default |
-| 🚦 | **Constraints** | Per-channel rate limit, timeout, and typing indicator |
-| 📡 | **Push routing** | `push_text` / `push_content` / `push_to_all` for proactive messages |
-| 🏢 | **Multi-tenant** | Run multiple channels of the same kind, each isolated |
-| 🐍 | **Pythonic** | Pure `asyncio`, fully typed models, no hidden magic |
+## 为什么选择 Ydsz Gateway？
 
-## Why Ydsz Gateway?
+| | 特性 | 说明 |
+|---|------|------|
+| 🔌 | **12 个平台，一个处理器** | 飞书、钉钉、QQ、企业微信、微信 iLink、元宝、小艺、MQTT、Telegram、Discord、Slack、WhatsApp —— 全部共用一套接口 |
+| 🧩 | **统一抽象** | `BaseChannel` 把各平台的差异，收敛为通用的 `InboundMessage` / `MessageEvent` 模型 |
+| 📨 | **流式事件** | 你的处理器是异步生成器，产出 `MessageEvent`，原生支持逐字流式输出 |
+| 💾 | **可插拔媒体** | `MediaBackend` 负责附件存储，默认提供 `FileSystemMediaBackend` |
+| 🚦 | **约束控制** | 按通道设置限流、超时与"正在输入"状态 |
+| 📡 | **主动推送** | `push_text` / `push_content` / `push_to_all` 用于主动消息 |
+| 🏢 | **多租户** | 可同时运行多个同类型通道，彼此隔离 |
+| 🐍 | **Pythonic** | 纯 `asyncio`、类型完备的模型，没有隐式魔法 |
 
-Harness Gateway sits between your agent and the outside world. Each platform is implemented as a `BaseChannel` subclass that knows how to connect, parse inbound traffic, and send replies. A `ChannelManager` orchestrates them through async queues and hands your agent a normalized stream of `MessageEvent`s. You never write platform-specific code in your bot — just one processor.
+### 核心技术
 
-> Because the abstraction lives in the gateway, swapping IM platforms is a configuration change, not a rewrite.
+| 层级 | 技术 |
+|------|------|
+| **语言** | Python 3.12+ |
+| **通道模型** | `BaseChannel` + 12 个内置平台适配器 |
+| **消息模型** | `InboundMessage` / `MessageEvent` / `ContentPart` |
+| **编排** | `ChannelManager`（异步队列 + 工作池） |
+| **媒体** | `MediaBackend`（默认 `FileSystemMediaBackend`） |
+| **约束** | 限流 / 超时 / 输入状态 |
+| **构建 / 质量** | hatchling · ruff · mypy · pytest |
 
-### Core Technology
+### 功能特性
 
-| Layer | Technology |
-|-------|-----------|
-| **Language** | Python 3.12+ |
-| **Channel model** | `BaseChannel` + per-platform adapter (12 built-in) |
-| **Messaging model** | `InboundMessage` / `MessageEvent` / `ContentPart` |
-| **Orchestration** | `ChannelManager` (async queues, worker pools) |
-| **Media** | `MediaBackend` (`FileSystemMediaBackend` default) |
-| **Constraints** | Rate limit / timeout / typing indicator |
-| **Build / quality** | hatchling · ruff · mypy · pytest |
+#### 已支持平台
 
-### Features
-
-#### Supported platforms
-
-| Platform | Channel kind | Transport | Text | Media |
-|----------|--------------|-----------|------|-------|
-| Feishu (Lark) | `feishu` | WebSocket + REST | ✅ | ✅ |
-| DingTalk | `dingtalk` | Stream | ✅ | ✅ |
+| 平台 | 通道类型 | 传输方式 | 文本 | 媒体 |
+|------|----------|----------|------|------|
+| 飞书（Lark） | `feishu` | WebSocket + REST | ✅ | ✅ |
+| 钉钉 | `dingtalk` | Stream | ✅ | ✅ |
 | QQ | `qq` | WebSocket | ✅ | ✅ |
-| WeCom (Enterprise WeChat) | `wecom` | Callback + API | ✅ | ✅ |
-| WeChat iLink | `weixin` | — | ✅ | ✅ |
-| Yuanbao (元宝) | `yuanbao` | — | ✅ | ✅ |
-| Xiaoyi (小艺) | `xiaoyi` | — | ✅ | ✅ |
+| 企业微信 | `wecom` | 回调 + API | ✅ | ✅ |
+| 微信 iLink | `weixin` | — | ✅ | ✅ |
+| 元宝 | `yuanbao` | — | ✅ | ✅ |
+| 小艺 | `xiaoyi` | — | ✅ | ✅ |
 | MQTT | `mqtt` | MQTT | ✅ | ✅ |
-| Telegram | `telegram` | Long-polling | ✅ | ✅ |
-| Discord | `discord` | Gateway WebSocket | ✅ | ✅ |
+| Telegram | `telegram` | 长轮询 | ✅ | ✅ |
+| Discord | `discord` | Gateway 长连接 | ✅ | ✅ |
 | Slack | `slack` | Socket Mode / Events API | ✅ | ✅ |
 | WhatsApp | `whatsapp` | Cloud API / WAHA / Evolution | ✅ | ✅ |
 
 ##### Discord
 
-Use a Bot Token and enable Message Content Intent in the developer portal. `allow_all_channels` defaults to `True`, including configurations without this field, allowing all guild channels accessible to the bot. Set it to `False` to restrict access to `allowed_channel_ids` (empty denies guild messages). DMs always require `allowed_user_ids`; an empty user list denies DMs. Guild messages require a direct bot mention by default, and threads inherit parent-channel access. Supports HTTP proxying, attachments, typing and split replies. See [`examples/discord_bot.py`](examples/discord_bot.py).
+使用 Bot Token + Gateway 长连接；在开发者门户开启 Message Content Intent。`allow_all_channels` 默认 `True`（包括未填写此字段的旧配置），允许机器人有权限访问的所有服务器频道。设为 `False` 后仅允许 `allowed_channel_ids` 指定的频道，列表为空则拒绝服务器频道消息。私聊始终仅允许 `allowed_user_ids` 中的用户，列表为空则拒绝私聊。频道默认需要直接 @机器人，线程继承父频道权限。支持 HTTP 代理、附件、typing、长回复分段。参见 [`examples/discord_bot.py`](examples/discord_bot.py)。
 
 ##### Slack
 
-Connect with a Bot Token plus an App-Level Token in Socket Mode, or via the Events API HTTP endpoint. Configure rate limits, media handling and DM/policy rules from the host channel config; see `examples/slack_bot.py`.
+支持 Socket Mode（Bot Token + App-Level Token）或 Events API HTTP 端点两种接入方式；限流、媒体与私聊策略均在宿主通道配置中设置。参见 [`examples/slack_bot.py`](examples/slack_bot.py)。
 
 ##### WhatsApp
 
-Three transports are supported: the official Cloud API, a self-hosted WAHA instance, or an Evolution API server. Credentials and webhooks are configured from the host channel config; see `examples/whatsapp_bot.py`.
+支持三种接入方式：官方 Cloud API、自建 WAHA 实例、Evolution API 服务；凭证与回调均在宿主通道配置中设置。参见 [`examples/whatsapp_bot.py`](examples/whatsapp_bot.py)。
 
-#### Telegram delivery and callbacks
+#### Telegram 投递与按钮回调
 
-Tables outside code fences use native rich messages when supported by the Bot API, with aligned code blocks after an explicit API rejection. Ambiguous network failures are not resent. QQ and WeChat iLink flatten tables into keyed list rows.
+代码围栏外的表格优先使用 Bot API 原生富消息；API 明确拒绝后回退为列对齐的代码块，网络超时等不确定错误不重发。QQ 和微信 iLink 将表格转换为带列名的列表行。
 
-Telegram inbound metadata includes `reply_to_text`, `reply_quote_text` (each capped at 2000 characters), and `reply_to_is_own_bot`. The host decides how to use quotes in its prompt and history. Only this bot's mention and command suffix are removed from inbound text; other mentions, email addresses and internal spacing are preserved.
+Telegram 入站元数据提供 `reply_to_text`、`reply_quote_text`（各最多 2000 字符）和 `reply_to_is_own_bot`。宿主决定如何将引用用于提示词与历史。入站正文只移除本机器人的提及与命令后缀，保留其他提及、邮箱和正文内部空白。
 
-Choice callbacks show feedback and settle the old keyboard. A foreign user or topic cannot dismiss a live choice. `register_callback(..., settle=False)` leaves message cleanup to the caller, as used by streaming Stop controls. Callback actions must enqueue long work; application permissions and pending-question validity remain host responsibilities.
+选择按钮显示点击反馈并收起旧键盘；其他用户或话题的点击不能关闭仍有效的按钮。`register_callback(..., settle=False)` 将消息清理留给调用方，流式 Stop 控件使用此方式。耗时操作必须入队；应用权限与待答问题有效性仍由宿主检查。
 
-#### Unified message abstraction
-- `InboundMessage` carries the text, structured `ContentPart`s (text / image / video / audio / file), and a `ChannelSubject`.
-- Your processor is a `Callable[[InboundMessage], AsyncIterator[MessageEvent]]` — emit `MESSAGE` for complete text, `DELTA` for token streaming, and `COMPLETED` to flush.
-- `ERROR` is a failed terminal event: consumers stop reading immediately and explicitly close the producer. Put cleanup in the producer's `finally`; cleanup has a five-second timeout and failures are logged. Persist any durable failure history before yielding `ERROR`, since no later event is required.
-- `ChannelConfig` is a typed dataclass per platform; `BaseChannel` defines `start` / `stop` / `parse_inbound` / `_send_*`.
+#### 统一消息抽象
+- `InboundMessage` 携带文本、结构化的 `ContentPart`（文本 / 图片 / 视频 / 音频 / 文件）以及 `ChannelSubject`。
+- 你的处理器是 `Callable[[InboundMessage], AsyncIterator[MessageEvent]]`——可产出 `MESSAGE` 表示完整文本，`DELTA` 表示逐字流式，`COMPLETED` 表示刷出。
+- `ChannelConfig` 是每个平台的类型化 dataclass；`BaseChannel` 定义 `start` / `stop` / `parse_inbound` / `_send_*`。
 
-#### Custom channels
-Subclass `BaseChannel`, register it with `ChannelManager.add_channel(...)`, and the rest of the pipeline (media, constraints, push) works unchanged.
+#### 自定义通道
+继承 `BaseChannel`，通过 `ChannelManager.add_channel(...)` 注册，管线其余部分（媒体、约束、推送）无需改动即可工作。
 
-#### Constraints, media & push
-- **Constraints** — rate limit, response timeout, and typing indicator per channel.
-- **Media** — pluggable `MediaBackend`; persist attachments wherever you like.
-- **Push** — `push_text` / `push_content` to one subject, or `push_to_all` for broadcasts.
+#### 约束、媒体与推送
+- **约束** —— 按通道设置限流、响应超时与"正在输入"状态。
+- **媒体** —— 可插拔 `MediaBackend`，附件随意落盘。
+- **推送** —— `push_text` / `push_content` 定向发送，`push_to_all` 用于广播。
 
-#### Multi-tenant
-Run several channels of the same kind (e.g. two Feishu apps for two teams) — each is isolated by `channel_id`.
+#### 多租户
+可同时运行多个同类型通道（例如两个飞书应用对应两个团队），各自以 `channel_id` 隔离。
 
-## How to Use
+## 如何使用
 
-### Prerequisites
+### 环境要求
 - **Python 3.12+**
-- Credentials for the platforms you connect to
+- 所接入平台的凭据
 
-### 1. Install
+### 1. 安装
 
 ```bash
-# Core library
+# 核心库
 pip install ydsz-gateway
 
-# With example / agent integration extras
+# 附带示例 / Agent 集成依赖
 pip install "ydsz-gateway[examples]"
 ```
 
-### 2. Minimal echo bot (Telegram)
+### 2. 最小回声机器人（Telegram）
 
 ```python
 import asyncio, os
@@ -144,11 +139,9 @@ from collections.abc import AsyncIterator
 from ydsz_gateway import ChannelManager, InboundMessage, MessageEvent
 from ydsz_gateway.channels.telegram import TelegramConfig
 
-
 async def echo(message: InboundMessage) -> AsyncIterator[MessageEvent]:
     yield MessageEvent.text(f"Echo: {message.text}")
     yield MessageEvent.completed()
-
 
 async def main():
     manager = ChannelManager(processor=echo)
@@ -156,11 +149,10 @@ async def main():
     await manager.add_telegram_channel(TelegramConfig(bot_token=os.environ["TELEGRAM_BOT_TOKEN"]))
     await asyncio.Event().wait()
 
-
 asyncio.run(main())
 ```
 
-### 3. Add more platforms
+### 3. 接入更多平台
 
 ```python
 import asyncio, os
@@ -171,11 +163,9 @@ from ydsz_gateway.channels.dingtalk import DingTalkConfig
 from ydsz_gateway.channels.feishu import FeishuConfig
 from ydsz_gateway.channels.qq import QQConfig
 
-
 async def unified_bot(msg: InboundMessage) -> AsyncIterator[MessageEvent]:
     yield MessageEvent.text(f"[{msg.channel_type}] {msg.text}")
     yield MessageEvent.completed()
-
 
 async def main():
     manager = ChannelManager(processor=unified_bot, workers_per_channel=4)
@@ -192,33 +182,25 @@ async def main():
     )
     await asyncio.Event().wait()
 
-
 asyncio.run(main())
 ```
 
-Copy `.env.example` to `.env` for environment-based configuration.
+将 `.env.example` 复制为 `.env` 进行环境变量配置。
 
-## Documentation
+## 文档
 
-- [What is Ydsz Gateway?](#what-is-ydsz-gateway)
-- [Why Ydsz Gateway?](#why-ydsz-gateway)
-- [How to Use](#how-to-use)
-- **Reference**
-  - [Architecture](#architecture)
-  - [Development](#development)
-- **Project Info**
-  - [Contributing](#contributing)
-  - [Related projects](#related-projects)
-  - [License](#license)
+- [什么是 Ydsz Gateway？](#什么是-ydsz-gateway)
+- [为什么选择 Ydsz Gateway？](#为什么选择-ydsz-gateway)
+- [如何使用](#如何使用)
 
-### Architecture
+### 架构
 
 ```
 ChannelManager
- ├─ async queues + worker pools (per channel)
+ ├─ 异步队列 + 工作池（每通道）
  ├─ add_channel(BaseChannel) / add_*_channel(...)
  ├─ push_text / push_content / push_to_all
- └─ per-channel BaseChannel
+ └─ 每通道一个 BaseChannel
       ├─ start / stop
       ├─ parse_inbound → InboundMessage
       └─ _send_text / _send_content / _send_media
@@ -226,166 +208,82 @@ ChannelManager
 MessageProcessor: InboundMessage → AsyncIterator[MessageEvent]
 ```
 
-Each `BaseChannel` owns its transport; the manager owns scheduling, media, constraints, and fan-out. Your processor only sees the normalized stream.
+每个 `BaseChannel` 管理自己的传输；管理器负责调度、媒体、约束与分发。你的处理器只看到归一化后的事件流。
 
-### QQ Bot QR binding
+### 群命令权限（QQ 示例）
 
-QQ Bot credentials can be obtained without manually copying an AppID and
-AppSecret. Render the returned URL as a QR code, then wait for confirmation:
+Discord 群消息处理默认关闭；仅填写 `group_context.history_limit` 等部分选项不会开启群监听。显式设置 `group_context.enabled: true`，或启用明确的群插件开关，才会允许接收普通群消息。
 
-```python
-from ydsz_gateway.channels.qq import QQBotQRLogin, QQConfig
-
-login = QQBotQRLogin(source="ydsz")
-qr = await login.fetch_qr_code()
-print(qr.qrcode_url)  # Render this URL as a QR code in your UI or terminal.
-
-result = await login.wait_for_login(qr.task_id)
-if not result.connected:
-    raise RuntimeError(result.message)
-config = QQConfig.from_qr_credentials(result.credentials[0])
-```
-
-The one-time decryption key remains in memory and is discarded after success,
-expiry, cancellation, or timeout. Persisting the returned channel config is the
-caller's responsibility.
-
-### Group conversation policy
-
-`group_context` separates platform visibility from agent activation. QQ enables
-the shared manager by default with a conservative `auto + mention + recent(10)`
-policy. Discord keeps group ingestion disabled unless explicitly enabled; a
-partial `group_context` such as `history_limit` alone does not enable it. It can
-be configured globally and overridden by native group ID:
+使用公共群策略的通道默认启用群内命令保护，Python 配置对象及未填写该字段的旧 JSON 配置也会启用。下面以 QQ 为例：
 
 ```json
 {
   "group_context": {
     "enabled": true,
-    "visibility": "auto",
-    "activation": "mention",
-    "history": "recent",
-    "history_limit": 10,
-    "history_ttl_seconds": 300,
-    "clear_after_reply": true,
     "owner_commands_only": true,
-    "owner_tools_only": true,
-    "owner_ids": [],
-    "groups": {
-      "GROUP_OPENID_WITH_FULL_ACCESS": {
-        "visibility": "all",
-        "activation": "always"
-      },
-      "GROUP_OPENID_MENTION_ONLY": {
-        "visibility": "mention_only",
-        "history": "none"
-      }
-    }
+    "owner_ids": []
   }
 }
 ```
 
-- `visibility`: `auto`, `all`, `mention_recent`, or `mention_only`.
-- `activation`: `mention` or `always`. `always` is accepted only with explicit
-  `all` visibility, so replayed recent messages cannot trigger multiple replies.
-- `history`: `recent` or `none`. Passive messages are bounded, expire by TTL,
-  and are cleared after a successful reply.
-- `owner_commands_only`: defaults to `true` for channels using the shared group
-  policy, including Python config objects and older JSON configs without this
-  key. With no `owner_ids`, all built-in group commands are denied. Set this
-  explicitly to `false` to allow unrestricted group commands.
-- `owner_tools_only`: optional tool protection for every group adapter. Defaults
-  to `false` for compatibility. When enabled, non-owners receive
-  `InboundMessage.allowed_tools=[]` and can still chat; owners inherit the
-  existing tool policy. Unknown senders are treated as non-owners. This setting
-  also supports per-group overrides and remains active with `enabled=false`.
-- `owner_ids`: trusted platform sender IDs matched against `metadata.sender_id`.
-  For QQ groups, use `author.member_openid`, not a QQ number, group ID or Ydsz
-  user ID. An empty list denies group commands to everyone; use Dashboard/CLI
-  for management until owners are configured. These settings support overrides
-  in `groups`.
+`owner_ids` 填写可信发送者的 `author.member_openid`，与消息元数据中的
+`sender_id` 匹配；不要填写 QQ 号、群 ID 或 Ydsz 用户 ID。白名单为空时，
+所有成员的群内命令都被忽略，可先通过 Dashboard/CLI 管理。
+两个字段均支持在现有 `group_context.groups` 中按群覆盖。
 
-The owner check applies to Ydsz's built-in slash commands and aliases at the
-start of a message, such as `/model`, `/new`, `/help`, `/delete` and `/stop`.
-Inline mentions of `/model`, URLs, paths such as `/tmp/file`, code blocks and
-unknown/custom slash names remain ordinary messages. Keep the built-in name
-registry in `group_context.py` aligned when Ydsz adds commands.
+仅匹配消息开头符合完整语法的 Ydsz 内置斜杠命令及别名，例如 `/model`、
+`/new`、`/help`、`/delete`、`/stop`。消息中间的 `/model`、URL、
+`/tmp/file` 等路径、代码块和未登记的自定义斜杠名称仍按普通消息处理。
+Ydsz 新增命令时，应同步 `group_context.py` 中的内置名称表。
 
-Non-owner commands are silently dropped before host control callbacks, media
-downloads and processor invocation, and excluded from passive context.
-Protection stays active when `group_context.enabled` is `false`; that switch
-only disables activation/context handling. Explicitly setting
-`owner_commands_only` to `false` restores unrestricted group commands. Private
-messages and outbound delivery keep their existing behavior.
+非所有者命令在宿主控制回调、媒体下载和处理器调用前静默丢弃，也不会进入
+临时群上下文。关闭 `group_context.enabled` 只关闭触发和上下文处理，命令
+保护继续生效；显式设置 `owner_commands_only: false` 才会放开群命令。
+私聊和消息发送流程沿用现有行为。该默认值同样适用于其他使用公共群策略的通道；如需放开群命令，应显式设置 `owner_commands_only: false`。
 
-Tool protection is enforced by the agent runtime: hosts must forward
-`allowed_tools` to a runtime that filters the tool list and rejects disallowed
-execution (for example, `ydsz-harness.ChatRequest.allowed_tools`). `None`
-inherits existing permissions; an empty list denies all tools. Merging messages
-intersects their ceilings. Protected groups keep each sender's trigger separate
-so batching cannot promote a non-owner message into an owner's tool turn.
-This does not remove private memory already included in model context.
+该策略不限制自然语言请求或 Agent 工具权限，应用仍需配置适当的工具权限。
 
-When a platform permission is downgraded, update `visibility` to the granted
-level (or restart/reconfigure the channel); this immediately drops the old
-in-memory buffer. Platforms that do not publish permission-change events cannot
-be detected perfectly, so `auto` remains mention-triggered and the TTL limits
-stale context.
+### 开发
 
-### Development
-
-**Prerequisites:** Python 3.12+, [uv](https://docs.astral.sh/uv/)
+**环境要求：** Python 3.12+、[uv](https://docs.astral.sh/uv/)
 
 ```bash
 make install          # pip install -e ".[dev,examples]"
-make all              # lint + typecheck + test
+make all              # 格式化 + 类型检查 + 测试
 ```
 
-## 🤝 Contributing
+## 🤝 贡献
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Run `make all` before submitting
-4. Open a Pull Request against `main`
+1. Fork 本仓库
+2. 创建特性分支（`git checkout -b feature/amazing-feature`）
+3. 提交前运行 `make all`
+4. 向 `main` 发起 Pull Request
 
-Channel conventions: [AGENTS.md](AGENTS.md).
+通道实现规范见 [AGENTS.md](AGENTS.md)。
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for branching, PR, and release details (`release/*` → `main` auto-publishes to PyPI).
+分支、PR 与发版流程见 [CONTRIBUTING.md](CONTRIBUTING.md)（`release/*` → `main` 合并后自动发布到 PyPI）。
 
-## 🔗 Related projects
+## 🔗 相关项目
 
-| Project | Description |
-|---------|-------------|
-| [ydsz-harness](https://github.com/TencentCloud/ydsz-harness) | Agent runtime that drives the gateway processor |
-| [ydsz-memory](https://github.com/TencentCloud/ydsz-memory) | Memory system for gateway-backed agents |
-| [ydsz-browser](https://github.com/TencentCloud/ydsz-browser) | Browser automation for agents |
-| [Ydsz](https://github.com/TencentCloud/Ydsz) | The self-hosted assistant that composes the Harness stack |
+| 项目 | 说明 |
+|------|------|
+| [ydsz-harness](https://github.com/TencentCloud/ydsz-harness) | 驱动网关处理器的 Agent 运行时 |
+| [ydsz-memory](https://github.com/TencentCloud/ydsz-memory) | 面向网关 Agent 的记忆系统 |
+| [ydsz-browser](https://github.com/TencentCloud/ydsz-browser) | 供 Agent 使用的浏览器自动化 |
+| [Ydsz](https://github.com/TencentCloud/Ydsz) | 组合 Harness 技术栈的自托管助手 |
 
-## 📄 License
+## 📄 许可证
 
-This project is licensed under the [MIT License](LICENSE).
+本项目基于 [MIT 许可证](LICENSE) 开源。
 
-## ✨ Contributors
+## ✨ 贡献者
 
-Thanks to all contributors:
+感谢所有贡献者：
 
 <a href="https://github.com/TencentCloud/ydsz-gateway/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=TencentCloud/ydsz-gateway" />
 </a>
 
-### Runtime channel registration
+## 入站插件钩子
 
-Hosts may use `register_channel_kind(kind, ChannelClass, plugin_id=owner)`
-to register a `BaseChannel` subclass before constructing it with
-`ChannelManager`. The same owner may replace a class during reload; another
-owner or a builtin collision raises `ValueError`. Stop affected instances
-before updating. `unregister_channel_kind(kind, plugin_id=owner)` removes the
-registration only, not running instances or persisted configuration.
-`registered_channel_kinds()` returns the active builtin and plugin kinds;
-`SUPPORTED_CHANNEL_KINDS` remains the builtin compatibility snapshot.
-
-发布接入要求：启用 `owner_tools_only` 的宿主必须透传 `allowed_tools`，并使用已实现回合级工具限制的运行时。Ydsz 应在新版本中配套升级 gateway 与 harness；单独升级网关不能代表端到端权限限制已生效。
-
-## Pre-agent admission
-
-Hosts can register per-message admission hooks and use guarded delayed dispatch without changing native channel overrides. See [contracts and lifecycle](docs/inbound-admission.md).
+宿主可注册逐条消息的前置钩子，通过受会话锁与权限检查保护的回调延迟派发。企业微信等已有自定义处理流程保持有效，详见[接口与生命周期](docs/inbound-admission.md)。

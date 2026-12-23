@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.postgresql import requires_postgresql
 from ydsz.config import DatabaseConfig
 from ydsz.infra.knowledge.graph import expand_query, graph_view, open_knowledge_graph
 from ydsz.infra.knowledge.graph_store import (
@@ -23,7 +24,6 @@ from ydsz.infra.knowledge.graph_store import (
     ChunkRelation,
     PgKnowledgeGraphStore,
 )
-from tests.support.postgresql import requires_postgresql
 
 pytestmark = requires_postgresql
 

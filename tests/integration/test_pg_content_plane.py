@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.postgresql import requires_postgresql
 from ydsz.config import DatabaseConfig
 from ydsz.infra.db.migrate import run_migrations
 from ydsz.infra.db.pool import SqlitePool
@@ -21,7 +22,6 @@ from ydsz.infra.knowledge.chunk import units
 from ydsz.infra.knowledge.pg_index import PgVectorKnowledgeIndex
 from ydsz.infra.knowledge.segments import group_metadata
 from ydsz.infra.skills.skill_package_store import SkillPackageStore
-from tests.support.postgresql import requires_postgresql
 
 
 def _database() -> DatabaseConfig:
@@ -172,9 +172,7 @@ def test_legacy_files_primary_keys_do_not_collide(database: DatabaseConfig) -> N
             conn.execute("SELECT to_regclass('public.skill_package_files_pkey')").fetchone()[0]
             is not None
         )
-        assert (
-            conn.execute("SELECT to_regclass('ydsz_skill_packages.files')").fetchone()[0] is None
-        )
+        assert conn.execute("SELECT to_regclass('ydsz_skill_packages.files')").fetchone()[0] is None
         assert (
             conn.execute(
                 "SELECT 1 FROM pg_namespace WHERE nspname = 'ydsz_skill_packages'"

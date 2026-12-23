@@ -660,7 +660,7 @@ Use an existing channel as the template (Feishu/DingTalk for SDK callbacks, MQTT
 6. Add an `add_{name}_channel()` convenience method to `ChannelManager` in `manager.py`.
 7. Create `tests/channels/test_{name}.py` — mock-based, no network.
 8. Create `examples/{name}_bot.py`.
-9. Update the `README_CN.md` channel list.
+9. Update the `README.md` channel list.
 
 **Verify:** `pytest tests/channels/test_{name}.py` → `make test` → `make lint`.
 

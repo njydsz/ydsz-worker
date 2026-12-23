@@ -1,5 +1,5 @@
-# Moved
+# 已迁移
 
-Kubernetes installs use the Helm chart: [../helm/ydsz/README.md](../helm/ydsz/README.md).
+Kubernetes 安装改用 Helm chart：[../helm/ydsz/README.md](../helm/ydsz/README.md)。
 
-The hand-written manifests that used to live here were removed. The chart is the only copy.
+原来放在这里的手写清单已经去掉，chart 是唯一一份。

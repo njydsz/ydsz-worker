@@ -1,9 +1,7 @@
-# Expert template library (read-only bundled content)
+# 内置专家模板库（只读内置资源）
 
-This directory holds **static expert templates** shipped with Ydsz Worker: manifests,
-markdown persona files, and optional skill scripts. It is **not** runtime Python
-code — treat it as data.
+本目录存放随 Ydsz Worker 分发的**静态专家模板**：清单文件（manifest）、Markdown 人设文件以及可选的技能脚本。它是**数据资源**，不是运行时的 Python 代码。
 
-- **Scanner code:** `catalog.py` (parent directory)
-- **Do not** refactor or lint-fix files here unless updating a template itself
-- Large skill script trees (e.g. `office-automation/`) are intentional bundle assets
+- **扫描代码**：上级目录中的 `catalog.py`
+- **注意**：除非是在修改某个模板本身，否则不要对这里的文件做重构或 lint 自动修复
+- 大型技能脚本目录（如 `office-automation/`）属于有意随包内置的资源

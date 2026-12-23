@@ -113,7 +113,6 @@ include = [
     "/src/ydsz_memory",
     "/pyproject.toml",
     "/README.md",
-    "/README_CN.md",
     "/LICENSE",
     "/CHANGELOG.md",
     "/CHANGELOG_CN.md",

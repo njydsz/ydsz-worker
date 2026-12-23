@@ -1,7 +1,7 @@
 # Contributing
 
 Welcome! We appreciate bug reports, sanitized bad case reports, documentation improvements, host integrations, and code PRs.
-Read the [README](README.md) ([Chinese](README_CN.md)) for an overview, and follow our [Code of Conduct](CODE_OF_CONDUCT.md).
+Read the [README](README.md) for an overview, and follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 Shared coding-agent rules live in [AGENTS.md](AGENTS.md). Host installation, configuration, and integration contracts
 are maintained in the [integration guide](docs/integrations.md) ([Chinese](docs/integrations_CN.md)).
 

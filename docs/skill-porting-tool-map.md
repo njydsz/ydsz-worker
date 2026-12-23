@@ -96,7 +96,7 @@
 | `code-review-skill` | `code-review` | 评审清单工作流，纯提示词 |
 | `weekly-report-skill` | `weekly-report` | 周报生成模板，纯提示词 |
 
-验证命令（与 `plugins/README_CN.md` 快速校验一致）：
+验证命令（与 `plugins/README.md` 快速校验一致）：
 
 ```bash
 uv run python - <<'PY'

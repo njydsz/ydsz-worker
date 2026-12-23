@@ -17,9 +17,7 @@ def test_backend_root_cannot_target_or_contain_control_plane(tmp_path) -> None:
 
     # Targeting the control-plane home itself is rejected.
     with pytest.raises(YdszError):
-        assert_backend_not_control_plane(
-            {"type": "filesystem", "root_dir": str(home)}, paths=paths
-        )
+        assert_backend_not_control_plane({"type": "filesystem", "root_dir": str(home)}, paths=paths)
     # Ancestor containing control-plane home is rejected.
     with pytest.raises(YdszError):
         assert_backend_not_control_plane(

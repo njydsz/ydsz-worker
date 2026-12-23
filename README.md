@@ -17,11 +17,11 @@
 ## 目录
 
 - [项目简介](#project-intro)
-- [技术栈与本地子包](#tech-stack)
-- [核心能力](#capabilities)
 - [界面预览](#ui-gallery)
+- [技术选型](#tech-stack)
+- [核心能力](#capabilities)
 - [快速开始](#quick-start)
-- [Docker 与 Kubernetes 部署](#deployment)
+- [容器化部署](#deployment)
 - [桌面客户端](#desktop-client)
 - [Web 控制台与 API](#web-and-api)
 - [CLI 速查](#cli-reference)
@@ -49,9 +49,68 @@
 - **研发协同**：通过 ACP 让 IDE 直接调用平台内的专家，或让平台把编码任务委派给 OpenCode、Claude Code、Codex 等外部编程智能体。
 - **跨实例与远程办公**：通过 Bridge 连接多台 Ydsz Worker 实例共享专家协作，或从浏览器远程查看桌面、操作终端与浏览器。
 
+<a id="ui-gallery"></a>
+
+## 界面预览
+
+以下截图取自本地真实运行的实例（非设计稿拼图），展示了真实的专家与专家团队、技能包、内置连接器目录、模型配置与知识库向量模型设置：
+
+<table>
+  <tr>
+    <td width="50%">
+      <b>对话工作台</b>（<code>/chat</code>）<br/>
+      真实会话中的深度思考折叠、Markdown 排版、Token 用量统计与专家/团队快捷切换。<br/><br/>
+      <img src="docs/assets/screenshots/chat.png" alt="对话工作台界面" width="100%" />
+    </td>
+    <td width="50%">
+      <b>专家团管理</b>（<code>/experts</code>）<br/>
+      专家卡片视图、运行状态开关、专属头像与描述，支持从内置模板一键新建。<br/><br/>
+      <img src="docs/assets/screenshots/experts.png" alt="专家团管理界面" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <b>专家团队（Beta）</b>（<code>/experts</code> → 我的团队）<br/>
+      主持人 + 多成员专家团队卡片，展示团队内成员头像组合与一键对话入口。<br/><br/>
+      <img src="docs/assets/screenshots/teams.png" alt="专家团队列表界面" width="100%" />
+    </td>
+    <td width="50%">
+      <b>团队会话与成员指令路由</b><br/>
+      进入团队会话后，按成员专家提供的快速开始指令（如 @PRD撰写专家）一键发起协同任务。<br/><br/>
+      <img src="docs/assets/screenshots/team-chat.png" alt="团队会话快捷指令界面" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <b>技能包管理</b>（<code>/skill-packages</code>）<br/>
+      左侧管理多个技能包及其技能数量，右侧按包浏览具体技能卡片，支持导入导出与包市场。<br/><br/>
+      <img src="docs/assets/screenshots/skill-packages.png" alt="技能包管理界面" width="100%" />
+    </td>
+    <td width="50%">
+      <b>内置连接器目录</b>（<code>/connectors</code>）<br/>
+      53 种内置连接器以分类图标卡片呈现，覆盖办公协作、资讯阅读、邮箱、出行与专业工具。<br/><br/>
+      <img src="docs/assets/screenshots/connectors.png" alt="内置连接器目录界面" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <b>模型配置</b>（<code>/admin/models</code>）<br/>
+      可用模型池展示推理/多模态/上下文长度标签，下方按预置提供商快速添加云端或本地模型。<br/><br/>
+      <img src="docs/assets/screenshots/models.png" alt="模型配置界面" width="100%" />
+    </td>
+    <td width="50%">
+      <b>知识库与向量模型设置</b>（<code>/knowledge-bases</code>）<br/>
+      抽屉式配置本地 ONNX 或在线 Embedding 向量模型、运行时依赖自动安装提示与图片/扫描件 OCR。<br/><br/>
+      <img src="docs/assets/screenshots/knowledge-base-settings.png" alt="知识库向量模型设置界面" width="100%" />
+    </td>
+  </tr>
+</table>
+
+> 说明：知识库页面在未满足向量模型运行依赖（如未安装本地 ONNX 运行时组件）时显示启用引导页；上图打开的是右上角“知识库设置”抽屉，展示已下载本地模型与 OCR 的真实配置状态。
+
 <a id="tech-stack"></a>
 
-## 技术栈与本地子包
+## 技术选型
 
 | 层级 | 技术选型 |
 |------|----------|
@@ -215,65 +274,6 @@ ACP 协议传输为 **stdio JSON-RPC**（平台不提供 HTTP ACP 协议服务�
 - **用量分析**：`/token-usage` 页面提供总览、趋势、日历热力图、用量台账、会话与工具延迟、上下文健康度等统计。
 - **外部可观测**：支持 Langfuse 追踪（管理员在仪表盘设置中开关，或设置 SDK 级开关 `LANGFUSE_TRACING_ENABLED=false` 关闭）和腾讯云 CLS 日志追踪（`ydsz-worker cls` 命令组）。
 
-<a id="ui-gallery"></a>
-
-## 界面预览
-
-以下截图取自本地真实运行的实例（非设计稿拼图），展示了真实的专家与专家团队、技能包、内置连接器目录、模型配置与知识库向量模型设置：
-
-<table>
-  <tr>
-    <td width="50%">
-      <b>对话工作台</b>（<code>/chat</code>）<br/>
-      真实会话中的深度思考折叠、Markdown 排版、Token 用量统计与专家/团队快捷切换。<br/><br/>
-      <img src="docs/assets/screenshots/chat.png" alt="对话工作台界面" width="100%" />
-    </td>
-    <td width="50%">
-      <b>专家团管理</b>（<code>/experts</code>）<br/>
-      专家卡片视图、运行状态开关、专属头像与描述，支持从内置模板一键新建。<br/><br/>
-      <img src="docs/assets/screenshots/experts.png" alt="专家团管理界面" width="100%" />
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <b>专家团队（Beta）</b>（<code>/experts</code> → 我的团队）<br/>
-      主持人 + 多成员专家团队卡片，展示团队内成员头像组合与一键对话入口。<br/><br/>
-      <img src="docs/assets/screenshots/teams.png" alt="专家团队列表界面" width="100%" />
-    </td>
-    <td width="50%">
-      <b>团队会话与成员指令路由</b><br/>
-      进入团队会话后，按成员专家提供的快速开始指令（如 @PRD撰写专家）一键发起协同任务。<br/><br/>
-      <img src="docs/assets/screenshots/team-chat.png" alt="团队会话快捷指令界面" width="100%" />
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <b>技能包管理</b>（<code>/skill-packages</code>）<br/>
-      左侧管理多个技能包及其技能数量，右侧按包浏览具体技能卡片，支持导入导出与包市场。<br/><br/>
-      <img src="docs/assets/screenshots/skill-packages.png" alt="技能包管理界面" width="100%" />
-    </td>
-    <td width="50%">
-      <b>内置连接器目录</b>（<code>/connectors</code>）<br/>
-      53 种内置连接器以分类图标卡片呈现，覆盖办公协作、资讯阅读、邮箱、出行与专业工具。<br/><br/>
-      <img src="docs/assets/screenshots/connectors.png" alt="内置连接器目录界面" width="100%" />
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <b>模型配置</b>（<code>/admin/models</code>）<br/>
-      可用模型池展示推理/多模态/上下文长度标签，下方按预置提供商快速添加云端或本地模型。<br/><br/>
-      <img src="docs/assets/screenshots/models.png" alt="模型配置界面" width="100%" />
-    </td>
-    <td width="50%">
-      <b>知识库与向量模型设置</b>（<code>/knowledge-bases</code>）<br/>
-      抽屉式配置本地 ONNX 或在线 Embedding 向量模型、运行时依赖自动安装提示与图片/扫描件 OCR。<br/><br/>
-      <img src="docs/assets/screenshots/knowledge-base-settings.png" alt="知识库向量模型设置界面" width="100%" />
-    </td>
-  </tr>
-</table>
-
-> 说明：知识库页面在未满足向量模型运行依赖（如未安装本地 ONNX 运行时组件）时显示启用引导页；上图打开的是右上角“知识库设置”抽屉，展示已下载本地模型与 OCR 的真实配置状态。
-
 <a id="quick-start"></a>
 
 ## 快速开始
@@ -400,7 +400,7 @@ ydsz-worker update --yes        # 通过 PyPI 下载并安装新版本（--allow
 
 <a id="deployment"></a>
 
-## Docker 与 Kubernetes 部署
+## 容器化部署
 
 容器资产统一收敛在 **`deploy/docker/`**（旧 `docker/` 目录已移除）；数据卷固定为 **`/data/.ydsz-worker`**，镜像统一为 **`ydsz-worker`**（`ydsz-worker:latest`），宿主机默认挂载 `${YDSZ_DATA:-~/.ydsz-worker}`。
 
@@ -465,7 +465,7 @@ helm upgrade --install ydsz deploy/helm/ydsz \
 
 - `values.yaml` 默认 `image.repository` 为 `ghcr.io/tencentcloud/ydsz`，且 `image.tag` 为空时回退到 Chart `appVersion`（已随本版升至 `0.5.261223`）。该仓库属于上游引用，使用前请确认镜像确实已发布，或覆盖为自有构建推送的镜像，并**显式指定 `image.tag`**（本地向量、OCR、桌面需 `full` 标签）。
 - 多副本时 `YDSZ_HOME` 位于 `emptyDir`（非共享持久卷），因此专家文件工作区必须使用 PostgreSQL、OpenSandbox、CubeSandbox 或对象存储等可跨副本访问的后端，不能依赖单机本地磁盘。
-- 更多说明见 [deploy/helm/ydsz/README_CN.md](deploy/helm/ydsz/README_CN.md)（其中引用的 `docs/cluster_CN.md` 在当前仓库不存在，请以模板和 `values.yaml` 实际定义为准）。
+- 更多说明见 [deploy/helm/ydsz/README.md](deploy/helm/ydsz/README.md)。
 
 <a id="desktop-client"></a>
 
@@ -878,7 +878,7 @@ Ydsz Worker 构建在 [Octop](https://github.com/TencentCloud/Octop) 开源生�
 | [docs/Ydsz Worker 产品需求文档.md](<docs/Ydsz Worker 产品需求文档.md>) | 产品需求与规划（PRD） | 含规划项与少量滞后状态，以代码为准 |
 | [scripts/README.md](scripts/README.md) | 安装脚本远程地址与参数 | 脚本实际默认 `YDSZ_HOME` 与文档说明不一致，见快速开始 |
 | [desktop/README.md](desktop/README.md) | 桌面客户端打包与产物说明 | — |
-| [deploy/helm/ydsz/README_CN.md](deploy/helm/ydsz/README_CN.md) | Helm 多副本部署说明 | 引用上游镜像与缺失的 `docs/cluster_CN.md` |
+| [deploy/helm/ydsz/README.md](deploy/helm/ydsz/README.md) | Helm 多副本部署说明 | 默认引用上游镜像地址，注意核对镜像 tag 与 `values.yaml` |
 
 根目录统一只维护本文件（`README.md`）作为项目说明入口，最新准确信息请以本文件和源码为准。
 

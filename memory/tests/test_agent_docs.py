@@ -15,7 +15,6 @@ PUBLIC_FILES = [
     ROOT / "CODE_OF_CONDUCT.md",
     ROOT / "CONTRIBUTING.md",
     ROOT / "README.md",
-    ROOT / "README_CN.md",
     *sorted((ROOT / "docs").glob("*.md")),
     *sorted((ROOT / "docs" / "agent").glob("*.md")),
     *sorted((ROOT / ".github" / "ISSUE_TEMPLATE").glob("*.yml")),
@@ -63,10 +62,9 @@ def test_maintainer_docs_have_no_chinese_prose(path: Path) -> None:
 @pytest.mark.parametrize(
     ("english", "chinese"),
     [
-        (ROOT / "README.md", ROOT / "README_CN.md"),
         (ROOT / "docs" / "integrations.md", ROOT / "docs" / "integrations_CN.md"),
     ],
-    ids=["readme", "integrations"],
+    ids=["integrations"],
 )
 def test_user_docs_link_to_their_translation(english: Path, chinese: Path) -> None:
     for source, target in ((english, chinese), (chinese, english)):

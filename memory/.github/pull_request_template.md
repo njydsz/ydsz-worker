@@ -31,5 +31,5 @@
 
 - [ ] PR title is in English (unless another language was explicitly requested)
 - [ ] Updated `CHANGELOG.md` (if user-facing)
-- [ ] Updated affected user docs (`README.md` / `README_CN.md` / `docs/integrations*.md`, if needed)
+- [ ] Updated affected user docs (`README.md` / `docs/integrations*.md`, if needed)
 - [ ] *(Maintainers / coding agents)* Synchronized `docs/agent/*` and GitHub Wiki when architecture, risks, or public contracts changed

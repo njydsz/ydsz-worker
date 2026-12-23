@@ -1,18 +1,18 @@
 # Ydsz Worker Helm chart
 
-[中文](README_CN.md)
+[English](README.md)
 
-One release installs Ydsz Worker and, by default, PostgreSQL with pgvector. Replicas share that control plane. Cron jobs and IM channels take a database lease so only one replica runs each of them. The chart does not install a HorizontalPodAutoscaler.
+一次安装会部署 Ydsz Worker，并默认带上含 pgvector 的 PostgreSQL。副本共用这套控制面。定时任务和 IM 通道通过数据库租约保证只有一个副本在执行。这个 chart 不安装 HorizontalPodAutoscaler。
 
-Each Pod is still one process. Every replica loads enabled experts at startup. Dashboard WebSocket delivery and trajectory updates stay in that process. The Ingress cookie `YDSZ_AFFINITY` pins one browser to one Pod. After that Pod disappears, the next request moves to a live replica. Leave Service `sessionAffinity` unset.
+每个 Pod 仍是一个进程。每个副本启动时都会加载已启用的专家。Dashboard 的 WebSocket 和轨迹推送留在该进程内存里。Ingress cookie `YDSZ_AFFINITY` 把同一个浏览器粘在同一个 Pod 上。该 Pod 消失后，下一次请求会落到存活副本。Service 不要设置 `sessionAffinity`。
 
-Agent workspaces in this install use PostgreSQL, OpenSandbox, or another movable backend. `YDSZ_HOME` on each Pod is an emptyDir, so it is not a shared workspace. Use the user policy `allowed_backend_types` to keep new experts off the local filesystem. The Feishu dedup database is also local. After the Pod that held that channel is replaced, Feishu redelivery can be processed twice for a short time. That gap is accepted.
+集群里的专家工作区使用 PostgreSQL、OpenSandbox 或其他可迁移 backend。每个 Pod 的 `YDSZ_HOME` 是 emptyDir，不是共享工作区。用用户策略 `allowed_backend_types` 限制新建专家不要走本机文件系统。飞书去重库也在本机。持有该通道的 Pod 被换掉后，短时间可能重复处理飞书补发的消息。这个空档可以接受。
 
-The longer multi-replica guide is [docs/cluster_CN.md](../../../docs/cluster_CN.md).
+更多多副本参数与配置项说明见 [values.yaml](values.yaml)。
 
-## Where to install from
+## 从哪里安装
 
-Install the chart from GHCR. A clone is not required. The chart sits next to the image. There is no separate HTTP Helm repository. A `v*` tag publishes the package. `appVersion` is the image tag, for example `1.0.3b12`. Helm chart `version` must be SemVer, so `1.0.3b12` is published as `1.0.3-b12` and `1.0.3` stays `1.0.3`. The published `appVersion` is already the image tag, so the install does not set `image.tag`.
+安装用 GHCR 上的 chart，不必克隆仓库。地址和镜像在同一个仓库，没有单独的 HTTP Helm 仓库。打 `v*` 标签时流水线推包。`appVersion` 是镜像 tag，例如 `1.0.3b12`。Helm 的 chart `version` 必须是 SemVer，所以 `1.0.3b12` 会发成 `1.0.3-b12`，`1.0.3` 保持 `1.0.3`。发布包里的 `appVersion` 已经是镜像 tag，安装时不用再写 `image.tag`。
 
 ```bash
 helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
@@ -21,11 +21,11 @@ helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
   --set ingress.host=ydsz.example.com
 ```
 
-Edit chart source in `deploy/helm/ydsz` and install that directory from the repository root. Later upgrades keep the first source: an OCI install keeps `--version`, a directory install keeps `deploy/helm/ydsz`.
+改 chart 源码时仍编辑仓库里的 `deploy/helm/ydsz`，在仓库根目录对这个目录执行 `helm upgrade --install`。后面的升级沿用第一次的来源：线上包装的继续带上 `--version`，目录装的继续用 `deploy/helm/ydsz`。
 
-## What you set
+## 要准备什么
 
-The chart does not store passwords and does not create Secrets from values. Published defaults are `helm show values oci://ghcr.io/tencentcloud/ydsz/charts/ydsz --version 1.0.3-b12`. In this repository, `values.example.yaml` is the same knobs with comments, and `secrets.example.yaml` is the password sample. Copy them, change the hostname and image, replace the placeholders, and do not commit filled-in passwords.
+Chart 不保存口令，也不会在 values 里生成 Secret。线上包的默认值用 `helm show values oci://ghcr.io/tencentcloud/ydsz/charts/ydsz --version 1.0.3-b12` 查看。仓库里的 `values.example.yaml` 把同一批参数写成带注释的样例，`secrets.example.yaml` 是口令样例。复制后改域名和镜像，占位符换成真实口令，不要把填好的口令文件提交进仓库。
 
 ```bash
 helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
@@ -34,50 +34,50 @@ helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
   -f my-values.yaml
 ```
 
-| Setting | Required | Role |
-|---------|----------|------|
-| Secret `ydsz-admin` keys `username`, `password` | Yes | Console login. Used only when the admin user is first created |
-| Secret `ydsz-pg` keys `user`, `password`, `database` | Yes | PostgreSQL database name, user, and password. Not the console password |
-| `ingress.host` | Yes when Ingress is enabled | Public hostname. An empty `config.corsOrigins` becomes `https://<ingress.host>` |
-| Secret `ydsz-tls` | Yes when `ingress.tls.enabled` is true | TLS certificate for that hostname. Default name `ydsz-tls` |
-| `image.tag` | Set this | Empty uses the chart `appVersion`. Use a tag that exists in the registry |
-| `replicaCount` | Optional | Default 2. There is no HPA; change this value and upgrade |
-| `config.timezone` | Optional | Default `Asia/Shanghai` |
-| `postgresql.enabled` | Optional | Default true deploys pgvector. Set false and set `database.host` for a managed database |
-| `shm.enabled` | On for the full image | Leave false for the lite image. The virtual desktop, local embeddings, and OCR need a `<version>-full` tag and this flag |
+| 配置 | 是否必须 | 作用 |
+|------|----------|------|
+| Secret `ydsz-admin` 的 `username`、`password` | 必须 | 控制台登录账号。只在第一次初始化时用来创建管理员 |
+| Secret `ydsz-pg` 的 `user`、`password`、`database` | 必须 | PostgreSQL 的库名、用户和口令。不是控制台密码 |
+| `ingress.host` | 开启 Ingress 时必须 | 对外域名。`config.corsOrigins` 留空时会用 `https://<ingress.host>` |
+| Secret `ydsz-tls` | `ingress.tls.enabled` 为 true 时必须 | 这张域名的 TLS 证书，默认名字是 `ydsz-tls` |
+| `image.tag` | 建议填写 | 留空则用 chart 的 `appVersion`。请写成仓库里真实存在的版本 |
+| `replicaCount` | 可选 | 默认 2。没有 HPA，要改副本数就改这个值再 upgrade |
+| `config.timezone` | 可选 | 默认 `Asia/Shanghai` |
+| `postgresql.enabled` | 可选 | 默认 true，由 chart 部署 pgvector。托管库设为 false，并填写 `database.host` |
+| `shm.enabled` | 完整版镜像时打开 | 精简版保持 false。虚拟桌面、本地向量、OCR 需要 `<版本>-full`，并打开这项 |
 
-The admin password must be at least 8 characters, contain both letters and digits, and must not be a common password. Otherwise no admin is created and each Pod starts the setup wizard on its own. After the first boot, changing `ydsz-admin` does not change the console password already stored. Changing `ydsz-pg` does not change the database role already stored in the volume. Change that role with `ALTER USER`, then update the Secret. Change the console password after you sign in.
+管理员口令至少 8 位，同时包含字母和数字，并且不要用常见弱密码。不合格时不会创建管理员，每个 Pod 各自进入设置向导。初始化完成后，再改 `ydsz-admin` 不会改掉已经建好的控制台密码；再改 `ydsz-pg` 也不会改掉数据卷里已经建好的数据库账号。数据库账号要先在库里 `ALTER USER`，再更新 Secret。控制台密码在登录后自行修改。
 
-While editing the source, the same defaults are `helm show values deploy/helm/ydsz`.
+改源码时，同一份默认值是 `helm show values deploy/helm/ydsz`。
 
-## Publishing the chart
+## 发布 chart 要准备什么
 
-Pushing the chart to GHCR does not need a separate Helm repository key or chart signing key. `.github/workflows/helm-publish.yml` uses the built-in `GITHUB_TOKEN` with `contents: read` and `packages: write`. The repository's workflow permissions must allow reading and writing packages. If the organization restricts package creation or public packages, an admin has to allow this repository to publish them.
+打包推到 GHCR 不需要单独的 Helm 仓库密钥，也不给 chart 签名。流水线 `.github/workflows/helm-publish.yml` 使用 Actions 自带的 `GITHUB_TOKEN`，权限是 `contents: read` 和 `packages: write`。仓库设置里 Workflow permissions 要允许读写，这样 token 才能创建 GHCR 包。组织如果限制了套餐包的创建或公开，需要管理员允许这个仓库发布 packages。
 
-The workflow runs on a `v*` tag, or on a manual run with `tag=v1.0.3b5`. A manual tag must point at a commit that already contains this chart. The existing `v1.0.3b5` tag does not, so it is not backfilled. The image is published by the Docker workflow to `ghcr.io/tencentcloud/ydsz`. The chart only names that tag; packaging does not pull the image. The package name is `ydsz/charts/ydsz`, separate from the container image package `ydsz`.
+触发是推送 `v*` 标签，或在 Actions 里手动运行并填写 `tag=v1.0.3b5` 这种标签。手动填写的标签必须指向已经包含这份 chart 的提交。已经发出的 `v1.0.3b5` 不含 chart，不会补发。镜像由另一条流水线推到 `ghcr.io/tencentcloud/ydsz`，chart 只引用这个 tag，不在打包时拉取镜像。包名是 `ydsz/charts/ydsz`，和容器镜像包 `ydsz` 分开。
 
-A manual push uses a GitHub PAT with `write:packages`. `helm package` on the git tree publishes chart version `0.1.0`. To match a release tag, rewrite `Chart.yaml` `version` and `appVersion` the way the workflow does, and do not commit that rewrite:
+本机手工推送时，用一个带 `write:packages` 的 GitHub PAT 登录，不需要别的 key。直接 `helm package` 得到的 chart 版本是仓库里的 `0.1.0`。要发成和标签一致的 SemVer，先按流水线那样改写 `Chart.yaml` 的 `version` 和 `appVersion`，不要把这次改写提交回去：
 
 ```bash
-echo "$GHCR_PAT" | helm registry login ghcr.io --username <GitHub user> --password-stdin
+echo "$GHCR_PAT" | helm registry login ghcr.io --username <GitHub 用户名> --password-stdin
 helm package deploy/helm/ydsz
 helm push ydsz-*.tgz oci://ghcr.io/tencentcloud/ydsz/charts
 ```
 
-After the first push, confirm the package is public. A private package requires a login for `helm pull`.
+第一次推送后，到 GitHub 的 Packages 里确认这个 chart 包是公开的，否则别人 `helm pull` 会要求登录。
 
-## Requirements
+## 前置条件
 
-- Kubernetes 1.25 or newer, Helm 3, and a default StorageClass when the bundled database is enabled (20Gi ReadWriteOnce)
-- Pull access to `pgvector/pgvector:pg16` and `ghcr.io/tencentcloud/ydsz:<tag>`. The init container that waits for PostgreSQL uses `postgresql.image`, including when the database is managed
-- Ingress NGINX when `ingress.className` stays `nginx`. Another controller needs its own class name and annotations in values
-- A TLS certificate for the Ingress host, stored as Secret `ydsz-tls`, when TLS is enabled
+- Kubernetes 1.25 或更新版本、Helm 3。启用自带数据库时需要默认 StorageClass（20Gi ReadWriteOnce）
+- 能拉取 `pgvector/pgvector:pg16` 和 `ghcr.io/tencentcloud/ydsz:<tag>`。等待数据库的 init 容器也用 `postgresql.image`，托管库同样要能拉到这张镜像
+- `ingress.className` 保持 `nginx` 时使用 Ingress NGINX。别的入口控制器要在 values 里改类名和注解
+- 开启 TLS 时，准备一张 Ingress 域名的证书，Secret 名字是 `ydsz-tls`
 
-`image.tag` defaults to the chart `appVersion`. Set it to a tag that exists in the registry. The default repository is the lite image. For the virtual desktop, local embeddings, or OCR, set the tag to `<version>-full` and set `shm.enabled` to `true`.
+`image.tag` 默认取 chart 的 `appVersion`。请设成仓库里真实存在的 tag。默认镜像是精简版。需要虚拟桌面、本地向量或 OCR 时，把 tag 设为 `<version>-full`，并设 `shm.enabled=true`。
 
-## Install
+## 安装
 
-The two Secrets and the password rules are in the previous section. Set `--version` to a published chart version. The image tag comes from that package's `appVersion`.
+两个 Secret 的含义和口令要求见上一节。`--version` 写成已经发布的 chart 版本。镜像 tag 来自这个包的 `appVersion`。
 
 ```bash
 kubectl create namespace ydsz
@@ -100,7 +100,7 @@ helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
   --set ingress.host=ydsz.example.com
 ```
 
-Without a public hostname, or when the ingress controller is not Ingress NGINX, turn Ingress off and use a port forward:
+没有对外域名、或者入口不是 Ingress NGINX 时，先关掉 Ingress，用端口转发检查：
 
 ```bash
 helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
@@ -111,13 +111,13 @@ helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
 kubectl -n ydsz port-forward svc/ydsz 8088:8088
 ```
 
-For another ingress controller, change `ingress.className` and replace the NGINX entries in `ingress.annotations`. MicroK8s Traefik commonly uses the class `public`. Keep cookie stickiness, a long connection timeout, and response buffering disabled on that controller.
+入口控制器不是 NGINX 时，改 `ingress.className`，并换掉 `ingress.annotations` 里的 NGINX 注解。MicroK8s 自带的 Traefik 常见类名是 `public`。cookie 粘滞、长连接超时和关闭响应缓冲仍然要在那个控制器上配好。
 
-On the first boot the two replicas may both run `ydsz init`. The one that finishes second sees the admin already exists, skips creation, and continues. If they hit the unique constraint together, the second Pod exits and starts again, then skips creation.
+第一次启动时，两个副本可能同时执行 `ydsz init`。后完成的那个看到管理员已存在会跳过创建并继续启动。若两台正好撞上唯一约束，后一台退出并再启动一次，第二次跳过创建。
 
-After the database volume is initialized, changing the `ydsz-pg` user or password does not change the role already stored in that volume. Change it with `ALTER USER`, then update the Secret.
+库一旦初始化，再改 `ydsz-pg` 的用户名或密码不会改掉已有数据目录里的账号。要换口令，得进库执行 `ALTER USER`，再更新 Secret。
 
-## Check
+## 检查
 
 ```bash
 kubectl -n ydsz rollout status statefulset/ydsz-pgvector
@@ -130,11 +130,11 @@ kubectl -n ydsz port-forward svc/ydsz 8088:8088
 curl -fsS http://127.0.0.1:8088/api/health
 ```
 
-`\dx` lists `vector`. `/api/health` returns JSON with `ok` and `db` both true.
+`\dx` 里应能看到 `vector`。`/api/health` 返回 JSON，其中 `ok` 为 `true`，`db` 为 `true`。
 
-Sign in through the Ingress host with the `ydsz-admin` username and password. The replica that claimed a lease runs that channel or cron job. The others log a skip.
+用 Ingress 域名和 `ydsz-admin` 里的用户名、密码登录。抢到租约的副本会执行对应的通道或定时任务，其他副本会记下跳过。
 
-## Change the hostname
+## 改域名
 
 ```bash
 helm upgrade ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
@@ -144,9 +144,9 @@ helm upgrade ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
   --set ingress.host=ydsz.example.com
 ```
 
-Keep the TLS secret's names in step with that host. If TLS is turned off, also set `nginx.ingress.kubernetes.io/session-cookie-secure` to `"false"`.
+TLS Secret 里的域名要和这里一致。如果关掉 TLS，把注解 `nginx.ingress.kubernetes.io/session-cookie-secure` 改成 `"false"`。
 
-## Replicas and upgrades
+## 副本和升级
 
 ```bash
 helm upgrade ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
@@ -156,13 +156,13 @@ helm upgrade ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
   --set replicaCount=3
 ```
 
-A rolling update starts a new Pod before stopping an old one. The old Pod releases channel and cron leases on exit. A new Pod claims them on the next reconcile. A page stuck to the old Pod disconnects. A refresh lands on a live replica.
+滚动更新时先起新 Pod 再停旧 Pod。旧 Pod 退出时释放通道和任务租约，新 Pod 在对账周期内接手。已经粘在旧 Pod 上的页面会断开，刷新后进入存活副本。
 
-## Use CubeSandbox workspaces
+## 使用 CubeSandbox 工作区
 
-Deploy CubeSandbox, prepare a template in the READY state, and make sure each Ydsz Worker Pod can reach CubeAPI and the sandbox data plane. Use an Ydsz Worker release that includes CubeSandbox support. The standard image for that release includes the native SDK.
+先部署 CubeSandbox，准备状态为就绪的模板，并确认每个 Ydsz Worker Pod 都能访问 CubeAPI 和沙箱数据面。选用已包含 CubeSandbox 支持的 Ydsz Worker 发布版本，该版本的标准镜像已内置原生 SDK。
 
-Set the CubeAPI URL in your Helm values override. If the Pods cannot reach the data plane through the sandbox domain, set `proxyNodeIP` to a CubeProxy IP the Pods can reach. Set `proxyPortHTTP` if the HTTP data plane uses a custom port, such as a forwarded port on an SSH tunnel.
+在 Helm 覆盖文件中填写 CubeAPI 地址。如果 Pod 无法通过沙箱域名访问数据面，将 `proxyNodeIP` 填为 Pod 可达的 CubeProxy IP。若 HTTP 数据面使用非默认端口，例如通过 SSH 隧道访问，填写 `proxyPortHTTP`。
 
 ```yaml
 cubeSandbox:
@@ -173,27 +173,26 @@ cubeSandbox:
   existingSecret: ""
 ```
 
-Set `existingSecret` to the name of a Secret created in the release namespace. It
-must contain these keys.
+将 `existingSecret` 设置为 release 命名空间中预先创建的 Secret 名称，并包含以下键：
 
-| Key | Purpose |
+| 键 | 用途 |
 | --- | --- |
-| `lock-dsn` | Required. PostgreSQL connection string shared by all replicas. It can point to the Ydsz Worker database. |
-| `api-key` | Required when CubeAPI authentication is enabled. |
-| `workspace-backup` | Optional. Object storage backend configuration as JSON, with a `type` field. Enables file recovery when a sandbox is recreated. |
+| `lock-dsn` | 必填。所有副本共用的 PostgreSQL 连接串，可指向 Ydsz Worker 的数据库。 |
+| `api-key` | CubeAPI 开启鉴权时填写。 |
+| `workspace-backup` | 可选。用于沙箱重建后恢复文件的对象存储后端 JSON 配置，必须带 `type`。 |
 
-Save the overrides as `my-values.yaml` and install or upgrade using the published chart version that includes CubeSandbox support.
+将覆盖文件保存为 `my-values.yaml` 后，使用已包含 CubeSandbox 支持的 chart 版本安装或升级。
 
 ```sh
 helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
   --version "REPLACE_WITH_CHART_VERSION" -n ydsz -f my-values.yaml
 ```
 
-In the admin console, add a CubeSandbox backend, enter the template ID, and run the connectivity test. Assign the backend to an expert, then access that expert's workspace from two different Pods to verify that both replicas reuse the same sandbox. Restart the Ydsz Worker Pods after updating the Secret so they pick up the new values.
+升级后，在管理后台添加 CubeSandbox 后端，填写 Template ID 并运行连通性测试，随后为专家选择该后端。使用同一专家跨 Pod 访问工作区，可验证副本之间能复用沙箱。修改 Secret 后需重启 Ydsz Worker Pod 才能读到新值。
 
-## Managed PostgreSQL
+## 托管 PostgreSQL
 
-Leave the extension to the database operator (`CREATE EXTENSION vector`). The chart then skips its own database:
+扩展由数据库管理员预先执行（`CREATE EXTENSION vector`）。chart 不再部署自己的数据库：
 
 ```bash
 helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
@@ -204,4 +203,4 @@ helm upgrade --install ydsz oci://ghcr.io/tencentcloud/ydsz/charts/ydsz \
   --set ingress.host=ydsz.example.com
 ```
 
-The `ydsz-pg` Secret still supplies the database name, user, and password. Ydsz Worker applies control-plane migrations on startup. Do not apply `*.pg.sql` by hand.
+`ydsz-pg` 这个 Secret 仍然提供库名、用户和口令。控制面迁移由 Ydsz Worker 启动时执行，不需要手工跑 `*.pg.sql`。

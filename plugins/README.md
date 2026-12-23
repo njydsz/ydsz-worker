@@ -1,82 +1,80 @@
-# Ydsz Worker Plugin Demos
+# Ydsz Worker 插件示例
+本目录提供插件 demo，对应 Ydsz Worker / ydsz-harness 支持的 `kind`，以及**前后端一体**的 UI 渲染示例。
+结构参考 [Ydsz-toolkit](https://github.com/veenyi/Ydsz-plugins/tree/main/Ydsz-toolkit)。
 
-[中文版](./README_CN.md)
+随 Ydsz Worker 安装包一并分发的产品插件在 `src/Ydsz/infra/agents/plugins/bundled/`。
+`ydsz-worker init` 与 `ydsz-worker run` 启动时会把缺失的插件复制到 `~/.Ydsz/plugins/`，并在 `config.json` 里写成 **全局关闭**；管理员在 Dashboard 插件页打开后再给 Agent 用。卸载过的 id 不会自动装回。
 
-Sample plugins for Ydsz Worker / ydsz-harness `kind` values, plus a **dual
-frontend + backend** demo that renders tool results in chat.
-Layout inspired by [Ydsz-toolkit](https://github.com/veenyi/Ydsz-plugins/tree/main/Ydsz-toolkit).
+## 示例一览
 
-Product plugins shipped with the wheel live in
-`src/Ydsz/infra/agents/plugins/bundled/`. `ydsz-worker init` and `ydsz-worker run`
-copy missing ones into `~/.Ydsz/plugins/` and set them **globally off**
-in `config.json`. Uninstalled ids are not re-copied.
+| 目录 | `kind` | 作用 |
+|------|--------|------|
+| [`demo-toolkit`](./demo-toolkit/) | `tool` | 注册可调用工具（时间、文本统计、可配置前缀回显） |
+| [`demo-greeting-skill`](./demo-greeting-skill/) | `skill` | 向 Agent 工作区同步一份示例 Skill |
+| [`demo-turn-logger`](./demo-turn-logger/) | `hook` | 注册 `AgentMiddleware`，在模型调用前后打日志 |
+| [`demo-ui-card`](./demo-ui-card/) | `tool` + `ui/` | 后端返回 `Ydsz_ui` JSON；前端在聊天页渲染可交互卡片 |
 
-## Demos
+WorkBuddy 生态移植试转（纯提示词技能，原创内容，见 `docs/skill-porting-tool-map.md`）：
 
-| Directory | `kind` | What it shows |
-|-----------|--------|----------------|
-| [`demo-toolkit`](./demo-toolkit/) | `tool` | Register callable tools (time, text stats, configurable echo) |
-| [`demo-greeting-skill`](./demo-greeting-skill/) | `skill` | Sync a sample Skill into the agent workspace |
-| [`demo-turn-logger`](./demo-turn-logger/) | `hook` | Register `AgentMiddleware` that logs before/after model calls |
-| [`demo-ui-card`](./demo-ui-card/) | `tool` + `ui/` | Backend returns `Ydsz_ui` JSON; frontend renders an interactive card |
+| 目录 | `kind` | 作用 |
+|------|--------|------|
+| [`meeting-minutes-skill`](./meeting-minutes-skill/) | `skill` | 会议记录 → 结构化纪要 |
+| [`code-review-skill`](./code-review-skill/) | `skill` | 代码评审清单与分级报告 |
+| [`weekly-report-skill`](./weekly-report-skill/) | `skill` | 零散记录 → 结构化周报 |
 
-## Plugin layout
+## 目录约定
+
+每个插件是一个文件夹，至少包含：
 
 ```text
 my-plugin/
-├── plugin.yaml    # id, version, name, kind, entry; optional ui
-├── main.py        # must define setup(ctx)
-├── skills/        # skill plugins only: <name>/SKILL.md
-└── ui/            # optional prebuilt UI (no npm on install)
+├── plugin.yaml    # id、version、name、kind、entry；可选 icon / ui
+├── main.py        # 必须定义 setup(ctx)
+├── skills/        # 仅 skill 插件：<name>/SKILL.md
+└── ui/            # 可选：预构建前端（安装时不跑 npm）
     └── dist/
-        ├── index.js
-        └── manifest.json
+        ├── index.js       # ESM，导出 setup(host)
+        └── manifest.json  # 声明 renderer ↔ tool
 ```
 
-In `setup(ctx)`, use the API that matches `kind`:
+在 `setup(ctx)` 中按 `kind` 调用对应 API：
 
 | `kind` | API |
 |--------|-----|
 | `tool` | `ctx.tool(name, fn, description=..., config_fields=...)` |
-| `skill` | `ctx.skills("skills")` — path relative to the plugin root |
+| `skill` | `ctx.skills("skills")` — 相对插件根目录 |
 | `hook` | `ctx.middleware(instance, priority=...)` |
 
-### Optional icon + UI
+### 带 UI 的 tool 插件
+
+`plugin.yaml` 可选字段：
 
 ```yaml
-icon: "🧩"   # emoji or https://… image URL for Admin cards
+icon: "🧩"   # 或 https://… 图片 URL，Dashboard 卡片展示
 ui:
   entry: ui/dist/index.js
   manifest: ui/dist/manifest.json
 ```
 
-### Tool plugins with UI
-
-```yaml
-ui:
-  entry: ui/dist/index.js
-  manifest: ui/dist/manifest.json
-```
-
-Prefer JSON tool output:
+工具返回 JSON 字符串（推荐）：
 
 ```json
 {
   "Ydsz_ui": { "renderer": "demo_card", "version": 1 },
   "data": { "title": "…", "count": 1 },
-  "text": "plain fallback"
+  "text": "纯文本回退"
 }
 ```
 
-The Dashboard loads `index.js` via `GET /api/plugins/{id}/ui/…`, calls
-`setup(host)`, and resolves renderers in chat. Use `host.patchResult` for
-interactive L2 updates; streaming still replaces `output` via SSE (L1).
-Ship a self-contained ESM; React is provided as `window.__Ydsz_REACT__` /
-`__Ydsz_JSX__`.
+Dashboard 通过 `GET /api/plugins/{id}/ui/…` 加载 `index.js`，调用 `setup(host)` 注册渲染器。
+`host.patchResult(callId, data)` 可在不重跑 LLM 的情况下刷新气泡（L2）；流式仍走 SSE 整段替换 `output`（L1）。
 
-## Install locally
+插件 ESM 为自包含文件；React 由 Dashboard 注入 `window.__Ydsz_REACT__` / `__Ydsz_JSX__`。
+
+## 本地安装
 
 ```bash
+# 从目录安装（开发时常用）
 Ydsz plugin install ./plugins/demo-toolkit --force
 Ydsz plugin install ./plugins/demo-greeting-skill --force
 Ydsz plugin install ./plugins/demo-turn-logger --force
@@ -84,20 +82,36 @@ Ydsz plugin install ./plugins/demo-ui-card --force
 Ydsz plugin list
 ```
 
-Or pack a ZIP first (include prebuilt `ui/dist/` when present — the server
-does **not** run `npm install`).
+或先打包再安装：
 
-**Dashboard:** Admin → Plugins → Install. Paste a **direct ZIP download URL**.
+```bash
+cd plugins
+zip -r demo-ui-card.zip demo-ui-card/
+Ydsz plugin install ./demo-ui-card.zip --force
+```
 
-After installing a **tool** plugin, open **Tool management** and enable the
-tools. **Skill** plugins sync on agent start. **Hook** middleware attaches for
-globally enabled plugins. **UI** loads when you open chat.
+**Dashboard：** Admin → Plugins → 安装。请粘贴 ZIP 的 **直接下载地址**
+（GitHub 请用 `raw.githubusercontent.com` 或 Download / raw 链接，不要用 `/blob/` 页面）。
 
-## Package rules
+- **tool**：安装后到「工具管理」为具体 Agent 启用工具  
+- **skill**：Agent 启动时同步到工作区 `skills/`  
+- **hook**：全局启用的插件会挂上对应 middleware  
+- **ui**：随插件安装；打开聊天页后自动加载渲染器  
 
-The ZIP must contain **exactly one** plugin root that includes `plugin.yaml`.
+## 打包注意
 
-## Quick validity check
+ZIP 内应只有**一个**带 `plugin.yaml` 的插件根目录；若含 UI，请一并打入预构建的 `ui/dist/`（**不要**依赖服务器执行 `npm install`）。
+
+```bash
+# 正确：一层插件目录
+zip -r demo-toolkit.zip demo-toolkit/
+
+# 错误：多个插件塞进同一 ZIP，或只有散落文件没有插件根目录
+```
+
+## 快速校验
+
+在仓库根目录执行（无需启动服务）：
 
 ```bash
 uv run python - <<'PY'
@@ -107,6 +121,19 @@ from ydsz_harness.plugins import PluginRegistry, load_plugin_dir
 for name in ("demo-toolkit", "demo-greeting-skill", "demo-turn-logger", "demo-ui-card"):
     PluginRegistry.reset()
     p = load_plugin_dir(Path("plugins") / name, install_deps=False)
-    print(p.manifest.id, p.manifest.kind, len(p.tools))
+    print(
+        p.manifest.id,
+        p.manifest.kind,
+        f"tools={len(p.tools)}",
+        f"mw={len(p.middleware)}",
+        f"skills={p.skills_dir}",
+    )
 PY
 ```
+
+期望结果：
+
+- `demo-toolkit` → `tool`，3 个工具  
+- `demo-greeting-skill` → `skill`，存在 `skills/`  
+- `demo-turn-logger` → `hook`，1 个 middleware  
+- `demo-ui-card` → `tool`，1 个工具  

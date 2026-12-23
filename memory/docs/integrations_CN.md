@@ -4,7 +4,7 @@
 
 本页维护外部 Agent 的接入方式、宿主适配和验证约定；当前已有 OpenClaw、Hermes，以及编码终端客户端安装器。
 核心 API 与开发流程见
-[README](../README_CN.md) 和 [CONTRIBUTING](../CONTRIBUTING.md)，全部文档见 [文档导航](README.md)。
+[README](../README.md) 和 [CONTRIBUTING](../CONTRIBUTING.md)，全部文档见 [文档导航](README.md)。
 
 按场景阅读：[Python 宿主](#python-宿主) · [JSON-RPC bridge](#json-rpc-bridge) · [终端客户端](#终端客户端) · [OpenClaw](#openclaw) · [Hermes](#hermes) · [排错](#共同验证与排错) · [旧安装迁移](#更名与已有安装迁移)。
 

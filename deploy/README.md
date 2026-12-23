@@ -1,10 +1,10 @@
-# Deployment
+# 部署
 
-[中文](README_CN.md)
+[English](README.md)
 
-| Directory | Contents |
-|-----------|----------|
-| [docker/](docker/README.md) | Image build, Compose, and the container entrypoint |
-| [helm/ydsz/](helm/ydsz/README.md) | Helm chart: pgvector, multiple Ydsz Worker replicas, one Ingress |
+| 目录 | 内容 |
+|------|------|
+| [docker/](docker/README.md) | 镜像构建、Compose、容器入口 |
+| [helm/ydsz/](helm/ydsz/README.md) | Helm chart：pgvector、多个 Ydsz Worker 副本、统一入口 |
 
-`fnos/docker/` stays where it is. That tree is the FnOS package, not this image build.
+`fnos/docker/` 仍留在原处。那是飞牛安装包，不是这里的镜像构建目录。
