@@ -15,6 +15,7 @@ export const PERM = {
   agentPlugins: ["agent_plugins"],
   mbti: ["mbti"],
   memory: ["memory"],
+  memoryDefaults: ["memory_defaults"],
   /** Personalization tabs other than channels, which has its own nav item. */
   personalization: [
     "skills",
@@ -23,6 +24,7 @@ export const PERM = {
     "agent_plugins",
     "mbti",
     "memory",
+    "memory_defaults",
   ],
   channels: ["channels"],
   connectors: ["connectors"],
@@ -39,6 +41,8 @@ export const PERM = {
   modelsPage: ["providers", "ollama_models", "onnx_models", "voice", "search"],
   storage: ["storage_backends"],
   plugins: ["plugins"],
+  themes: ["themes"],
+  pluginMarket: ["plugin_market"],
   securityPage: ["security", "admin_console"],
   advancedPage: ["update", "envs", "tls", "observability", "backup", "captcha"],
   experts: ["experts"],
@@ -83,6 +87,7 @@ export type NavPermissionKey = keyof typeof NAV_PERMISSIONS;
 export const USERS_TAB_PERMISSIONS = {
   local: "users",
   roles: "users",
+  groups: "user_groups",
   feishu: "sso",
   wecom: "sso",
   dingtalk: "sso",
@@ -97,6 +102,7 @@ export const ADVANCED_TAB_PERMISSIONS = {
   https: "tls",
   updates: "update",
   captcha: "captcha",
+  webauthn: "captcha",
 } as const;
 
 export const SECURITY_TAB_PERMISSIONS = {
@@ -109,6 +115,12 @@ export const SECURITY_TAB_PERMISSIONS = {
 } as const;
 
 /** True when the user may access the module ``key`` (admin bypasses). */
+export const PLUGIN_TAB_PERMISSIONS = {
+  installed: "plugins",
+  themes: "themes",
+  market: "plugin_market",
+} as const;
+
 export function userCan(
   user: PermissionHolder | null | undefined,
   key: string,

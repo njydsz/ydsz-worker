@@ -292,7 +292,6 @@ class AppRuntime:
     trajectory_service: TrajectoryService | None = None
     history_archive: Any | None = None
     bridge_manager: Any | None = None
-    cluster_active_theme: str | None = None
 
     def replace_services(self, services: SharedServices, config: YdszConfig) -> None:
         """Retarget all runtime singletons onto a new SharedServices / config.
@@ -333,6 +332,7 @@ class YdszServer:
         self._ldap_service: LdapAuthService | None = None
         self._ldap_bind_throttle: LdapBindThrottle | None = None
         self._ldap_bind_throttle_services: SharedServices | None = None
+        self.cluster_active_theme: str | None = None
 
     # Backward compat: expose user_manager directly
     @property

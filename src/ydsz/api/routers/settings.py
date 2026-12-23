@@ -282,3 +282,58 @@ async def put_captcha_settings(
         payload=f"source={view['source']}",
     )
     return CaptchaSettingsResponse.model_validate(view)
+
+
+class WebauthnSettingsResponse(BaseModel):
+    rp_id: str | None = Field(description="Configured WebAuthn Relying Party ID.")
+    origins: list[str] = Field(default_factory=list, description="Allowed passkey origins.")
+    passwordless_login: bool = Field(description="Allow passkey-only sign-in.")
+
+
+class WebauthnSettingsPut(BaseModel):
+    rp_id: str | None = None
+    origins: list[str] | None = None
+    passwordless_login: bool | None = None
+
+
+@router.get(
+    "/settings/webauthn",
+    summary="WebAuthn / passkey RP settings",
+    response_model=WebauthnSettingsResponse,
+)
+async def get_webauthn_settings(
+    _admin: User = Depends(require_permission("captcha")),
+    server: Any = Depends(get_server),
+) -> WebauthnSettingsResponse:
+    """Return configured RP ID and allowed origins. Never derived from Host headers."""
+    from ydsz.infra.auth.mfa.settings import load_view as load_webauthn_view  # noqa: PLC0415
+
+    return WebauthnSettingsResponse.model_validate(
+        load_webauthn_view(server.services.settings_repo)
+    )
+
+
+@router.put(
+    "/settings/webauthn",
+    summary="Update WebAuthn / passkey RP settings",
+    response_model=WebauthnSettingsResponse,
+)
+async def put_webauthn_settings(
+    body: WebauthnSettingsPut,
+    admin: User = Depends(require_permission("captcha")),
+    server: Any = Depends(get_server),
+) -> WebauthnSettingsResponse:
+    from ydsz.infra.auth.mfa.settings import (
+        save_settings as save_webauthn_settings,  # noqa: PLC0415
+    )
+
+    view = save_webauthn_settings(
+        server.services.settings_repo,
+        body.model_dump(exclude_unset=True),
+    )
+    server.services.audit_repo.write(
+        actor=admin.username,
+        action="webauthn.settings.update",
+        target=str(view.get("rp_id") or ""),
+    )
+    return WebauthnSettingsResponse.model_validate(view)

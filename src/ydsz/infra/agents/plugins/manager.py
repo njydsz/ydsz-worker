@@ -557,7 +557,6 @@ class PluginManager:
 
     def list_enabled_apps(self) -> list[PluginAppDef]:
         """Return all valid frontend apps declared by globally enabled plugins."""
-        self._ensure_plugin_cache()
         enabled_map = self.global_enabled_map()
         out: list[PluginAppDef] = []
         for plugin_dir in discover_plugin_dirs(self._plugins_dir):

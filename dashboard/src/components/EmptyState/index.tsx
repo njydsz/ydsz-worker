@@ -101,5 +101,6 @@ export function EmptyState({
 }
 
 export { YdEmptyMascot } from "./YdEmptyMascot";
+export { YdEmptyMascot as OctopEmptyMascot } from "./YdEmptyMascot";
 export { YdEmptyMascot as 云顶数字工作台EmptyMascot } from "./YdEmptyMascot";
 export { YDSZ_EMPTY_MASCOT_SRC } from "../../assets/mascot";

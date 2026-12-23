@@ -304,6 +304,48 @@ def internal_mcp_url(
     return f"{scheme}://{host}:{config.port}/api/internal/mcp/{gateway_kind}/{instance_id}?token={token_q}"
 
 
+def _loopback_mcp_url(config: YdszConfig, suffix: str, token: str) -> str:
+    host = config.bind_host if config.bind_host not in ("0.0.0.0", "::") else "127.0.0.1"
+    token_q = quote(token, safe="")
+    scheme = "https" if _internal_mcp_uses_https(config) else "http"
+    return f"{scheme}://{host}:{config.port}/api/internal/mcp/{suffix}?token={token_q}"
+
+
+def knowledge_mcp_url(*, config: YdszConfig, token: str) -> str:
+    """Loopback URL for the knowledge-base MCP a managed ACP agent can call."""
+    return _loopback_mcp_url(config, "knowledge", token)
+
+
+def agents_mcp_url(*, config: YdszConfig, token: str) -> str:
+    """Loopback URL for ``ask_agent`` on a managed ACP session."""
+    return _loopback_mcp_url(config, "agents", token)
+
+
+def files_mcp_url(*, config: YdszConfig, token: str) -> str:
+    """Loopback URL for ``send_file_to_user`` on a managed ACP session."""
+    return _loopback_mcp_url(config, "files", token)
+
+
+def team_workspace_mcp_url(*, config: YdszConfig, token: str) -> str:
+    """Loopback URL for host-workspace file tools on a managed team turn."""
+    return _loopback_mcp_url(config, "team-workspace", token)
+
+
+def cron_mcp_url(*, config: YdszConfig, token: str) -> str:
+    """Loopback URL for cron tools on a managed ACP session."""
+    return _loopback_mcp_url(config, "cron", token)
+
+
+def memory_mcp_url(*, config: YdszConfig, token: str) -> str:
+    """Loopback URL for memory tools on a managed ACP session."""
+    return _loopback_mcp_url(config, "memory", token)
+
+
+def plugins_mcp_url(*, config: YdszConfig, token: str) -> str:
+    """Loopback URL for this expert's enabled plugin tools."""
+    return _loopback_mcp_url(config, "plugins", token)
+
+
 def new_internal_token() -> str:
     return secrets.token_urlsafe(32)
 
@@ -352,9 +394,7 @@ def _build_remote_spec(entry: ConnectorCatalogEntry, creds: dict[str, Any]) -> d
     return spec
 
 
-def _build_remote_spec_base(
-    entry: ConnectorCatalogEntry, creds: dict[str, Any]
-) -> dict[str, Any]:
+def _build_remote_spec_base(entry: ConnectorCatalogEntry, creds: dict[str, Any]) -> dict[str, Any]:
     if entry.kind == "didi":
         api_key = str(creds.get("api_key") or "").strip()
         return {
@@ -1040,6 +1080,7 @@ def inject_missing_gateway_tools(
             agent_id,
         )
         return
+
     def _make_persist_cb(inst_id: str) -> Callable[[dict[str, Any]], None]:
         def _persist(updated: dict[str, Any]) -> None:
             clean = {k: v for k, v in updated.items() if not str(k).startswith("_")}

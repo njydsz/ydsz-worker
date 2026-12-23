@@ -251,6 +251,30 @@ def default_agent_workspace_dir(
     return paths.agent_workspace(agent_id)
 
 
+def apply_explicit_workspace_dir(config: dict[str, Any], workspace_dir: str | None) -> None:
+    """Copy a user-chosen workspace onto *config* for a host-rooted local backend.
+
+    ``local_shell`` / ``filesystem`` rooted at the filesystem root (or with
+    ``root_dir`` omitted) keep *workspace_dir*. Scoped roots and other backends
+    ignore it so create still uses the agent-facing default. Blank input is
+    ignored.
+    """
+    text = (workspace_dir or "").strip()
+    if not text:
+        return
+    backend = config.get("backend")
+    if not isinstance(backend, dict):
+        return
+    kind = str(backend.get("type") or "").lower()
+    if kind not in {"local_shell", "filesystem"}:
+        return
+    raw = backend.get("root_dir")
+    root = str(raw).strip() if raw is not None and str(raw).strip() else ""
+    if root and not _is_host_root_sentinel(root):
+        return
+    config["workspace_dir"] = text
+
+
 def seed_workspace_dir_on_create(
     config: dict[str, Any],
     *,

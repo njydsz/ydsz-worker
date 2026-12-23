@@ -5,13 +5,33 @@ import {
   requestUpload,
 } from "../request";
 
+export interface KnowledgeDocumentChunks {
+  id: string;
+  filename: string;
+  chunks: { ordinal: number; text: string }[];
+  groups?: {
+    ordinal: number;
+    text: string;
+    members: number[];
+    reason: "document" | "section" | "item" | "topic" | "limit" | null;
+    section: string | null;
+  }[];
+}
+
 export interface KnowledgeLimits {
   max_bases_per_owner: number;
   max_docs_per_kb: number;
   max_document_bytes: number;
 }
 
-export interface KnowledgeCapability {
+export interface KnowledgeAdvancedSettings {
+  chunk_size: number;
+  chunk_overlap: number;
+  retrieval_k: number;
+  context_char_budget: number;
+}
+
+export interface KnowledgeCapability extends KnowledgeAdvancedSettings {
   feature_enabled: boolean;
   backend: "onnx" | "remote";
   selected_model: string;
@@ -24,6 +44,7 @@ export interface KnowledgeCapability {
     deps_available: boolean;
     provider_ready: boolean;
   };
+  stale_reason?: "provider_not_found";
   ocr: {
     enabled: boolean;
     backend: "onnx" | "remote";
@@ -35,8 +56,79 @@ export interface KnowledgeCapability {
       deps_available: boolean;
       provider_ready: boolean;
     };
+    stale_reason?: "provider_not_found";
+  };
+  /** Second-stage ranking of retrieved chunks; absent on servers without it. */
+  rerank?: {
+    enabled: boolean;
+    provider_id: string;
+    model: string;
+    ready: boolean;
+    usable: boolean;
+    stale_reason?: "provider_not_found";
+  };
+  /** Absent on servers older than the knowledge-graph feature. */
+  graph?: {
+    enabled: boolean;
+    provider_id: string;
+    model: string;
+    ready: boolean;
+    usable: boolean;
+    stale_reason?: "provider_not_found";
   };
   limits?: KnowledgeLimits;
+}
+
+export type KnowledgePdfParseMode = "auto_per_page" | "text_only" | "force_ocr";
+export type KnowledgeRetrievalMode = "vector";
+export type KnowledgeBaseConfigPreset =
+  | "general"
+  | "strict_qa"
+  | "scanned_docs"
+  | "custom";
+
+export interface KnowledgeBaseIndexConfig {
+  pdf_parse_mode?: KnowledgePdfParseMode;
+  chunk_size?: number | null;
+  chunk_overlap?: number | null;
+}
+
+export interface KnowledgeBaseQueryConfig {
+  retrieval_mode?: KnowledgeRetrievalMode;
+  retrieval_k?: number | null;
+  context_char_budget?: number | null;
+  score_threshold?: number | null;
+  rerank_enabled?: boolean | null;
+  rerank_score_threshold?: number | null;
+  rerank_candidate_k?: number | null;
+  graph_enabled?: boolean | null;
+  graph_max_facts?: number | null;
+}
+
+export interface KnowledgeBaseConfig {
+  preset?: KnowledgeBaseConfigPreset;
+  index?: KnowledgeBaseIndexConfig;
+  query?: KnowledgeBaseQueryConfig;
+}
+
+export interface KnowledgeBaseEffectiveConfig {
+  preset: KnowledgeBaseConfigPreset;
+  index: {
+    pdf_parse_mode: KnowledgePdfParseMode;
+    chunk_size: number;
+    chunk_overlap: number;
+  };
+  query: {
+    retrieval_mode: KnowledgeRetrievalMode;
+    retrieval_k: number;
+    context_char_budget: number;
+    score_threshold: number;
+    rerank_enabled: boolean | null;
+    rerank_score_threshold: number;
+    rerank_candidate_k: number | null;
+    graph_enabled: boolean | null;
+    graph_max_facts: number;
+  };
 }
 
 export interface KnowledgeBase {
@@ -50,11 +142,16 @@ export interface KnowledgeBase {
   description: string;
   default_open: boolean;
   shared: boolean;
+  visibility?: "all" | "groups" | "owner";
+  group_ids?: string[];
   icon_name: string;
+  icon_url?: string;
   embedding_model: string;
   embedding_dim: number;
   doc_count: number;
   max_documents: number;
+  config?: KnowledgeBaseConfig;
+  effective_config?: KnowledgeBaseEffectiveConfig;
   created_at: number;
   updated_at: number;
 }
@@ -72,10 +169,13 @@ export interface KnowledgeDocument {
   status: "pending" | "processing" | "ready" | "failed";
   error_message: string;
   chunk_count: number;
+  /** First indexed slice, shortened for catalog cards. */
+  chunk_excerpt?: string;
   created_at: number;
   updated_at: number;
   /** True when the uploaded original still exists on disk. */
   has_original?: boolean;
+  source_url?: string;
 }
 
 export interface KnowledgeOnnxModel {
@@ -91,6 +191,7 @@ export interface KnowledgeEmbeddingOptions {
   remote: {
     provider_id: string;
     provider_name: string;
+    provider_display_name?: string | null;
     models: { id: string; name: string }[];
   }[];
 }
@@ -100,7 +201,88 @@ export interface KnowledgeOcrOptions {
   remote: {
     provider_id: string;
     provider_name: string;
+    provider_display_name?: string | null;
     models: { id: string; name: string }[];
+  }[];
+}
+
+export interface KnowledgeRerankOptions {
+  providers: {
+    provider_id: string;
+    provider_name: string;
+    provider_display_name?: string | null;
+    models: { id: string; name: string }[];
+  }[];
+}
+
+export interface KnowledgeGraphOptions {
+  remote: {
+    provider_id: string;
+    provider_name: string;
+    provider_display_name?: string | null;
+    models: { id: string; name: string }[];
+  }[];
+}
+
+export interface KnowledgeGraphStats {
+  built: boolean;
+  entities: number;
+  relations: number;
+  documents_total: number;
+  documents_ready: number;
+  documents_partial: number;
+  documents_pending: number;
+  documents_failed: number;
+  /** Absent on servers that do not keep extracted passages. */
+  passages_total?: number;
+  /** Passages whose extraction is stored; building again skips them. */
+  passages_extracted?: number;
+  /** Passages the last finished attempt on their document could not extract. */
+  passages_failed?: number;
+}
+
+export interface KnowledgeGraphNode {
+  id: string;
+  name: string;
+  type: string;
+  mentions: number;
+  degree: number;
+}
+
+export interface KnowledgeGraphEdge {
+  source: string;
+  target: string;
+  labels: string[];
+  weight: number;
+}
+
+export interface KnowledgeGraph {
+  stats: KnowledgeGraphStats;
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+}
+
+export interface KnowledgeGraphEntityDetail {
+  entity: {
+    id: string;
+    name: string;
+    type: string;
+    description: string;
+    mentions: number;
+  };
+  relations: {
+    source: { id: string; name: string };
+    target: { id: string; name: string };
+    label: string;
+    description: string;
+    weight: number;
+  }[];
+  passages: {
+    doc_id: string;
+    filename: string;
+    path: string;
+    ordinal: number;
+    text: string;
   }[];
 }
 
@@ -124,6 +306,12 @@ export const knowledgeBasesApi = {
       headers: bridgeAgentHeaders(agentId),
     }),
 
+  setAdvancedSettings: (body: KnowledgeAdvancedSettings) =>
+    request<KnowledgeAdvancedSettings>("/knowledge-bases/advanced-settings", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
   setFeature: (body: {
     enabled: boolean;
     backend?: "onnx" | "remote";
@@ -133,6 +321,12 @@ export const knowledgeBasesApi = {
     ocr_backend?: "onnx" | "remote";
     ocr_model?: string;
     ocr_provider_id?: string;
+    rerank_enabled?: boolean;
+    rerank_provider_id?: string;
+    rerank_model?: string;
+    graph_enabled?: boolean;
+    graph_provider_id?: string;
+    graph_model?: string;
   }) =>
     request<KnowledgeCapability>("/knowledge-bases/feature", {
       method: "PUT",
@@ -152,6 +346,42 @@ export const knowledgeBasesApi = {
 
   getOcrOptions: () =>
     request<KnowledgeOcrOptions>("/knowledge-bases/ocr-options"),
+
+  getRerankOptions: () =>
+    request<KnowledgeRerankOptions>("/knowledge-bases/rerank-options"),
+
+  getGraphOptions: () =>
+    request<KnowledgeGraphOptions>("/knowledge-bases/graph-options"),
+
+  getGraph: (id: string, opts?: { q?: string; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.q) params.set("q", opts.q);
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    const query = params.toString();
+    return request<KnowledgeGraph>(
+      `/knowledge-bases/${encodeURIComponent(id)}/graph${
+        query ? `?${query}` : ""
+      }`,
+    );
+  },
+
+  getGraphEntity: (id: string, name: string) =>
+    request<KnowledgeGraphEntityDetail>(
+      `/knowledge-bases/${encodeURIComponent(
+        id,
+      )}/graph/entity?name=${encodeURIComponent(name)}`,
+    ),
+
+  buildGraph: (id: string) =>
+    request<{ enqueued: number }>(
+      `/knowledge-bases/${encodeURIComponent(id)}/graph/build`,
+      { method: "POST" },
+    ),
+
+  deleteGraph: (id: string) =>
+    request<void>(`/knowledge-bases/${encodeURIComponent(id)}/graph`, {
+      method: "DELETE",
+    }),
 
   downloadOnnx: (model: string) =>
     request<KnowledgeOnnxDownloadState>("/knowledge-bases/onnx-download", {
@@ -191,8 +421,12 @@ export const knowledgeBasesApi = {
     description?: string;
     default_open?: boolean;
     shared?: boolean;
+    visibility?: "all" | "groups" | "owner";
+    group_ids?: string[];
     icon_name?: string;
+    icon_url?: string;
     max_documents?: number;
+    config?: KnowledgeBaseConfig;
   }) =>
     request<KnowledgeBase>("/knowledge-bases", {
       method: "POST",
@@ -206,8 +440,12 @@ export const knowledgeBasesApi = {
       description?: string;
       default_open?: boolean;
       shared?: boolean;
+      visibility?: "all" | "groups" | "owner";
+      group_ids?: string[];
       icon_name?: string;
+      icon_url?: string;
       max_documents?: number;
+      config?: KnowledgeBaseConfig;
     },
   ) =>
     request<KnowledgeBase>(`/knowledge-bases/${id}`, {
@@ -217,6 +455,20 @@ export const knowledgeBasesApi = {
 
   delete: (id: string) =>
     request<void>(`/knowledge-bases/${id}`, { method: "DELETE" }),
+
+  uploadAvatar: (id: string, file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return requestUpload<{ icon_url: string }>(
+      `/knowledge-bases/${encodeURIComponent(id)}/avatar`,
+      body,
+    );
+  },
+
+  deleteAvatar: (id: string) =>
+    request<void>(`/knowledge-bases/${encodeURIComponent(id)}/avatar`, {
+      method: "DELETE",
+    }),
 
   listDocuments: (id: string, prefix?: string) =>
     request<KnowledgeDocument[]>(
@@ -246,6 +498,27 @@ export const knowledgeBasesApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  previewWebPage: (id: string, url: string) =>
+    request<{ filename: string; excerpt: string; preview_hash: string }>(
+      `/knowledge-bases/${id}/documents/web/preview`,
+      { method: "POST", body: JSON.stringify({ url }) },
+    ),
+
+  addWebPage: (
+    id: string,
+    body: { url: string; path?: string; preview_hash?: string },
+  ) =>
+    request<KnowledgeDocument>(`/knowledge-bases/${id}/documents/web`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  refetchWebPage: (id: string, documentId: string) =>
+    request<KnowledgeDocument & { changed: boolean }>(
+      `/knowledge-bases/${id}/documents/${documentId}/refetch`,
+      { method: "POST" },
+    ),
 
   getTextDocument: (id: string, documentId: string) =>
     request<{
@@ -297,6 +570,11 @@ export const knowledgeBasesApi = {
       `/knowledge-bases/${id}/documents/${documentId}/preview`,
     ),
 
+  listDocumentChunks: (id: string, documentId: string) =>
+    request<KnowledgeDocumentChunks>(
+      `/knowledge-bases/${id}/documents/${documentId}/chunks`,
+    ),
+
   /** Authenticated original-file bytes (download or preview). */
   fetchDocumentFile: (
     id: string,
@@ -322,6 +600,25 @@ export const knowledgeBasesApi = {
       {
         method: "POST",
         body: JSON.stringify({ new_name: newName }),
+      },
+    ),
+
+  /** Move a file or folder into another folder of the same base ("" is the root). */
+  moveDocument: (
+    id: string,
+    documentId: string,
+    targetFolder: string,
+    targetKbId?: string,
+  ) =>
+    request<KnowledgeDocument>(
+      `/knowledge-bases/${id}/documents/${documentId}/move`,
+      {
+        method: "POST",
+        body: JSON.stringify(
+          targetKbId && targetKbId !== id
+            ? { target_folder: targetFolder, target_kb_id: targetKbId }
+            : { target_folder: targetFolder },
+        ),
       },
     ),
 };

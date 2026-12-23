@@ -65,6 +65,10 @@ class UserRow:
     permissions: builtins.list[str] = field(default_factory=list)
     role_name: str | None = None
     avatar_icon: str | None = None
+    mfa_version: int = 0
+    password_version: int = 0
+    mfa_failed_count: int = 0
+    mfa_locked_until: int = 0
 
     @classmethod
     def from_row(cls, r: DbRow) -> UserRow:
@@ -91,6 +95,10 @@ class UserRow:
             permissions=_parse_permissions(r["permissions"] if "permissions" in keys else None),
             role_name=role_name or None,
             avatar_icon=avatar_icon or None,
+            mfa_version=int(r["mfa_version"] or 0) if "mfa_version" in keys else 0,
+            password_version=(int(r["password_version"] or 0) if "password_version" in keys else 0),
+            mfa_failed_count=(int(r["mfa_failed_count"] or 0) if "mfa_failed_count" in keys else 0),
+            mfa_locked_until=(int(r["mfa_locked_until"] or 0) if "mfa_locked_until" in keys else 0),
         )
 
 
@@ -285,6 +293,78 @@ class UserRepo:
             rows = conn.execute(sql).fetchall()
         return map_rows(rows, UserRow)
 
+    def bump_mfa_version(self, user_id: int) -> int:
+        """Increment ``mfa_version`` and clear MFA throttle. Returns the new version."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET mfa_version = mfa_version + 1, "
+                "mfa_failed_count = 0, mfa_locked_until = 0 WHERE id = ?",
+                (user_id,),
+            )
+            row = conn.execute("SELECT mfa_version FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row is None:
+            raise RuntimeError(f"user {user_id} missing after mfa_version bump")
+        return int(row["mfa_version"] or 0)
+
+    def clear_mfa_throttle(self, user_id: int) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET mfa_failed_count = 0, mfa_locked_until = 0 WHERE id = ?",
+                (user_id,),
+            )
+
+    def record_mfa_failure(
+        self,
+        user_id: int,
+        *,
+        max_attempts: int = 5,
+        lockout_seconds: int = 900,
+        now: int | None = None,
+    ) -> int:
+        """Increment MFA failures; lock at the threshold without touching login lock."""
+        ts = now if now is not None else now_ts()
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT mfa_failed_count, mfa_locked_until FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return 0
+            locked_until = int(row["mfa_locked_until"] or 0)
+            if locked_until > ts:
+                return locked_until - ts
+            failed = int(row["mfa_failed_count"] or 0) + 1
+            new_locked_until = 0
+            retry_after = 0
+            if failed >= max_attempts:
+                new_locked_until = ts + lockout_seconds
+                retry_after = lockout_seconds
+                failed = 0
+            conn.execute(
+                "UPDATE users SET mfa_failed_count = ?, mfa_locked_until = ? WHERE id = ?",
+                (failed, new_locked_until, user_id),
+            )
+        return retry_after
+
+    def mfa_retry_after(self, user_id: int, *, now: int | None = None) -> int:
+        ts = now if now is not None else now_ts()
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT mfa_locked_until FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+        if row is None:
+            return 0
+        return max(0, int(row["mfa_locked_until"] or 0) - ts)
+
+    def touch_last_login(self, user_id: int, *, now: int | None = None) -> None:
+        """Record a successful sign-in. ``now`` is unix seconds."""
+        ts = now if now is not None else now_ts()
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET last_login_at = ? WHERE id = ?",
+                (ts, user_id),
+            )
+
     def set_disabled(self, user_id: int, disabled: bool) -> None:
         with self._db.transaction() as conn:
             conn.execute(
@@ -299,7 +379,8 @@ class UserRepo:
     def set_password_hash(self, user_id: int, password_hash: str) -> None:
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE users SET password_hash = ? WHERE id = ?",
+                "UPDATE users SET password_hash = ?, password_version = password_version + 1 "
+                "WHERE id = ?",
                 (password_hash, user_id),
             )
 

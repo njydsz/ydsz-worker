@@ -13,6 +13,7 @@ const PersonalizationPage = lazy(
   () => import("../pages/Agent/Personalization"),
 );
 const ACPPage = lazy(() => import("../pages/Agent/ACP"));
+const PluginAppPage = lazy(() => import("../pages/PluginAppPage"));
 const TokenUsagePage = lazy(() => import("../pages/Control/TokenUsage"));
 
 // Lazy-loaded pages — Control
@@ -112,6 +113,7 @@ export const FULLSCREEN_PATHS = new Set<string>([
   "/remote-desktop/phone/shell",
   "/remote-phone",
   "/onboarding",
+  "/apps",
 ]);
 
 /**
@@ -140,6 +142,14 @@ export function isPersonalizationPath(pathname: string): boolean {
 
 export function resolveSelectedKey(pathname: string): string {
   if (pathToKey[pathname]) return pathToKey[pathname];
+  if (pathname.startsWith("/apps/")) {
+    const parts = pathname.slice("/apps/".length).split("/").filter(Boolean);
+    if (parts.length >= 2) {
+      return `app:${decodeURIComponent(parts[0])}:${decodeURIComponent(
+        parts[1],
+      )}`;
+    }
+  }
   if (pathname.startsWith("/chat/")) return "chat";
   if (pathname.startsWith("/workbench/")) return "workbench";
   if (pathname.startsWith("/remote-desktop/")) return "remote-desktop";
@@ -170,6 +180,8 @@ export const routeConfigs: RouteConfig[] = [
     element: <RedirectPreserveSearch to="/personalization/skills" />,
   },
   { path: "/token-usage", element: <TokenUsagePage /> },
+  { path: "/apps/:pluginId/:appId", element: <PluginAppPage /> },
+  { path: "/apps/:pluginId/:appId/*", element: <PluginAppPage /> },
 
   // Control (RequirePermission via pathPermissionKeys in MainLayout)
   { path: "/acp", element: <ACPPage /> },

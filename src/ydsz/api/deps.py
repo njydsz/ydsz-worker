@@ -8,10 +8,14 @@ from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Depends, Header, Query, Request
 
+from ydsz.infra.auth.tokens import PURPOSE_ACCESS
 from ydsz.infra.auth.tokens import InvalidToken as InvalidToken
 from ydsz.infra.auth.tokens import TokenExpired as TokenExpired
 from ydsz.infra.auth.tokens import decode_token as decode_token
 from ydsz.infra.auth.tokens import sign_token as sign_token
+from ydsz.infra.auth.tokens import token_mfa_version as token_mfa_version
+from ydsz.infra.auth.tokens import token_password_version as token_password_version
+from ydsz.infra.auth.tokens import token_purpose as token_purpose
 from ydsz.infra.errors import ErrorCode, YdszError
 from ydsz.infra.users.permissions import PERMISSIONS, user_has_permission
 
@@ -44,6 +48,8 @@ _JWT_EXEMPT_PREFIXES = (
 )
 _JWT_EXEMPT_EXACT = (
     "/api/health",
+    "/api/memory-mcp/codex-review",  # Checks live Memory credential and per-token model grant.
+    "/api/memory-mcp/codex-config",  # Authenticated through the live Memory space token.
     "/api/auth/login",
     "/api/auth/captcha",
     "/api/auth/oidc/status",
@@ -55,6 +61,8 @@ _JWT_EXEMPT_EXACT = (
     "/api/auth/oauth/callback",
     "/api/auth/oauth/exchange",
     "/api/auth/ldap/status",
+    "/api/auth/mfa/verify",
+    "/api/auth/mfa/passkey/options",
     "/api/auth/invite/validate",
     "/api/auth/invite/redeem",
     "/api/docs",
@@ -87,16 +95,50 @@ def require_database(server: YdszServer) -> None:
         )
 
 
+PLUGIN_APP_COOKIE = "ydsz_plugin_app_session"
+
+
 def extract_raw_token(
     *,
     authorization: str | None = None,
     access_token: str | None = None,
+    cookie: str | None = None,
 ) -> str | None:
     if authorization and authorization.lower().startswith("bearer "):
         return authorization[7:].strip()
     if access_token:
         return access_token
-    return None
+    return cookie
+
+
+def plugin_app_payload(server: YdszServer, request: Request) -> dict[str, Any] | None:
+    """Decode the path-scoped iframe cookie for a plugin UI asset request.
+
+    Returns ``None`` when the request carries no usable plugin-app session, so
+    the caller can fall back to the normal credential check.
+    """
+    path = request.url.path
+    prefix = "/api/plugins/"
+    if not path.startswith(prefix):
+        return None
+    rest = path[len(prefix) :]
+    plugin_id, sep, tail = rest.partition("/")
+    if not sep or not tail.startswith("ui/"):
+        return None
+    raw = request.cookies.get(PLUGIN_APP_COOKIE)
+    if not raw:
+        return None
+    try:
+        payload = _decode(server, raw)
+    except YdszError:
+        return None
+    from ydsz.infra.auth.tokens import PURPOSE_PLUGIN_APP, token_purpose
+
+    if token_purpose(payload) != PURPOSE_PLUGIN_APP:
+        return None
+    if payload.get("plugin_id") != plugin_id:
+        return None
+    return payload
 
 
 def _decode(server: YdszServer, token: str) -> dict[str, Any]:
@@ -114,10 +156,34 @@ def _decode(server: YdszServer, token: str) -> dict[str, Any]:
 
 def resolve_user_from_token(server: YdszServer, token: str) -> User:
     payload = _decode(server, token)
+    try:
+        purpose = token_purpose(payload)
+    except InvalidToken as exc:
+        raise YdszError(ErrorCode.AUTH_FAILED, "invalid token") from exc
+    # Fail closed: only access tokens are accepted on normal API paths.
+    # Missing purpose counts as access while the user's mfa_version is still 0.
+    assert server.services is not None
     assert server.user_manager is not None
     user = server.user_manager.get_by_id(int(payload["sub"]))
     if user is None:
         raise YdszError(ErrorCode.USER_DISABLED, "user not active")
+    row = server.services.user_repo.get(user.id)
+    current_version = int(row.mfa_version) if row is not None else 0
+    if purpose is None:
+        if current_version != 0:
+            raise YdszError(ErrorCode.AUTH_FAILED, "invalid token")
+    elif purpose != PURPOSE_ACCESS:
+        raise YdszError(ErrorCode.AUTH_FAILED, "invalid token")
+    try:
+        claim_version = token_mfa_version(payload)
+        claim_password_version = token_password_version(payload)
+    except InvalidToken as exc:
+        raise YdszError(ErrorCode.AUTH_FAILED, "invalid token") from exc
+    if claim_version != current_version:
+        raise YdszError(ErrorCode.AUTH_FAILED, "invalid token")
+    current_password_version = int(row.password_version) if row is not None else 0
+    if claim_password_version != current_password_version:
+        raise YdszError(ErrorCode.AUTH_FAILED, "invalid token")
     return user
 
 
@@ -139,12 +205,18 @@ def maybe_sliding_renew_token(server: YdszServer, token: str, user: User) -> str
     secret = server.services.secret_repo.get("jwt")
     if secret is None:
         raise YdszError(ErrorCode.INTERNAL_ERROR, "jwt secret missing")
+    row = server.services.user_repo.get(user.id)
+    mfa_version = int(row.mfa_version) if row is not None else 0
+    password_version = int(row.password_version) if row is not None else 0
     return sign_token(
         secret,
         sub=user.id,
         uname=user.username,
         role=user.role,
+        purpose=PURPOSE_ACCESS,
         ttl_seconds=ttl,
+        mfa_version=mfa_version,
+        password_version=password_version,
         lat=int(time.time()),
     )
 

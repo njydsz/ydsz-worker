@@ -243,6 +243,24 @@ class HitlChannelCoordinator:
         self._store = store or HitlPendingStore()
         self.session_policies = session_policies or HitlSessionPolicyStore()
         self._native_approval_sender: Callable[[HitlPendingRecord], Awaitable[bool]] | None = None
+        self._resume_handoff: Callable[[str, list[dict[str, Any]]], bool] | None = None
+
+    def set_resume_handoff(
+        self,
+        handoff: Callable[[str, list[dict[str, Any]]], bool] | None,
+    ) -> None:
+        """Let a scheduled run resume itself instead of the inbound handler."""
+        self._resume_handoff = handoff
+
+    def try_handoff(self, pending_id: str, decisions: list[dict[str, Any]]) -> bool:
+        handoff = self._resume_handoff
+        if handoff is None:
+            return False
+        try:
+            return bool(handoff(pending_id, decisions))
+        except Exception:
+            _log.exception("scheduled-run approval handoff failed pending=%s", pending_id)
+            return False
 
     def set_native_approval_sender(
         self,

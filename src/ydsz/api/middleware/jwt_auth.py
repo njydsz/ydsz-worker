@@ -25,6 +25,7 @@ from ydsz.api.deps import (
     extract_raw_token,
     is_jwt_exempt_request,
     maybe_sliding_renew_token,
+    plugin_app_payload,
 )
 from ydsz.infra.auth.tokens import decode_token, token_last_activity
 from ydsz.infra.errors import ErrorCode, YdszError
@@ -84,7 +85,14 @@ def install(app: Any, server: Any) -> None:
             access_token=request.query_params.get("access_token"),
         )
         try:
-            user = authenticate_request(request, server)
+            cookie_session = None if raw else plugin_app_payload(server, request)
+            if cookie_session is not None:
+                assert server.user_manager is not None
+                user = server.user_manager.get_by_id(int(cookie_session["sub"]))
+                if user is None:
+                    raise YdszError(ErrorCode.USER_DISABLED, "user not active")
+            else:
+                user = authenticate_request(request, server)
             _maybe_reject_idle(server, request)
             request.state.ydsz_user = user
         except YdszError as exc:

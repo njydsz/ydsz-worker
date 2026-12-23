@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 from fastapi import Response
 
@@ -79,7 +80,10 @@ def read_profile_avatar(directory: Path, key: str) -> tuple[bytes, str] | None:
     return path.read_bytes(), _MEDIA_BY_EXT[path.suffix.removeprefix(".").lower()]
 
 
-def delete_profile_avatar(directory: Path, key: str) -> None:
+def delete_profile_avatar(directory: Path | AvatarNamespace, key: str) -> None:
+    if isinstance(directory, AvatarNamespace):
+        directory.delete(key)
+        return
     stem = _stem(key)
     if not directory.is_dir():
         return
@@ -98,3 +102,33 @@ def avatar_response(directory: Path, key: str) -> Response:
         media_type=media_type,
         headers={"Cache-Control": "private, max-age=60"},
     )
+
+
+class AvatarNamespace:
+    """Directory-backed portrait storage for one owner kind."""
+
+    def __init__(self, root: Path, kind: str) -> None:
+        self._root = root
+        self.kind = kind
+
+    @property
+    def _dir(self) -> Path:
+        return self._root / f"{self.kind}_avatars"
+
+    def __truediv__(self, other: str) -> Path:
+        return self._dir / other
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._dir, name)
+
+    def url(self, key: str, api_path: str) -> str | None:
+        return profile_avatar_url(self._dir, key, api_path)
+
+    def write(self, key: str, data: bytes) -> None:
+        write_profile_avatar(self._dir, key, data)
+
+    def read(self, key: str) -> tuple[bytes, str] | None:
+        return read_profile_avatar(self._dir, key)
+
+    def delete(self, key: str) -> None:
+        delete_profile_avatar(self._dir, key)

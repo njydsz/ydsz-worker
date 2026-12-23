@@ -246,26 +246,28 @@ async def safe_get_limited(
         netloc = f"{host}:{port}" if port is not None else host
         request_url = urlunparse(("https", netloc, parsed.path or "/", "", parsed.query, ""))
         transport = PinnedIPTransport(host, pin_ip)
-        async with httpx.AsyncClient(
-            transport=transport, timeout=timeout, follow_redirects=False
-        ) as client:
-            async with client.stream("GET", request_url, headers=headers) as response:
-                if response.status_code in {301, 302, 303, 307, 308}:
-                    location = response.headers.get("location")
-                    if not location:
-                        response.raise_for_status()
-                    next_url = urljoin(current, location)
-                    if urlparse(next_url).scheme != "https":
-                        raise UnsafeOutboundUrl("only https URLs are allowed")
-                    current = next_url
-                    continue
-                response.raise_for_status()
-                chunks: list[bytes] = []
-                total = 0
-                async for chunk in response.aiter_bytes():
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise OutboundResponseTooLarge("response body exceeds size limit")
-                    chunks.append(chunk)
-                return current, response, b"".join(chunks)
+        async with (
+            httpx.AsyncClient(
+                transport=transport, timeout=timeout, follow_redirects=False
+            ) as client,
+            client.stream("GET", request_url, headers=headers) as response,
+        ):
+            if response.status_code in {301, 302, 303, 307, 308}:
+                location = response.headers.get("location")
+                if not location:
+                    response.raise_for_status()
+                next_url = urljoin(current, location)
+                if urlparse(next_url).scheme != "https":
+                    raise UnsafeOutboundUrl("only https URLs are allowed")
+                current = next_url
+                continue
+            response.raise_for_status()
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in response.aiter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise OutboundResponseTooLarge("response body exceeds size limit")
+                chunks.append(chunk)
+            return current, response, b"".join(chunks)
     raise UnsafeOutboundUrl("too many redirects")

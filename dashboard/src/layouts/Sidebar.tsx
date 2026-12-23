@@ -23,6 +23,8 @@ import type { MinimalNavPane } from "./layoutModeStorage";
 import MinimalRecordsHost from "./MinimalRecordsHost";
 import SidebarCollapsedIconNav from "./SidebarCollapsedIconNav";
 import { preferencesApi, type NavZone } from "../api/modules/preferences";
+import { pluginsApi, type PluginAppItem } from "../api/modules/plugins";
+import { PLUGINS_CHANGED_EVENT } from "../pages/Admin/Plugins/pluginsEvents";
 import {
   EXPANDED_WIDTH,
   buildNavSections,
@@ -393,7 +395,7 @@ export default function Sidebar({
 }: SidebarProps) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const role = useUserRole();
   const user = useCurrentUser();
   const setUser = useSetCurrentUser();
@@ -444,13 +446,42 @@ export default function Sidebar({
     };
   }, [refreshNavPrefs]);
 
+  const [pluginApps, setPluginApps] = useState<PluginAppItem[]>([]);
+  const locale = i18n.resolvedLanguage || i18n.language;
+
+  useEffect(() => {
+    if (!user) {
+      setPluginApps([]);
+      return;
+    }
+    let cancelled = false;
+    const loadPluginApps = () => {
+      void pluginsApi
+        .listApps()
+        .then((apps) => {
+          if (!cancelled) setPluginApps(apps);
+        })
+        .catch(() => {
+          /* plugin apps are optional */
+        });
+    };
+    loadPluginApps();
+    window.addEventListener(PLUGINS_CHANGED_EVENT, loadPluginApps);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(PLUGINS_CHANGED_EVENT, loadPluginApps);
+    };
+  }, [user]);
+
   const catalog = useMemo(
     () =>
       buildNavSections(user, {
         mobileEnabled,
         navZones: navZones ?? undefined,
+        pluginApps,
+        locale,
       }),
-    [user, mobileEnabled, navZones],
+    [user, mobileEnabled, navZones, pluginApps, locale],
   );
   const navSections = useMemo(
     () => sectionsFromLayout(catalog, savedLayout),

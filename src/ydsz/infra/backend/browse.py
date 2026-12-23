@@ -59,7 +59,9 @@ def resolve_storage_backend(row: BackendRow) -> Any:
         raise ValueError("configuration incomplete")
     workspace = tempfile.mkdtemp(prefix="ydsz-storage-browse-")
     try:
-        backend = adapt_backend_protocol(resolve_backend(omit_docker_volumes(spec), workspace_dir=workspace))
+        backend = adapt_backend_protocol(
+            resolve_backend(omit_docker_volumes(spec), workspace_dir=workspace)
+        )
     except ValueError:
         shutil.rmtree(workspace, ignore_errors=True)
         raise

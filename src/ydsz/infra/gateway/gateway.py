@@ -30,6 +30,7 @@ from ydsz.infra.gateway.process.response_mode import (
     qq_channel_response_mode,
     wrap_weixin_stream_processor,
 )
+from ydsz.infra.gateway.session_execution import SessionExecutionRegistry
 from ydsz.infra.gateway.slash.dispatcher import SlashDispatcher, build_default_dispatcher
 from ydsz.infra.gateway.steer import SteerCoordinator
 from ydsz.infra.gateway.threads import ThreadRegistry
@@ -127,6 +128,7 @@ class Gateway:
         self._cli_channel: CliChannel | None = None
         self._runtime_status: dict[str, ChannelRuntimeStatus] = {}
         self._history_backfill = HistoryBackfillQueue()
+        self._session_executions = SessionExecutionRegistry()
 
     def replace_repos(self, repos: RepoBundle) -> None:
         """Point channel/thread persistence at a rebound control-plane pool."""
@@ -138,6 +140,11 @@ class Gateway:
         if self._processor is not None:
             self._processor.replace_thread_message_repo(repos.thread_message_repo)
             self._processor.hitl_coordinator.session_policies.replace_repo(repos.thread_repo)
+
+    @property
+    def session_executions(self) -> Any:
+        """Scheduled-run occupancy for conversations (live, in-process)."""
+        return self._session_executions
 
     @property
     def ws_hub(self) -> WebSocketHub:
@@ -273,6 +280,7 @@ class Gateway:
         )
 
         self._processor.hitl_coordinator.set_native_approval_sender(self._send_native_approval)
+        self._processor.hitl_coordinator.set_resume_handoff(self._session_executions.submit)
 
         self._channel_manager = ChannelManager(channels={})
         self._channel_manager.set_pre_lock_handler(self._preempt_cancel_on_stop)

@@ -689,5 +689,7 @@ def load_config(path: Path) -> YdszConfig:
                 )
             ),
         ),
-        theme=normalize_theme_id(merged.get("theme", DEFAULT_THEME)),
+        theme=normalize_theme_id(
+            os.environ.get("YDSZ_THEME") or merged.get("theme", DEFAULT_THEME)
+        ),
     )

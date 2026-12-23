@@ -112,8 +112,7 @@ def test_remote_embedding_batches_large_input(monkeypatch) -> None:
         def __init__(self, batch: list[str]) -> None:
             # One embedding per input, tagged with the input's global position.
             self._data = [
-                {"index": i, "embedding": [float(t.split("-")[1])]}
-                for i, t in enumerate(batch)
+                {"index": i, "embedding": [float(t.split("-")[1])]} for i, t in enumerate(batch)
             ]
 
         def raise_for_status(self):

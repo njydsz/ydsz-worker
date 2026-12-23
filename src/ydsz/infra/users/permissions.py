@@ -11,6 +11,7 @@ Admin keys may also carry a ``page`` so the picker can group by page / tab.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -167,6 +168,7 @@ PERMISSIONS: dict[str, PermissionDef] = {
         page_en="Models",
     ),
     "storage_backends": _p("storage_backends", "admin", "存储", "Storage"),
+    "memory_defaults": _p("memory_defaults", "admin", "记忆", "Memory"),
     "plugins": _p(
         "plugins",
         "admin",
@@ -184,6 +186,15 @@ PERMISSIONS: dict[str, PermissionDef] = {
         page="plugins",
         page_zh="插件与主题",
         page_en="Plugins & Themes",
+    ),
+    "user_groups": _p(
+        "user_groups",
+        "admin",
+        "用户分组",
+        "Groups",
+        page="users",
+        page_zh="用户",
+        page_en="Users",
     ),
     "security": _p(
         "security",
@@ -295,21 +306,56 @@ BASELINE_PERMISSIONS: set[str] = {
 }
 
 
+_PLUGIN_APP_PERMISSION_RE = re.compile(
+    r"^plugin_app:[a-z0-9][a-z0-9_-]{0,63}:[a-z0-9][a-z0-9_-]{0,47}$"
+)
+
+
+def is_plugin_app_permission(key: str) -> bool:
+    """True for a dynamically granted plugin app permission key."""
+    return _PLUGIN_APP_PERMISSION_RE.fullmatch(key) is not None
+
+
+def is_known_permission(key: str) -> bool:
+    return key in PERMISSIONS or is_plugin_app_permission(key)
+
+
+def expand_permission_grants(keys: list[str]) -> list[str]:
+    """Validate and dedupe a grant list, keeping plugin-app keys as-is."""
+    return validate_permission_keys(keys)
+
+
+def assert_can_assign_permissions(actor: PermissionUser, permissions: list[str]) -> None:
+    """Non-admin actors may only grant permissions they themselves hold."""
+    from ydsz.infra.errors import ErrorCode, YdszError  # noqa: PLC0415
+
+    if actor.is_admin:
+        return
+    held = set(expand_permission_grants(list(actor.permissions or [])))
+    missing = sorted(set(expand_permission_grants(permissions)) - held)
+    if missing:
+        raise YdszError(
+            ErrorCode.FORBIDDEN,
+            "cannot grant permissions you do not hold",
+            details={"missing": missing},
+        )
+
+
 def user_has_permission(user: PermissionUser, key: str) -> bool:
     """Return True if ``user`` may access the module ``key``.
 
     Unknown keys are denied. ``admin`` bypasses everything.
     """
-    if key not in PERMISSIONS:
-        return False
     if user.is_admin:
         return True
+    if not is_known_permission(key):
+        return False
     return key in (user.permissions or [])
 
 
 def validate_permission_keys(keys: list[str]) -> list[str]:
     """Return a deduped list or raise ``ValueError`` on unknown keys."""
-    unknown = sorted({k for k in keys if k not in PERMISSIONS})
+    unknown = sorted({k for k in keys if not is_known_permission(k)})
     if unknown:
         raise ValueError(f"unknown permission keys: {unknown}")
     seen: set[str] = set()

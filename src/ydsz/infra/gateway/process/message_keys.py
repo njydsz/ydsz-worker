@@ -150,6 +150,8 @@ _PERSISTED_META_KEYS = (
     "message_type",
     "chat_type",
     "chat_id",
+    "message_thread_id",
+    "topic_isolation",
     "chatid",
     "conversation_id",
     "user_openid",

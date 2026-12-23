@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from scalar_fastapi import get_scalar_api_reference
 
 from ydsz.api.middleware.jwt_auth import install as install_jwt_auth
@@ -173,7 +173,9 @@ def build_app(server: YdszServer) -> FastAPI:
         agent_tools,
         agents,
         auth,
+        auth_device,
         auth_ldap,
+        auth_mfa,
         auth_oauth,
         auth_oidc,
         backup,
@@ -181,6 +183,7 @@ def build_app(server: YdszServer) -> FastAPI:
         browser,
         channels,
         chat,
+        codex_memory_review,
         connectors,
         cron,
         desktop,
@@ -192,11 +195,14 @@ def build_app(server: YdszServer) -> FastAPI:
         internal_mcp,
         invites,
         knowledge_bases,
+        managed,
         market,
         mbti,
         media_generation,
         memory,
+        memory_mcp,
         memory_portable,
+        memory_sharing,
         memory_storage,
         mobile,
         ollama_models,
@@ -214,10 +220,12 @@ def build_app(server: YdszServer) -> FastAPI:
         subagents,
         teams,
         terminal,
+        text_assist,
         themes,
         update,
         uploads,
         usage,
+        user_groups,
         user_roles,
         users,
         voice,
@@ -226,6 +234,7 @@ def build_app(server: YdszServer) -> FastAPI:
     )
     from ydsz.api.routers.decision import router as decision_router
     from ydsz.api.routers.filesystem import router as filesystem_router
+    from ydsz.api.routers.memory_defaults import router as memory_defaults_router
     from ydsz.api.routers.observability import router as observability_router
     from ydsz.api.routers.providers import admin_router as admin_providers_router
     from ydsz.api.routers.security import router as security_router
@@ -242,12 +251,15 @@ def build_app(server: YdszServer) -> FastAPI:
             _RouterMount(auth_oidc.router, "/api/auth", ["auth"]),
             _RouterMount(auth_oauth.router, "/api/auth", ["auth"]),
             _RouterMount(auth_ldap.router, "/api/auth", ["auth"]),
+            _RouterMount(auth_mfa.router, "/api/auth", ["auth"]),
+            _RouterMount(auth_device.router, "/api/auth", ["auth"]),
             _RouterMount(invites.public_router, "/api/auth/invite", ["auth"]),
             _RouterMount(preferences.router, "/api", ["auth"]),
             _RouterMount(i18n.router, "/api", ["i18n"]),
             _RouterMount(health.router, "/api/health", ["health"]),
             _RouterMount(invites.admin_router, "/api/users/invites", ["users"]),
             _RouterMount(user_roles.router, "/api/users/roles", ["users"]),
+            _RouterMount(user_groups.router, "/api/user-groups", ["users"]),
             _RouterMount(users.router, "/api/users", ["users"]),
             _RouterMount(agents.router, "/api/agents", ["agents"]),
             _RouterMount(agent_tools.router, "/api", ["agents"]),
@@ -263,6 +275,7 @@ def build_app(server: YdszServer) -> FastAPI:
             _RouterMount(cron.router, "/api", ["cron"]),
             _RouterMount(settings.router, "/api", ["settings"]),
             _RouterMount(decision_router, "/api", ["settings"]),
+            _RouterMount(memory_defaults_router, "/api", ["settings"]),
             _RouterMount(envs.router, "/api", ["envs"]),
             _RouterMount(search.router, "/api", ["search"]),
             _RouterMount(providers.router, "/api/providers", ["providers"]),
@@ -294,6 +307,9 @@ def build_app(server: YdszServer) -> FastAPI:
             _RouterMount(memory.router, "/api", ["memory"]),
             _RouterMount(memory_portable.router, "/api", ["memory"]),
             _RouterMount(memory_storage.router, "/api", ["memory"]),
+            _RouterMount(memory_sharing.router, "/api", ["memory"]),
+            _RouterMount(codex_memory_review.router, "/api", ["memory"]),
+            _RouterMount(memory_mcp.router, "/api", ["memory"]),
             _RouterMount(proactive_care.router, "/api", ["proactive-care"]),
             _RouterMount(usage.router, "/api", ["usage"]),
             _RouterMount(usage.admin_router, "/api/admin", ["admin"]),
@@ -308,7 +324,9 @@ def build_app(server: YdszServer) -> FastAPI:
             _RouterMount(ollama_models.router, "/api", ["ollama"]),
             _RouterMount(onnx_models.router, "/api", ["onnx"]),
             _RouterMount(plugins.router, "/api", ["plugins"]),
+            _RouterMount(managed.router, "/api", ["agents"]),
             _RouterMount(market.router, "/api/market", ["market"]),
+            _RouterMount(text_assist.router, "/api", ["settings"]),
             _RouterMount(themes.router, "/api", ["admin"]),
         ],
     )
@@ -335,7 +353,7 @@ def build_app(server: YdszServer) -> FastAPI:
         config_mtime_cache: list[int | None] = [None]
 
         @app.get("/{full_path:path}", include_in_schema=False)
-        async def spa_fallback(request: Request, full_path: str) -> FileResponse:
+        async def spa_fallback(request: Request, full_path: str) -> Response:
             if full_path.startswith(("api/", "ws/")):
                 raise HTTPException(status_code=404, detail="Not Found")
 

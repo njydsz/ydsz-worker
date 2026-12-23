@@ -203,6 +203,19 @@ def find_agents_using_storage_backend(
     return refs
 
 
+def backend_spec_can_execute_script(spec: Any) -> bool:
+    """True when the default execution backend of *spec* runs shell commands.
+
+    ``CompositeBackend.execute`` delegates only to its ``default`` child, so
+    path ``routes`` must not be considered here.
+    """
+    from ydsz_harness.backends import spec_supports_execution
+
+    if spec is not None and not isinstance(spec, str | dict):
+        return False
+    return spec_supports_execution(spec, include_routes=False)
+
+
 def backend_spec_supports_execution(spec: Any) -> bool:
     """True when the backend spec resolves to a sandbox/shell backend.
 

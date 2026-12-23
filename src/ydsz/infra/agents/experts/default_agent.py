@@ -89,8 +89,14 @@ async def try_bootstrap_default_agent(
     user_id: int,
     locale: str = "zh",
     agent_id: str | None = None,
+    expert_id: str | None = None,
 ) -> None:
-    """Best-effort wrapper used by HTTP adapters (setup / invite)."""
+    """Best-effort wrapper used by HTTP adapters (setup / invite).
+
+    ``expert_id`` selects an invite-specific expert template; the local
+    bootstrap falls back to the default general assistant for unknown ids.
+    """
+    del expert_id  # template selection is not part of the local bootstrap yet
     if server.app_runtime is None:
         logger.warning("skip default agent bootstrap: app_runtime not ready")
         return

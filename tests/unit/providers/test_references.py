@@ -44,7 +44,9 @@ class _Threads:
 class _Users:
     def __init__(self):
         self.rows = [
-            SimpleNamespace(id=1, preferences_json='{"preferred_model": "acme/chat", "theme": "light"}')
+            SimpleNamespace(
+                id=1, preferences_json='{"preferred_model": "acme/chat", "theme": "light"}'
+            )
         ]
         self.saved = {}
 

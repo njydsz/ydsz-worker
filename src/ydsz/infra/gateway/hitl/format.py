@@ -17,9 +17,7 @@ ASK_USER_TOOL_NAME = "ask_user_question"
 _OPTION_KEYS = string.ascii_lowercase
 
 # `1`, `a`, `opt_0`, `1,3`, `a c`, `b、d`, `opt_0; opt_2` — a pure selection reply.
-_SELECTION_RE = re.compile(
-    r"^(?:opt_[0-9]+|[0-9a-z]+)(?:[,，、;/\s]+(?:opt_[0-9]+|[0-9a-z]+))*$"
-)
+_SELECTION_RE = re.compile(r"^(?:opt_[0-9]+|[0-9a-z]+)(?:[,，、;/\s]+(?:opt_[0-9]+|[0-9a-z]+))*$")
 
 
 def normalize_hitl_request(raw: Any) -> dict[str, Any]:

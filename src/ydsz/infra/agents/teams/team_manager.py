@@ -553,9 +553,7 @@ class TeamManager:
                     )
                     speaker_row = self._agent_manager.get_row(speaker_id)
                     raw_uid = payload.get("user_id")
-                    parsed_uid = (
-                        _ydsz_user_id(raw_uid) if isinstance(raw_uid, (str, int)) else None
-                    )
+                    parsed_uid = _ydsz_user_id(raw_uid) if isinstance(raw_uid, (str, int)) else None
                     uid = parsed_uid or 0
                     if uid <= 0 and room_row is not None:
                         uid = int(getattr(room_row, "user_id", 0) or 0)

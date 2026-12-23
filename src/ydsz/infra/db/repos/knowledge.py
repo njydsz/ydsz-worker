@@ -197,7 +197,7 @@ class KnowledgeRepo:
                 "WHERE (kb.owner_user_id = ? OR kb.shared = 1) "
                 f"AND (kb.owner_user_id = ? OR {clause}) "
                 "ORDER BY kb.name",
-                (user_id, user_id),
+                (user_id, user_id, user_id),
             ).fetchall()
         return map_rows(rows, KnowledgeBaseRow)
 

@@ -149,9 +149,7 @@ def test_get_repository_returns_permissions_and_description_truncation(
             "permissions": {"admin": False, "push": True, "pull": True},
         }
     )
-    result = json.loads(
-        gitea.call_tool(CREDS, "get_repository", {"owner": "ydsz", "repo": "docs"})
-    )
+    result = json.loads(gitea.call_tool(CREDS, "get_repository", {"owner": "ydsz", "repo": "docs"}))
     assert calls[0].url.path == "/api/v1/repos/ydsz/docs"
     assert result["permissions"] == {"admin": False, "push": True, "pull": True}
     assert len(result["description"]) == 1200
@@ -198,9 +196,7 @@ def test_list_issue_comments_marks_truncation(
         ]
     )
     result = json.loads(
-        gitea.call_tool(
-            CREDS, "list_issue_comments", {"owner": "ydsz", "repo": "docs", "index": 7}
-        )
+        gitea.call_tool(CREDS, "list_issue_comments", {"owner": "ydsz", "repo": "docs", "index": 7})
     )
     assert result["comments"][0]["body_truncated"] is False
     assert result["comments"][1]["body_truncated"] is True

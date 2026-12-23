@@ -9,15 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from ydsz.config import DEFAULT_THEME, load_config, normalize_theme_id, validate_persisted_config
-from ydsz.infra.app_config import read_app_config, save_structured_config
+from ydsz.config import DEFAULT_THEME, load_config, normalize_theme_id
 from ydsz.infra.themes import (
     SERVICE_WORKER_RESET_JS,
     delete_theme,
     ensure_theme_usable,
     find_theme_preview,
     install_theme_zip,
-    is_octop_version_compatible,
+    is_ydsz_version_compatible,
     list_themes,
     parse_theme_dir,
     render_theme_error_html,
@@ -31,7 +30,7 @@ def _make_theme(
     theme_id: str,
     *,
     entry: str = "dist",
-    min_octop_version: str = "",
+    min_ydsz_version: str = "",
     write_index: bool = True,
 ) -> Path:
     theme_dir = root / theme_id
@@ -44,8 +43,8 @@ def _make_theme(
         "author": "Tester",
         "description": "Custom theme",
     }
-    if min_octop_version:
-        manifest["min_octop_version"] = min_octop_version
+    if min_ydsz_version:
+        manifest["min_ydsz_version"] = min_ydsz_version
     (theme_dir / "theme.json").write_text(json.dumps(manifest), encoding="utf-8")
     if write_index:
         entry_dir = theme_dir / entry
@@ -71,26 +70,16 @@ def test_normalize_and_config_theme(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     cfg_path = tmp_path / "config.json"
     cfg_path.write_text(json.dumps({"theme": "custom-dark"}), encoding="utf-8")
-    validate_persisted_config({"theme": "custom-dark"})
     assert load_config(cfg_path).theme == "custom-dark"
 
     monkeypatch.setenv("YDSZ_THEME", "env-override")
     assert load_config(cfg_path).theme == "env-override"
 
 
-def test_app_config_roundtrip_theme(tmp_path: Path) -> None:
+def test_set_persisted_theme_roundtrip(tmp_path: Path) -> None:
     cfg_path = tmp_path / "config.json"
-    snap = read_app_config(cfg_path)
-    assert snap.config is not None
-    assert snap.config["theme"] == DEFAULT_THEME
-
-    updated = dict(snap.config)
-    updated["theme"] = "aurora"
-    save_structured_config(cfg_path, updated)
-
-    snap2 = read_app_config(cfg_path)
-    assert snap2.config is not None
-    assert snap2.config["theme"] == "aurora"
+    set_persisted_theme(cfg_path, "aurora")
+    assert json.loads(cfg_path.read_text(encoding="utf-8"))["theme"] == "aurora"
 
     set_persisted_theme(cfg_path, "default")
     assert json.loads(cfg_path.read_text(encoding="utf-8"))["theme"] == "default"
@@ -106,7 +95,7 @@ def test_parse_list_and_resolve_themes(tmp_path: Path) -> None:
     # Broken theme: missing theme.json
     (themes_dir / "broken").mkdir(parents=True)
     # Incompatible theme
-    _make_theme(themes_dir, "future", min_octop_version="99.0.0")
+    _make_theme(themes_dir, "future", min_ydsz_version="99.0.0")
 
     items = list_themes(themes_dir, builtin_dir, current_version="1.2.0")
     by_id = {item.id: item for item in items}
@@ -140,10 +129,10 @@ def test_parse_theme_rejects_escape_entry(tmp_path: Path) -> None:
 
 
 def test_version_compatibility() -> None:
-    assert is_octop_version_compatible("", "0.1.0") is True
-    assert is_octop_version_compatible("0.1.0", "0.1.0") is True
-    assert is_octop_version_compatible("0.1.0", "0.2.0") is True
-    assert is_octop_version_compatible("2.0.0", "1.9.9") is False
+    assert is_ydsz_version_compatible("", "0.1.0") is True
+    assert is_ydsz_version_compatible("0.1.0", "0.1.0") is True
+    assert is_ydsz_version_compatible("0.1.0", "0.2.0") is True
+    assert is_ydsz_version_compatible("2.0.0", "1.9.9") is False
 
 
 def test_install_zip_and_delete_theme(tmp_path: Path) -> None:

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
@@ -135,6 +136,62 @@ def call_capture_api(fn: Any, thread_id: str) -> Any:
     if call_mode == "keyword":
         return fn(thread_id=thread_id)
     return fn()
+
+
+@dataclass
+class _TrajectoryTurn:
+    """Scoped trajectory recorder for one console, IM, or cron turn."""
+
+    processor: GlobalProcessor
+    agent_id: str
+    thread_id: str | None
+    enabled: bool
+    observed: bool = False
+
+    async def observe(self, chunk: dict[str, Any], *, thread_id: str | None = None) -> None:
+        if not self.enabled:
+            return
+        tid = thread_id or self.thread_id
+        if not tid:
+            return
+        self.thread_id = tid
+        self.observed = True
+        await self.processor._aobserve_trajectory(
+            agent_id=self.agent_id,
+            thread_id=tid,
+            chunk=chunk,
+            enabled=True,
+        )
+
+    @property
+    def chunk_observer(self) -> Any:
+        return self.observe if self.enabled else None
+
+    @property
+    def thread_chunk_observer(self) -> Any:
+        if not self.enabled:
+            return None
+
+        async def _observe(tid: str, chunk: dict[str, Any]) -> None:
+            await self.observe(chunk, thread_id=tid)
+
+        return _observe
+
+
+# Kinds that persist a trajectory row. Token and reasoning chunks only append
+# in-memory text; hopping to a thread for each one would delay the stream.
+_OFFLOOP_TRAJECTORY_TYPES = frozenset(
+    {
+        "tool_call_chunk",
+        "tool_result",
+        "user",
+        "context",
+        "system",
+        "turn",
+        "compacted",
+        "error",
+    }
+)
 
 
 def _inbound_thread_id(msg: InboundMessage) -> str | None:
@@ -377,6 +434,117 @@ class GlobalProcessor:
             if callable(record_failure):
                 record_failure(thread_id)
             logger.exception("trajectory finish_turn failed thread=%s", thread_id)
+
+    async def _offloop(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        """Run a synchronous trajectory/store call off the event loop."""
+        service = getattr(self, "_trajectory_service", None)
+        bind = getattr(getattr(service, "_bus", None), "bind_loop", None)
+        if callable(bind):
+            bind()
+        return await asyncio.to_thread(fn, *args, **kwargs)
+
+    async def _aobserve_trajectory(
+        self,
+        *,
+        agent_id: str,
+        thread_id: str,
+        chunk: dict[str, Any],
+        enabled: bool | None = None,
+    ) -> None:
+        kind = chunk.get("type")
+        pending_prompt = thread_id in getattr(self, "_pending_system_prompt", ())
+        offloop = pending_prompt or (isinstance(kind, str) and kind in _OFFLOOP_TRAJECTORY_TYPES)
+        if not offloop:
+            self._observe_trajectory(
+                agent_id=agent_id,
+                thread_id=thread_id,
+                chunk=chunk,
+                enabled=enabled,
+            )
+            return
+        await self._offloop(
+            self._observe_trajectory,
+            agent_id=agent_id,
+            thread_id=thread_id,
+            chunk=chunk,
+            enabled=enabled,
+        )
+
+    async def _afinish_trajectory(
+        self,
+        *,
+        thread_id: str,
+        usage: dict[str, Any] | None = None,
+        enabled: bool | None = None,
+    ) -> None:
+        await self._offloop(
+            self._finish_trajectory,
+            thread_id=thread_id,
+            usage=usage,
+            enabled=enabled,
+        )
+
+    @asynccontextmanager
+    async def trajectory_turn(
+        self,
+        *,
+        agent_id: str,
+        thread_id: str | None = None,
+        agent_row: Any | None = None,
+        usage_tracker: Any | None = None,
+        user_content: str | None = None,
+        source: str | None = None,
+        request: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+        finish_only_if_observed: bool = False,
+    ) -> AsyncIterator[_TrajectoryTurn]:
+        enabled = self._agent_trajectory_enabled(agent_id, agent_row)
+        turn = _TrajectoryTurn(
+            processor=self,
+            agent_id=agent_id,
+            thread_id=thread_id,
+            enabled=enabled,
+        )
+        if enabled and thread_id and user_content is not None and request is not None:
+            turn_id = (request.get("metadata") or {}).get("ydsz_turn_id")
+            await self._aobserve_trajectory(
+                agent_id=agent_id,
+                thread_id=thread_id,
+                chunk={
+                    "type": "user",
+                    "turn_id": turn_id,
+                    "content": user_content,
+                    "source": source or "",
+                },
+                enabled=True,
+            )
+            running = self._chat_turns.get(thread_id)
+            if running and running.id == turn_id and not running.announced:
+                running.announced = True
+                await self._aobserve_trajectory(
+                    agent_id=agent_id,
+                    thread_id=thread_id,
+                    chunk=running.event(),
+                    enabled=True,
+                )
+            await self._observe_turn_start_context(
+                agent_id=agent_id,
+                thread_id=thread_id,
+                request=request,
+                meta=meta or {},
+                phase="context",
+                trajectory_enabled=True,
+            )
+        try:
+            yield turn
+        finally:
+            if enabled and turn.thread_id and (not finish_only_if_observed or turn.observed):
+                usage = getattr(usage_tracker, "usage", None) if usage_tracker is not None else None
+                await self._afinish_trajectory(
+                    thread_id=turn.thread_id,
+                    usage=usage,
+                    enabled=True,
+                )
 
     async def _observe_turn_start_context(
         self,
@@ -2053,9 +2221,7 @@ class GlobalProcessor:
                 exc_info=True,
             )
 
-    async def _record_file_checkpoints(
-        self, thread_id: str, tracker: TurnHistoryTracker
-    ) -> None:
+    async def _record_file_checkpoints(self, thread_id: str, tracker: TurnHistoryTracker) -> None:
         """Drain harness write checkpoints and persist them for this turn.
 
         Best-effort: checkpoint capture must never fail a successful turn.

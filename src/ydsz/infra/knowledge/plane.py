@@ -7,7 +7,7 @@ from typing import Any
 from ydsz.infra.knowledge.index import KnowledgeIndex
 
 
-def postgres_database(source: Any) -> None:
+def postgres_database(source: Any) -> Any:
     """Return ``None`` until the PostgreSQL control-plane storage port lands.
 
     Knowledge files and indexes stay in the local data directory for now.

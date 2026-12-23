@@ -189,15 +189,22 @@ class HitlSessionPolicyStore:
     def __init__(self, threads_repo: ThreadRepo | None = None) -> None:
         self._repo = threads_repo
         self._cache: dict[str, HitlSessionPolicy] = {}
+        self._ephemeral: dict[str, HitlSessionPolicy] = {}
+        self._rev: dict[str, int] = {}
 
     def replace_repo(self, threads_repo: ThreadRepo | None) -> None:
         self._repo = threads_repo
         self._cache.clear()
+        self._ephemeral.clear()
+        self._rev.clear()
 
     def get(self, thread_id: str) -> HitlSessionPolicy:
         tid = (thread_id or "").strip()
         if not tid:
             return HitlSessionPolicy()
+        overlay = self._ephemeral.get(tid)
+        if overlay is not None:
+            return overlay
         cached = self._cache.get(tid)
         if cached is not None:
             return cached
@@ -205,12 +212,17 @@ class HitlSessionPolicyStore:
         self._cache[tid] = policy
         return policy
 
+    def revision(self, thread_id: str) -> int:
+        return self._rev.get((thread_id or "").strip(), 0)
+
     def set(self, thread_id: str, policy: HitlSessionPolicy | object) -> HitlSessionPolicy:
         tid = (thread_id or "").strip()
         resolved = parse_hitl_session_policy(policy)
         if not tid:
             return resolved
+        self._ephemeral.pop(tid, None)
         self._cache[tid] = resolved
+        self._rev[tid] = self._rev.get(tid, 0) + 1
         repo = self._repo
         if repo is not None:
             repo.update_composer(tid, hitl_policy=resolved.to_json())
@@ -239,6 +251,40 @@ class HitlSessionPolicyStore:
         if row is None:
             return HitlSessionPolicy()
         return parse_hitl_session_policy(row.hitl_policy)
+
+
+@contextmanager
+def ephemeral_hitl_policy(
+    store: HitlSessionPolicyStore | None,
+    thread_id: str | None,
+    policy: HitlSessionPolicy | object,
+) -> Iterator[None]:
+    """Apply *policy* for one run without writing ``threads.hitl_policy``.
+
+    A real :meth:`HitlSessionPolicyStore.set` that lands during the run is kept.
+    """
+    tid = (thread_id or "").strip()
+    if store is None or not tid:
+        yield
+        return
+    had = tid in store._ephemeral
+    previous = store._ephemeral.get(tid)
+    revision = store._rev.get(tid, 0)
+    parsed = parse_hitl_session_policy(policy)
+    store._ephemeral[tid] = parsed
+    store._cache[tid] = parsed
+    try:
+        yield
+    finally:
+        if store._rev.get(tid, 0) == revision:
+            if had and previous is not None:
+                store._ephemeral[tid] = previous
+                store._cache[tid] = previous
+            else:
+                store._ephemeral.pop(tid, None)
+                store._cache.pop(tid, None)
+        else:
+            store._ephemeral.pop(tid, None)
 
 
 def apply_session_bypass(
@@ -278,6 +324,7 @@ __all__ = [
     "HitlSessionPolicy",
     "HitlSessionPolicyStore",
     "apply_session_bypass",
+    "ephemeral_hitl_policy",
     "current_hitl_thread_id",
     "hitl_thread_scope",
     "parse_hitl_session_policy",

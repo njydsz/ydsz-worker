@@ -58,3 +58,13 @@ export function knowledgeBreadcrumb(
   }
   return segments;
 }
+
+export function knowledgeFileNameParts(path: string): {
+  stem: string;
+  suffix: string;
+} {
+  const name = knowledgeBasename(path);
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return { stem: name, suffix: "" };
+  return { stem: name.slice(0, dot), suffix: name.slice(dot) };
+}

@@ -9,16 +9,41 @@ export interface PluginConfigField {
   help?: string;
 }
 
+export interface PluginAppItem {
+  key: string;
+  permission: string;
+  plugin_id: string;
+  app_id: string;
+  name: string;
+  labels?: Record<string, string>;
+  description?: string;
+  icon?: string;
+  mode: "iframe" | "esm";
+  entry: string;
+  entry_url: string;
+  asset_base_url: string;
+  order?: number;
+}
+
+export interface PluginAppSessionResponse {
+  entry_url: string;
+  expires_in: number;
+}
+
 export interface InstalledPlugin {
   id: string;
   version?: string;
   name?: string;
   kind?: string;
   description?: string;
+  /** Provider / author name from plugin.yaml (empty means official). */
+  author?: string | null;
   /** Emoji, absolute image URL, or plugin-relative path resolved to ``/api/plugins/.../ui/...``. */
   icon?: string | null;
   /** Catalog group slug from plugin.yaml (e.g. lifestyle, games). */
   group?: string | null;
+  visibility?: "all" | "groups";
+  group_ids?: string[];
   requires?: string[];
   path?: string;
   loaded?: boolean;
@@ -26,6 +51,7 @@ export interface InstalledPlugin {
   enabled?: boolean;
   error?: string;
   ui?: { entry: string; manifest: string } | null;
+  apps?: PluginAppItem[];
   tools?: {
     name: string;
     description?: string;
@@ -90,6 +116,24 @@ export interface MarketPlugin {
 export const pluginsApi = {
   list(): Promise<InstalledPlugin[]> {
     return request<InstalledPlugin[]>("/plugins");
+  },
+
+  listApps(): Promise<PluginAppItem[]> {
+    return request<{ apps: PluginAppItem[] }>("/plugins/apps").then(
+      (res) => res.apps ?? [],
+    );
+  },
+
+  createAppSession(
+    pluginId: string,
+    appId: string,
+  ): Promise<PluginAppSessionResponse> {
+    return request<PluginAppSessionResponse>(
+      `/plugins/${encodeURIComponent(pluginId)}/apps/${encodeURIComponent(
+        appId,
+      )}/session`,
+      { method: "POST" },
+    );
   },
 
   listMarket(): Promise<MarketPlugin[]> {

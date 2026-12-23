@@ -4,6 +4,8 @@ import {
   useEffect,
   useImperativeHandle,
   forwardRef,
+  lazy,
+  Suspense,
   type ReactNode,
   type Ref,
 } from "react";
@@ -30,6 +32,7 @@ import {
   Github,
   RefreshCw,
   KeyRound,
+  ShieldCheck,
   Lock,
   LockOpen,
   SlidersHorizontal,
@@ -64,6 +67,7 @@ import {
 import NavigationConfigPage from "../pages/Settings/NavigationConfig";
 import styles from "./AvatarDropdown.module.less";
 
+const AccountSecurityDrawer = lazy(() => import("./AccountSecurityDrawer"));
 const GITHUB_URL = "https://gitee.com/njydsz/ydsz-worker";
 const HELP_FEEDBACK_URL = "https://ydsz.cloud";
 const APP_OAUTH_KINDS = new Set(["feishu", "dingtalk", "wecom"]);
@@ -126,6 +130,7 @@ const AvatarDropdown = forwardRef<AvatarDropdownHandle, AvatarDropdownProps>(
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [passwordOpen, setPasswordOpen] = useState(false);
     const [navConfigOpen, setNavConfigOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
     const [saving, setSaving] = useState(false);
     const [ssoProviders, setSsoProviders] = useState<
       { kind: string; display_name: string; enabled: boolean }[]
@@ -434,6 +439,19 @@ const AvatarDropdown = forwardRef<AvatarDropdownHandle, AvatarDropdownProps>(
         >
           <KeyRound size={16} strokeWidth={1.8} />
           <span>{t("account.changePassword")}</span>
+        </button>
+
+        <button
+          type="button"
+          className={styles.menuItem}
+          onClick={() => {
+            setMenuOpen(false);
+            onBeforeOpenSettings?.();
+            deferOpen(() => setSecurityOpen(true));
+          }}
+        >
+          <ShieldCheck size={16} strokeWidth={1.8} />
+          <span>{t("account.security")}</span>
         </button>
 
         {userCan(user, "update") && (
@@ -910,6 +928,10 @@ const AvatarDropdown = forwardRef<AvatarDropdownHandle, AvatarDropdownProps>(
         >
           <NavigationConfigPage />
         </Drawer>
+
+        <Suspense fallback={null}>
+          <AccountSecurityDrawer open={securityOpen} onClose={() => setSecurityOpen(false)} />
+        </Suspense>
       </>
     );
   },

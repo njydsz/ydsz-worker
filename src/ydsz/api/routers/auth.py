@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from pydantic import BaseModel, Field
@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from ydsz.api.common.client_ip import resolve_client_ip
 from ydsz.api.deps import current_user, get_server, sign_token
 from ydsz.infra.auth.captcha import current_env, ensure_captcha, load_effective, public_config
+from ydsz.infra.auth.tokens import PURPOSE_ACCESS
 from ydsz.infra.errors import ErrorCode, YdszError
 from ydsz.infra.users.email import normalize_email
 from ydsz.infra.users.permissions import effective_permissions
@@ -190,15 +191,35 @@ async def login(
     client_ip = _client_ip(request)
     await ensure_captcha(effective, body.captcha_token, client_ip)
     user = await server.user_manager.authenticate(body.username, body.password)
+    amr: Literal["password", "ldap"] = "password"
     if user is None:
         local_row = _local_row(server, body.username)
         if _directory_may_own(local_row):
             user = await _authenticate_ldap(server, body.username, body.password, client_ip)
+            if user is not None:
+                amr = "ldap"
     if user is None:
         raise YdszError(ErrorCode.AUTH_FAILED, "invalid credentials")
+    from ydsz.infra.auth.mfa import MfaService  # noqa: PLC0415
+
+    mfa = MfaService(server.services)
+    if mfa.has_verified_factor(user.id):
+        return mfa.issue_mfa_challenge(user, amr=amr)
     secret = server.services.secret_repo.get("jwt")
     ttl = server.services.config.access_token_ttl_seconds
-    token = sign_token(secret, sub=user.id, uname=user.username, role=user.role, ttl_seconds=ttl)
+    row = server.services.user_repo.get(user.id)
+    mfa_version = int(row.mfa_version) if row is not None else 0
+    password_version = int(row.password_version) if row is not None else 0
+    token = sign_token(
+        secret,
+        sub=user.id,
+        uname=user.username,
+        role=user.role,
+        purpose=PURPOSE_ACCESS,
+        ttl_seconds=ttl,
+        mfa_version=mfa_version,
+        password_version=password_version,
+    )
     return {
         "access_token": token,
         "token_type": "Bearer",

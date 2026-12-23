@@ -25,6 +25,12 @@ from ydsz.i18n.domains.agents import (
     NO_MODELS_CONFIGURED,
     format_agent_start_error,
 )
+from ydsz.infra.agents.acp import (
+    attach_managed_turn,
+    install_acp_file_edits,
+    install_acp_permission_queue,
+    install_acp_tool_titles,
+)
 from ydsz.infra.agents.memory.backend import memory_backend_from_agent_config
 from ydsz.infra.agents.memory.settings import (
     _HARNESS_AGENT_CONFIG_FIELDS,
@@ -32,6 +38,7 @@ from ydsz.infra.agents.memory.settings import (
     _memory_namespace,
 )
 from ydsz.infra.agents.memory.slim import MemorySlimCoordinator
+from ydsz.infra.agents.memory_shared_access import shared_memory_tools
 from ydsz.infra.agents.providers import ProviderStore, sync_providers_to_harness
 from ydsz.infra.agents.providers.health import (
     ModelHealthRegistry,
@@ -52,6 +59,14 @@ from ydsz.infra.agents.settings.media_generation import (
     MediaGenerationSettings,
     MediaGenerationSettingsStore,
     MediaProviderUpdate,
+)
+from ydsz.infra.agents.settings.memory_defaults import (
+    GlobalMemoryDefaults,
+    infer_aux_model_mode,
+    infer_extract_rules_mode,
+    load_global_memory_defaults,
+    resolve_effective_memory_defaults,
+    save_global_memory_defaults,
 )
 from ydsz.infra.agents.settings.profile import (
     dump_id_list,
@@ -153,12 +168,42 @@ def _model_retry_on_failure(
     return model_retry_failure_prompt(exc, "en")
 
 
+# ACP host shims: overlap-safe permission queue, stable tool titles, and
+# native-looking file-edit cards for managed runner streams.
+install_acp_permission_queue()
+install_acp_tool_titles()
+install_acp_file_edits()
+
 # Bounded parallelism for awaited provider/active-model reload batches.
 _PROVIDER_RELOAD_CONCURRENCY = 6
 # One hung remote backend must not block ``ydsz-worker run`` from serving HTTP.
 _AGENT_BOOT_START_TIMEOUT = 60.0
 
 _AGENT_STATES_NEEDING_MODEL_RELOAD = frozenset({"failed", "created"})
+
+
+def _canonicalize_model_ref_for_grants(repos: Any, model_ref: str | None) -> str | None:
+    """Normalize provider prefix casing against stored ProviderRow.name when exact lookup misses."""
+    ref = (model_ref or "").strip()
+    if not ref or "/" not in ref:
+        return ref or None
+    provider_name, _, model_id = ref.partition("/")
+    provider_repo = getattr(repos, "provider_repo", None)
+    if provider_repo is None:
+        return ref
+    get_by_name = getattr(provider_repo, "get_by_name", None)
+    if callable(get_by_name) and get_by_name(provider_name) is not None:
+        return ref
+    list_all = getattr(provider_repo, "list_all", None)
+    if callable(list_all):
+        rows = list_all()
+        if isinstance(rows, list):
+            lowered = provider_name.lower()
+            for row in rows:
+                rname = getattr(row, "name", None)
+                if isinstance(rname, str) and rname.lower() == lowered:
+                    return f"{rname}/{model_id}"
+    return ref
 
 
 def skills_disabled_set(cfg: dict[str, Any]) -> set[str]:
@@ -538,22 +583,35 @@ class AgentManager:
                 seed_workspace_dir_on_create,
             )
             from ydsz.infra.users.resource_policy import (
+                apply_default_backend_type,
                 assert_agent_quota_available,
                 raise_if_backend_outside_user_root,
+                raise_if_backend_types_disallowed,
             )
 
+            def _named_kind(name: str) -> str | None:
+                backend_row = self._repos.storage_backend_repo.get_by_name(name)
+                return getattr(backend_row, "kind", None) if backend_row is not None else None
+
             if spec.user_id is not None:
-                kind = spec.kind if spec.kind in {"expert", "team"} else "expert"
+                kind = spec.kind if spec.kind in {"expert", "team", "managed"} else "expert"
                 if kind == "expert":
                     assert_agent_quota_available(
                         self._repos.user_policy_repo,
                         self._repos.agent_repo,
                         spec.user_id,
                     )
+                    apply_default_backend_type(self._repos.user_policy_repo, spec.user_id, config)
                 raise_if_backend_outside_user_root(
                     self._repos.user_policy_repo,
                     spec.user_id,
                     config.get("backend"),
+                )
+                raise_if_backend_types_disallowed(
+                    self._repos.user_policy_repo,
+                    spec.user_id,
+                    config.get("backend"),
+                    named_kind=_named_kind,
                 )
 
             # Create-time: user-assigned workspace_dir wins; otherwise default+encode.
@@ -620,7 +678,7 @@ class AgentManager:
                 ),
                 knowledge_base_ids=knowledge_ids_json,
                 mcp_servers=mcp_servers_json,
-                kind=spec.kind if spec.kind in {"expert", "team"} else "expert",
+                kind=spec.kind if spec.kind in {"expert", "team", "managed"} else "expert",
             )
             row = self._repos.agent_repo.get(agent_id)
             assert row is not None
@@ -1724,9 +1782,15 @@ class AgentManager:
             req = self._prepare_stream_request(agent_id, request)
             if recovery is not None:
                 recovery["recursion_limit"] = req.get("recursion_limit") or 9999
+            await attach_managed_turn(self, agent_id, req)
+            from ydsz.infra.agents.teams.file_target import (  # noqa: PLC0415
+                bind_turn_file_target,
+            )
+
             with (
                 hitl_thread_scope(thread_id_from_request(req)),
                 turn_model_scope(self._stream_model_label(agent_id, req, thread_id)),
+                bind_turn_file_target(req),
             ):
                 options = (
                     self._chat_recovery(agent_id, req, recovery) if recovery is not None else {}
@@ -1745,9 +1809,15 @@ class AgentManager:
             self._apply_pending_bootstrap_graph_refresh(agent_id)
             req = self._prepare_stream_request(agent_id, request)
             thread_id = str(req.get("thread_id") or thread_id_from_request(req) or "")
+            await attach_managed_turn(self, agent_id, req)
+            from ydsz.infra.agents.teams.file_target import (  # noqa: PLC0415
+                bind_turn_file_target,
+            )
+
             with (
                 hitl_thread_scope(thread_id_from_request(req)),
                 turn_model_scope(self._stream_model_label(agent_id, req, thread_id)),
+                bind_turn_file_target(req),
             ):
                 result = await self._harness_manager.call(agent_id, cast(Any, req))
             self._apply_pending_bootstrap_graph_refresh(agent_id)
@@ -1806,13 +1876,37 @@ class AgentManager:
                 return ref
         return self._providers.resolve_first_model_ref()
 
-    def resolve_fallback_model_ref(self) -> str | None:
+    def _user_is_admin(self, user_id: int) -> bool:
+        row = self._repos.user_repo.get(user_id)
+        return row is not None and str(getattr(row, "role", "")) == "admin"
+
+    def model_ref_allowed_for_user(self, user_id: int, ref: str) -> bool:
+        """Whether *user_id* may use *ref* under the group model-grant layer."""
+        from ydsz.infra.users.groups import model_ref_allowed
+
+        if user_id <= 0:
+            return False
+        canonical = _canonicalize_model_ref_for_grants(self._repos, ref)
+        return model_ref_allowed(
+            self._repos,
+            user_id=user_id,
+            is_admin=self._user_is_admin(user_id),
+            model_ref=canonical,
+        )
+
+    def resolve_fallback_model_ref(self, *, user_id: int | None = None) -> str | None:
         """Return the first healthy model for an automatic route."""
+
+        def _allowed(ref: str) -> bool:
+            if user_id is None:
+                return True
+            return self.model_ref_allowed_for_user(user_id, ref)
+
         configured = self._resolve_configured_fallback_model_ref()
-        if configured and self._model_health.is_routable(configured):
+        if configured and self._model_health.is_routable(configured) and _allowed(configured):
             return configured
         for candidate in self._providers.list_auto_route_candidates(needs_multimodal=False):
-            if self._model_health.is_routable(candidate.ref):
+            if self._model_health.is_routable(candidate.ref) and _allowed(candidate.ref):
                 return candidate.ref
         return None
 
@@ -1853,6 +1947,87 @@ class AgentManager:
         cfg = self.get_config(row.agent_id)
         return self._providers.resolve_explicit_default_model(row, cfg) is None
 
+    def get_global_memory_defaults(self) -> GlobalMemoryDefaults:
+        """Return the process-wide default memory extraction settings."""
+        return load_global_memory_defaults(self._repos.settings_repo)
+
+    async def save_global_memory_defaults(
+        self,
+        defaults: GlobalMemoryDefaults,
+    ) -> tuple[GlobalMemoryDefaults, list[str]]:
+        """Persist global memory defaults and reload all inheriting enabled agents."""
+        before = self.get_global_memory_defaults()
+        saved = save_global_memory_defaults(self._repos.settings_repo, defaults)
+        affected = await self.on_global_memory_defaults_changed(
+            aux_model_changed=before.aux_model != saved.aux_model,
+            rules_changed=(
+                before.extract_keep_rules != saved.extract_keep_rules
+                or before.extract_skip_rules != saved.extract_skip_rules
+            ),
+        )
+        return saved, affected
+
+    async def on_global_memory_defaults_changed(
+        self,
+        *,
+        aux_model_changed: bool,
+        rules_changed: bool,
+    ) -> list[str]:
+        """Return affected enabled agents, refreshing active runtimes when available."""
+        if not aux_model_changed and not rules_changed:
+            return []
+        rows = self._repos.agent_repo.list_all(include_disabled=False)
+        impact: list[str] = []
+        for row in rows:
+            cfg = parse_config_json(row.config_json)
+            raw_mem = cfg.get("memory")
+            mem = raw_mem if isinstance(raw_mem, dict) else {}
+            if mem.get("memory_enabled") is False:
+                continue
+            inherits_model = aux_model_changed and infer_aux_model_mode(mem) == "inherit"
+            inherits_rules = rules_changed and infer_extract_rules_mode(mem) == "inherit"
+            if inherits_model or inherits_rules:
+                impact.append(row.agent_id)
+        if self._harness_manager is not None and impact:
+            stopped = {row.agent_id for row in rows if row.last_state == "stopped"}
+            await self._reload_agents([aid for aid in impact if aid not in stopped])
+        return impact
+
+    def _memory_aux_provider_impact_ids(
+        self,
+        *,
+        provider_name: str,
+        rows: list[AgentRow],
+    ) -> set[str]:
+        """Agents whose effective or live memory aux model references *provider_name*."""
+        prefix = f"{provider_name}/"
+        global_defaults = self.get_global_memory_defaults()
+        impact: set[str] = set()
+        memory_enabled_ids: set[str] = set()
+        for row in rows:
+            cfg = parse_config_json(row.config_json)
+            raw_mem = cfg.get("memory")
+            mem = raw_mem if isinstance(raw_mem, dict) else {}
+            if mem.get("memory_enabled") is False:
+                continue
+            memory_enabled_ids.add(row.agent_id)
+            effective = resolve_effective_memory_defaults(mem, global_defaults)
+            if effective.effective_aux_model and effective.effective_aux_model.startswith(prefix):
+                impact.add(row.agent_id)
+        if self._harness_manager is not None:
+            for entry in self._harness_manager.list_agents():
+                aid = getattr(entry, "agent_id", None)
+                if not isinstance(aid, str) or aid not in memory_enabled_ids:
+                    continue
+                built_cfg = getattr(entry, "config", None)
+                if getattr(built_cfg, "memory_enabled", True) is False:
+                    continue
+                for field_name in ("memory_aux_light_model", "memory_aux_heavy_model"):
+                    ref = getattr(built_cfg, field_name, None)
+                    if isinstance(ref, str) and ref.startswith(prefix):
+                        impact.add(aid)
+        return impact
+
     def _provider_reload_impact_ids(
         self,
         *,
@@ -1882,6 +2057,12 @@ class AgentManager:
                 aid = ref.get("agent_id")
                 if isinstance(aid, str) and aid in enabled_ids:
                     impact.add(aid)
+            impact.update(
+                self._memory_aux_provider_impact_ids(
+                    provider_name=provider_name,
+                    rows=rows,
+                )
+            )
 
         return sorted(impact)
 
@@ -2098,6 +2279,7 @@ class AgentManager:
         *,
         apply_defaults: bool | None = None,
         extra_defaults: list[str] | None = None,
+        agent_owner_id: int | None = None,
     ) -> list[str] | None:
         """Resolve turn MCP servers vs default_open plus optional expert defaults."""
         return self._connector_svc.merge_turn_mcp_servers(
@@ -2105,6 +2287,7 @@ class AgentManager:
             explicit,
             apply_defaults=apply_defaults,
             extra_defaults=extra_defaults,
+            agent_owner_id=agent_owner_id,
         )
 
     def default_mcp_servers(self, agent_id: str) -> list[str]:
@@ -3794,16 +3977,19 @@ class AgentManager:
         merged_tools.extend(knowledge_tools)
         merged_tools.extend(mobile_tools)
         merged_tools.extend(plugin_tools)
+        merged_tools.extend(
+            shared_memory_tools(row, self._repos.secret_repo, self._repos.agent_repo.get)
+        )
         # agent_list / ask_agent: PeerAgentMiddleware (team_enabled=True), not config.tools.
 
         # -- ACP runners -------------------------------------------------------
         acp_section = cfg.get("acp")
         acp_raw: dict[str, Any] = acp_section if isinstance(acp_section, dict) else {}
-        from ydsz_harness.acp.models import ACPConfig
+        from ydsz.infra.agents.settings.acp import runtime_acp_config
 
         if team_host:
             acp_raw = {}
-            acp_config = ACPConfig.from_dict({"runners": {}})
+            acp_config = runtime_acp_config({})
         else:
             acp_user_id = row.user_id
             if acp_user_id is None:
@@ -3811,7 +3997,7 @@ class AgentManager:
             runners_dict = (
                 self._acp_settings.load_runners(acp_user_id) if acp_user_id is not None else {}
             )
-            acp_config = ACPConfig.from_dict({"runners": runners_dict})
+            acp_config = runtime_acp_config(runners_dict)
 
         # -- prompt + memory bootstrap -----------------------------------------
         system_prompt = row.system_prompt
@@ -3940,7 +4126,12 @@ class AgentManager:
             default_timezone=self._config.default_timezone,
             media_generation=self._media_generation.harness_config(),
             **harness_fields,
-            **_memory_extract_settings(cfg, is_ref_usable=self._providers.is_model_ref_usable),
+            **_memory_extract_settings(
+                cfg,
+                is_ref_usable=self._providers.is_model_ref_usable,
+                reasoning_for_ref=self._providers.get_model_reasoning_capability,
+                global_defaults=self.get_global_memory_defaults(),
+            ),
             **memory_backend_from_agent_config(
                 cfg, ydsz_config=self._config, workspace_dir=workspace_dir
             ),

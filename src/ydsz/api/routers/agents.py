@@ -203,6 +203,16 @@ def _row_dict(
             payload["member_ids"] = []
     if bootstrap_pending is not None:
         payload["bootstrap_pending"] = bootstrap_pending
+    if server is not None:
+        from ydsz.infra.cron.script_policy import can_agent_run_cron_script  # noqa: PLC0415
+
+        repos = getattr(getattr(server, "services", None), "repos", None)
+        if repos is not None:
+            payload["script_cron_supported"] = can_agent_run_cron_script(
+                repos,
+                row=row,
+                user_id=viewer_user_id,
+            )
     return payload
 
 
@@ -230,8 +240,21 @@ async def list_agents(
 
     assert server.app_runtime is not None
     registry = server.app_runtime.agent_registry
+    from ydsz.infra.users.groups import RESOURCE_EXPERT, GroupAccess  # noqa: PLC0415
+
+    access = GroupAccess(server.services.repos)
+
+    def _visible(row: Any) -> bool:
+        return access.allows(
+            user_id=user.id,
+            is_admin=bool(getattr(user, "is_admin", False)),
+            resource_type=RESOURCE_EXPERT,
+            resource_key=row.agent_id,
+            is_owner=row.user_id is not None and row.user_id == user.id,
+        )
+
     if scope == "all":
-        rows = registry.list_rows()
+        rows = [row for row in registry.list_rows() if _visible(row)]
         user_ids = [r.user_id for r in rows if r.user_id is not None]
         # Batch lookup — one query instead of N (one per distinct owner).
         owners = server.services.user_repo.mget(list(set(user_ids)))
@@ -249,7 +272,13 @@ async def list_agents(
         return _attach_unread_counts(server, user.id, payloads)
 
     owned = registry.list_agents(user.id)
-    shared = server.services.agent_repo.list_shared(exclude_user_id=user.id)
+    shared = [
+        row
+        for row in server.services.agent_repo.list_shared(
+            exclude_user_id=user.id, viewer_user_id=user.id
+        )
+        if _visible(row)
+    ]
     rows = list({row.agent_id: row for row in [*shared, *owned]}.values())
     # Batch lookup — one query instead of N.
     shared_user_ids = list({row.user_id for row in shared if row.user_id is not None})
@@ -357,7 +386,16 @@ async def get_agent(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise YdszError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    assert_agent_access_row(row, user)
+    assert_agent_access_row(row, user, repos=server.services.repos if server.services else None)
+    from ydsz.infra.users.groups import RESOURCE_EXPERT, GroupAccess  # noqa: PLC0415
+
+    GroupAccess(server.services.repos).assert_allowed(
+        user_id=user.id,
+        is_admin=bool(getattr(user, "is_admin", False)),
+        resource_type=RESOURCE_EXPERT,
+        resource_key=agent_id,
+        is_owner=row.user_id is not None and row.user_id == user.id,
+    )
     return _row_dict(
         row,
         viewer_user_id=user.id,

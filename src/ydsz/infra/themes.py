@@ -193,9 +193,7 @@ def parse_theme_dir(
     if min_ydsz_version and not is_ydsz_version_compatible(
         min_ydsz_version, current_version=current_version
     ):
-        raise ValueError(
-            f"theme requires Ydsz >= {min_ydsz_version} (current: {current_version})"
-        )
+        raise ValueError(f"theme requires Ydsz >= {min_ydsz_version} (current: {current_version})")
 
     entry_dir = _resolve_entry_dir(theme_dir, entry)
     manifest = ThemeManifest(

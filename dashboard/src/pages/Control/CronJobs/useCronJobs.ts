@@ -2,9 +2,16 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import type { Dayjs } from "dayjs";
 import { useTranslation } from "react-i18next";
 import { ydszCronApi } from "../../../api/modules/cronjob";
+import { ydszThreadsApi } from "../../../api/modules/ydszThreads";
 import { useAgent } from "../../../context/AgentContext";
 import type { CronJobSpecOutput, YdszCronRow } from "../../../api/types";
-import { channelFromSessionKey } from "./cronDisplay";
+import {
+  LATEST_SESSION_TARGET,
+  THREAD_TARGET_PREFIX,
+  channelFromSessionKey,
+  cronDisplayChannel,
+  pinnedThreadId,
+} from "./cronDisplay";
 import { presetToCron, cronToPreset } from "./components/constants";
 import {
   isOnceTrigger,
@@ -20,7 +27,7 @@ import {
 
 type CronJob = CronJobSpecOutput;
 
-/** Ydsz Worker-aligned form values for create / edit drawer. */
+/** Octop-aligned form values for create / edit drawer. */
 export interface CronJobFormValues {
   id?: string;
   name: string;
@@ -36,11 +43,19 @@ export interface CronJobFormValues {
   run_at?: string | Dayjs;
   _preset?: string;
   prompt: string;
-  task_type: "text" | "agent";
+  task_type: "text" | "agent" | "script";
+  allow_all: boolean;
+  script_lang?: "python" | "bash" | "powershell";
+  script_source?: "inline" | "file";
+  script_path?: string;
   model?: string;
   fresh_thread: boolean;
+  /** ``latest`` or a historical thread id. Ignored while ``fresh_thread`` is on. */
+  session_target?: string;
+  /** Preserved channel key when the choice is "latest". */
   session_key?: string | null;
   mcp_servers?: string[];
+  knowledge_base_ids?: string[];
 }
 
 function promptLabel(prompt: string, id: string): string {
@@ -49,9 +64,13 @@ function promptLabel(prompt: string, id: string): string {
   return text.length > 40 ? `${text.slice(0, 40)}…` : text;
 }
 
-function fromYdszCron(row: YdszCronRow, timezone: string): CronJob {
+function fromOctop(
+  row: YdszCronRow,
+  timezone: string,
+  threadChannels?: ReadonlyMap<string, string>,
+): CronJob {
   const cron = scheduleFieldFromTrigger(row.trigger);
-  const channel = channelFromSessionKey(row.session_key);
+  const channel = cronDisplayChannel(row.session_key, threadChannels);
 
   return {
     id: row.id,
@@ -62,7 +81,10 @@ function fromYdszCron(row: YdszCronRow, timezone: string): CronJob {
       cron,
       timezone,
     },
-    task_type: row.task_type === "text" ? "text" : "agent",
+    task_type:
+      row.task_type === "text" || row.task_type === "script"
+        ? row.task_type
+        : "agent",
     model: row.model ?? undefined,
     request: {
       input: [
@@ -87,7 +109,12 @@ function fromYdszCron(row: YdszCronRow, timezone: string): CronJob {
       ydsz_session_key: row.session_key,
       ydsz_model: row.model,
       ydsz_task_type: row.task_type,
+      ydsz_allow_all: Boolean(row.allow_all),
+      ydsz_script_lang: row.script_lang,
+      ydsz_script_source: row.script_source,
+      ydsz_script_path: row.script_path,
       ydsz_mcp_servers: row.mcp_servers ?? [],
+      ydsz_knowledge_base_ids: row.knowledge_base_ids ?? [],
       ydsz_last_run_at: row.last_run_at,
       ydsz_last_status: row.last_status,
       ydsz_last_error: row.last_error,
@@ -125,16 +152,37 @@ export function jobToFormValues(
     },
     run_at: once ? onceRunAtFromTrigger(rawTrigger) : undefined,
     prompt,
-    task_type: job.task_type === "text" ? "text" : "agent",
+    task_type:
+      job.task_type === "text" || job.task_type === "script"
+        ? job.task_type
+        : "agent",
+    allow_all: Boolean(meta.ydsz_allow_all),
+    script_lang:
+      meta.ydsz_script_lang === "bash" ||
+      meta.ydsz_script_lang === "powershell"
+        ? meta.ydsz_script_lang
+        : "python",
+    script_source: meta.ydsz_script_source === "file" ? "file" : "inline",
+    script_path:
+      typeof meta.ydsz_script_path === "string" ? meta.ydsz_script_path : "",
     model: defaultModelToForm(
       job.model ??
         (typeof meta.ydsz_model === "string" ? meta.ydsz_model : undefined),
     ),
     fresh_thread: Boolean(meta.ydsz_fresh_thread),
+    session_target: sessionTargetFromKey(
+      typeof meta.ydsz_session_key === "string" ? meta.ydsz_session_key : "",
+    ),
     session_key:
-      typeof meta.ydsz_session_key === "string" ? meta.ydsz_session_key : null,
+      typeof meta.ydsz_session_key === "string" &&
+      !pinnedThreadId(meta.ydsz_session_key)
+        ? meta.ydsz_session_key
+        : null,
     mcp_servers: Array.isArray(meta.ydsz_mcp_servers)
       ? (meta.ydsz_mcp_servers as string[])
+      : [],
+    knowledge_base_ids: Array.isArray(meta.ydsz_knowledge_base_ids)
+      ? (meta.ydsz_knowledge_base_ids as string[])
       : [],
     _scheduleMode: once
       ? "once"
@@ -172,23 +220,57 @@ function resolveCronExpression(values: CronJobFormValues): string {
   return /^(cron|interval|date|agently):/.test(cron) ? cron : `cron:${cron}`;
 }
 
-function toYdszCreateBody(values: CronJobFormValues) {
+function sessionTargetFromKey(sessionKey: string): string {
+  return pinnedThreadId(sessionKey) || LATEST_SESSION_TARGET;
+}
+
+/** Channel key, ``latest``, or ``thread:{id}``. Fresh runs drop a history pin. */
+function sessionKeyFromForm(values: CronJobFormValues): string | null {
+  const kept =
+    typeof values.session_key === "string" &&
+    values.session_key &&
+    !values.session_key.startsWith(THREAD_TARGET_PREFIX)
+      ? values.session_key
+      : "";
+  if (values.fresh_thread) {
+    return kept || LATEST_SESSION_TARGET;
+  }
+  const target = values.session_target || LATEST_SESSION_TARGET;
+  if (target === LATEST_SESSION_TARGET) {
+    return kept || LATEST_SESSION_TARGET;
+  }
+  return `${THREAD_TARGET_PREFIX}${target}`;
+}
+
+export function toOctopCreateBody(values: CronJobFormValues) {
+  const scriptFile =
+    values.task_type === "script" && values.script_source === "file";
+  const scriptPath = (values.script_path || "").trim();
   return {
     name: (values.name || "").trim(),
     trigger: resolveCronExpression(values),
-    prompt: values.prompt.trim(),
+    prompt: scriptFile ? scriptPath : values.prompt.trim(),
     task_type: values.task_type,
-    session_key: values.fresh_thread ? null : values.session_key || null,
+    session_key: sessionKeyFromForm(values),
     fresh_thread: Boolean(values.fresh_thread),
     enabled: Boolean(values.enabled),
-    model: defaultModelFromForm(values.model),
-    mcp_servers: values.mcp_servers ?? [],
+    model:
+      values.task_type === "script" ? null : defaultModelFromForm(values.model),
+    mcp_servers: values.task_type === "script" ? [] : values.mcp_servers ?? [],
+    knowledge_base_ids:
+      values.task_type === "script" ? [] : values.knowledge_base_ids ?? [],
+    allow_all: values.task_type === "agent" && Boolean(values.allow_all),
+    script_lang:
+      values.task_type === "script" ? values.script_lang || "python" : null,
+    script_source:
+      values.task_type === "script" ? values.script_source || "inline" : null,
+    script_path: scriptFile ? scriptPath : null,
   };
 }
 
-function toYdszPatchBody(values: CronJobFormValues) {
+function toOctopPatchBody(values: CronJobFormValues) {
   return {
-    ...toYdszCreateBody(values),
+    ...toOctopCreateBody(values),
     enabled: Boolean(values.enabled),
   };
 }
@@ -219,6 +301,32 @@ export function useCronJobs() {
   jobsOwnerRef.current = jobsOwnerId;
   /** Per-agent list cache — instant paint when hopping back to an expert. */
   const jobsCacheRef = useRef(new Map<string, CronJob[]>());
+  const threadChannelsRef = useRef(new Map<string, string>());
+
+  const resolveThreadChannels = useCallback(
+    async (agentId: string, sessionKeys: string[]) => {
+      const missing = sessionKeys.some((key) => {
+        const threadId = pinnedThreadId(key);
+        return Boolean(threadId) && !threadChannelsRef.current.has(threadId);
+      });
+      if (!missing) return threadChannelsRef.current;
+      try {
+        const threads = await ydszThreadsApi.list(agentId, 200);
+        const next = new Map(threadChannelsRef.current);
+        for (const thread of threads) {
+          const channel =
+            thread.channel_type ||
+            channelFromSessionKey(thread.session_key || "");
+          if (thread.thread_id && channel) next.set(thread.thread_id, channel);
+        }
+        threadChannelsRef.current = next;
+      } catch (error) {
+        console.error("Failed to resolve task thread channels", error);
+      }
+      return threadChannelsRef.current;
+    },
+    [],
+  );
 
   const writeJobs = useCallback((agentId: string, next: CronJob[]) => {
     jobsCacheRef.current.set(agentId, next);
@@ -326,8 +434,13 @@ export function useCronJobs() {
       try {
         const data = await ydszCronApi.list(agentId);
         if (gen !== fetchGenRef.current) return;
+        const channels = await resolveThreadChannels(
+          agentId,
+          (data || []).map((row) => row.session_key),
+        );
+        if (gen !== fetchGenRef.current) return;
         const mapped = (data || []).map((row) =>
-          fromYdszCron(row, timezoneRef.current),
+          fromOctop(row, timezoneRef.current, channels),
         );
         writeJobs(agentId, mapped);
       } catch (error) {
@@ -346,7 +459,7 @@ export function useCronJobs() {
         }
       }
     },
-    [t, writeJobs],
+    [resolveThreadChannels, t, writeJobs],
   );
 
   // Expert switch: paint cache immediately, revalidate in background.
@@ -359,9 +472,12 @@ export function useCronJobs() {
     try {
       const created = await ydszCronApi.create(
         activeAgentId,
-        toYdszCreateBody(values),
+        toOctopCreateBody(values),
       );
-      const row = fromYdszCron(created, cronTimezone);
+      const channels = await resolveThreadChannels(activeAgentId, [
+        created.session_key,
+      ]);
+      const row = fromOctop(created, cronTimezone, channels);
       patchJobs(activeAgentId, (prev) => [row, ...prev]);
       if (values.enabled && !row.enabled && isOnceTrigger(row.schedule?.cron)) {
         message.warning(t("cronJobs.oneShotEnableBlocked"));
@@ -379,7 +495,7 @@ export function useCronJobs() {
   const updateJob = async (jobId: string, values: CronJobFormValues) => {
     if (!activeAgentId) return false;
     const original = jobs.find((j) => j.id === jobId);
-    const body = toYdszPatchBody(values);
+    const body = toOctopPatchBody(values);
     const optimistic = {
       ...original,
       name: (values.name || "").trim(),
@@ -400,6 +516,10 @@ export function useCronJobs() {
         ydsz_fresh_thread: values.fresh_thread,
         ydsz_session_key: values.session_key,
         ydsz_model: values.model,
+        ydsz_allow_all: values.task_type === "agent" && values.allow_all,
+        ydsz_script_lang: values.script_lang,
+        ydsz_script_source: values.script_source,
+        ydsz_script_path: values.script_path,
       },
     } as CronJob;
     patchJobs(activeAgentId, (prev) =>
@@ -408,7 +528,10 @@ export function useCronJobs() {
 
     try {
       const updated = await ydszCronApi.patch(activeAgentId, jobId, body);
-      const row = fromYdszCron(updated, cronTimezone);
+      const channels = await resolveThreadChannels(activeAgentId, [
+        updated.session_key,
+      ]);
+      const row = fromOctop(updated, cronTimezone, channels);
       patchJobs(activeAgentId, (prev) =>
         prev.map((j) => (j.id === jobId ? row : j)),
       );
@@ -461,7 +584,10 @@ export function useCronJobs() {
       const returned = await ydszCronApi.patch(activeAgentId, job.id, {
         enabled: nextEnabled,
       });
-      const row = fromYdszCron(returned, cronTimezone);
+      const channels = await resolveThreadChannels(activeAgentId, [
+        returned.session_key,
+      ]);
+      const row = fromOctop(returned, cronTimezone, channels);
       patchJobs(activeAgentId, (prev) =>
         prev.map((j) => (j.id === job.id ? row : j)),
       );

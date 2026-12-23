@@ -11,6 +11,13 @@ from dataclasses import fields
 from typing import Any
 
 from ydsz_harness import HarnessAgentConfig
+from ydsz_memory import MemoryService
+
+from ydsz.infra.agents.providers.reasoning import reasoning_request_parameters
+from ydsz.infra.agents.settings.memory_defaults import (
+    GlobalMemoryDefaults,
+    resolve_effective_memory_defaults,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,25 +33,24 @@ def _memory_namespace(agent_id: str) -> str:
 
 
 def _memory_aux_model_settings(
-    mem: dict[str, Any],
+    effective_aux_model: str | None,
     supported_fields: frozenset[str],
     is_ref_usable: Callable[[str], bool] | None,
 ) -> dict[str, Any]:
-    """Map the ``memory.aux_model`` ref onto both harness extraction tiers.
+    """Map the effective ``aux_model`` ref onto both harness extraction tiers.
 
     A stale ref (provider deleted / model disabled since it was saved) is
     dropped with a warning so extraction falls back to the default model
     instead of failing at call time.
     """
-    aux_model = mem.get("aux_model")
     if (
-        not isinstance(aux_model, str)
-        or not aux_model.strip()
+        not isinstance(effective_aux_model, str)
+        or not effective_aux_model.strip()
         or "memory_aux_light_model" not in supported_fields
         or "memory_aux_heavy_model" not in supported_fields
     ):
         return {}
-    ref = aux_model.strip()
+    ref = effective_aux_model.strip()
     if is_ref_usable is not None and not is_ref_usable(ref):
         logger.warning(
             "memory aux_model %r no longer usable; falling back to the default model",
@@ -55,9 +61,17 @@ def _memory_aux_model_settings(
     return {"memory_aux_light_model": ref, "memory_aux_heavy_model": ref}
 
 
+def _supports_memory_extract_rules(supported_fields: frozenset[str]) -> bool:
+    return {"memory_extract_keep_rules", "memory_extract_skip_rules"} <= supported_fields and bool(
+        getattr(MemoryService, "supports_extraction_rules", False)
+    )
+
+
 def memory_extract_supported_options() -> list[str]:
     """Call options supported by the installed harness, for the settings UI."""
     fields = {
+        "memory_capture_enabled": "memory_capture_enabled",
+        "memory_recall_inject_enabled": "memory_recall_inject_enabled",
         "extract_max_tokens": "memory_extract_max_tokens",
         "extract_light_timeout_s": "memory_aux_light_timeout_s",
         "extract_heavy_timeout_s": "memory_aux_heavy_timeout_s",
@@ -66,7 +80,10 @@ def memory_extract_supported_options() -> list[str]:
         "extract_max_retries": "memory_aux_max_retries",
         "extract_retry_backoff_s": "memory_aux_retry_backoff_s",
     }
-    return [key for key, field in fields.items() if field in _HARNESS_AGENT_CONFIG_FIELDS]
+    supported = [key for key, field in fields.items() if field in _HARNESS_AGENT_CONFIG_FIELDS]
+    if _supports_memory_extract_rules(_HARNESS_AGENT_CONFIG_FIELDS):
+        supported.append("extract_rules")
+    return supported
 
 
 def _memory_extract_settings(
@@ -74,20 +91,46 @@ def _memory_extract_settings(
     *,
     supported_fields: frozenset[str] = _HARNESS_AGENT_CONFIG_FIELDS,
     is_ref_usable: Callable[[str], bool] | None = None,
+    reasoning_for_ref: Callable[[str], dict[str, Any] | None] | None = None,
+    global_defaults: GlobalMemoryDefaults | None = None,
 ) -> dict[str, Any]:
     """Extract the ``memory`` config section into HarnessAgentConfig kwargs.
 
     Mirrors the shape written by the dashboard's ``PUT .../memory/extract-config``
-    endpoint. Only recognized keys are forwarded; anything missing falls through
-    to HarnessAgentConfig's own defaults, so an agent with no ``memory`` section
-    behaves exactly as before.
+    endpoint, overlaid onto *global_defaults* for inherited fields. Only
+    recognized keys are forwarded; anything missing falls through to
+    HarnessAgentConfig's own defaults, so an agent with no ``memory`` section
+    and empty global defaults behaves exactly as before.
     """
-    mem = cfg.get("memory")
-    if not isinstance(mem, dict):
-        return {}
-    out: dict[str, Any] = _memory_aux_model_settings(mem, supported_fields, is_ref_usable)
-    if "memory_enabled" in supported_fields and isinstance(mem.get("memory_enabled"), bool):
-        out["memory_enabled"] = mem["memory_enabled"]
+    raw_mem = cfg.get("memory")
+    mem = raw_mem if isinstance(raw_mem, dict) else {}
+    effective = resolve_effective_memory_defaults(mem, global_defaults)
+    out: dict[str, Any] = _memory_aux_model_settings(
+        effective.effective_aux_model, supported_fields, is_ref_usable
+    )
+    ref = out.get("memory_aux_light_model")
+    if (
+        ref
+        and reasoning_for_ref is not None
+        and "memory_aux_extra_body" in supported_fields
+        and mem.get("extract_thinking", "auto") in ("auto", "off")
+    ):
+        capability = reasoning_for_ref(ref)
+        if capability and capability.get("toggle"):
+            # Models such as HY4 can spend the entire extraction budget on thinking.
+            options = reasoning_request_parameters(capability, mode="disabled", effort=None)
+            if provider_body := options.get("extra_body"):
+                out["memory_aux_extra_body"] = provider_body
+    if _supports_memory_extract_rules(supported_fields):
+        if effective.effective_keep_rules:
+            out["memory_extract_keep_rules"] = effective.effective_keep_rules
+        if effective.effective_skip_rules:
+            out["memory_extract_skip_rules"] = effective.effective_skip_rules
+    if not mem:
+        return out
+    for key in ("memory_enabled", "memory_capture_enabled", "memory_recall_inject_enabled"):
+        if key in supported_fields and isinstance(mem.get(key), bool):
+            out[key] = mem[key]
     if "memory_extract_on_session_end" in supported_fields and isinstance(
         mem.get("extract_on_session_end"), bool
     ):
@@ -147,15 +190,14 @@ def _memory_extract_settings(
         ):
             out[dst] = value
     extra_body = mem.get("extract_extra_body")
-    aux_model = mem.get("aux_model")
-    has_aux_override = isinstance(aux_model, str) and bool(aux_model.strip())
+    has_aux_override = bool(effective.effective_aux_model)
     if (
         "memory_aux_extra_body" in supported_fields
         and isinstance(extra_body, dict)
         and extra_body
         and (not has_aux_override or "memory_aux_light_model" in out)
     ):
-        out["memory_aux_extra_body"] = dict(extra_body)
+        out["memory_aux_extra_body"] = {**out.get("memory_aux_extra_body", {}), **extra_body}
 
     # ydsz-harness 0.9.5 predates the interval trigger fields. Keep
     # hot reload working against that release and approximate interval mode

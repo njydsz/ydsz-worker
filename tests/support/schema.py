@@ -12,4 +12,4 @@ Keep this in sync with the highest-numbered migration file in
 
 from __future__ import annotations
 
-EXPECTED_SCHEMA_VERSION = 22
+EXPECTED_SCHEMA_VERSION = 32

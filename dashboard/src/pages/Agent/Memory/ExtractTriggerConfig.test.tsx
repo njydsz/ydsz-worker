@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../../api/modules/memoryDashboard", () => ({
@@ -39,6 +39,18 @@ beforeEach(() => {
   providers.listResolvedModels.mockResolvedValue([]);
 });
 
+// Unmount and drain pending timers/passive effects (antd motion, the storage
+// poll) while jsdom still exists. Otherwise the last test's late unmount can
+// run after environment teardown and surface as an unhandled
+// "`document` global ... is not defined anymore" error that fails CI even
+// though every test passed.
+afterEach(async () => {
+  cleanup();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+});
+
 describe("<MemorySettings />", () => {
   it("loads the memory switch and distillation timing", async () => {
     api.getExtractConfig.mockResolvedValue(idleConfig);
@@ -70,7 +82,7 @@ describe("<MemorySettings />", () => {
     render(<MemorySettings agentId="ZYWZTD" />);
     await screen.findByText("存储记忆");
 
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await user.click(screen.getByRole("button", { name: "保存专家设置" }));
     await waitFor(() => {
       expect(api.putExtractConfig).toHaveBeenCalledWith("ZYWZTD", {
         memory_enabled: true,
@@ -78,7 +90,11 @@ describe("<MemorySettings />", () => {
         extract_trigger_mode: "idle",
         extract_idle_seconds: 300,
         extract_interval_seconds: 21600,
-        aux_model: "",
+        aux_model_mode: "inherit",
+        aux_model: null,
+        extract_rules_mode: "inherit",
+        extract_keep_rules: "",
+        extract_skip_rules: "",
         extract_max_tokens: 0,
         extract_light_timeout_s: 0,
         extract_heavy_timeout_s: 0,
@@ -90,10 +106,42 @@ describe("<MemorySettings />", () => {
     });
   });
 
-  it("saves a pinned extraction model", async () => {
+  it("clears the unsaved indicator on revert and only after a successful save", async () => {
     api.getExtractConfig.mockResolvedValue(idleConfig);
+    api.putExtractConfig
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ...idleConfig, memory_enabled: false });
+    const user = userEvent.setup();
+    render(<MemorySettings agentId="ZYWZTD" />);
+    const toggle = await screen.findByRole("switch", { name: "存储记忆" });
+    const dirty = () => screen.queryByText("有未保存的更改");
+    expect(dirty()).toBeNull();
+    await user.click(toggle);
+    expect(dirty()).toBeVisible();
+    await user.click(toggle);
+    expect(dirty()).toBeNull();
+    await user.click(toggle);
+    const save = screen.getByRole("button", { name: "保存专家设置" });
+    await user.click(save);
+    expect(dirty()).toBeVisible();
+    await user.click(save);
+    await waitFor(() => expect(dirty()).toBeNull());
+    expect(toggle).not.toBeChecked();
+  });
+
+  it("switches extraction model to custom and saves a pinned model", async () => {
+    api.getExtractConfig.mockResolvedValue({
+      ...idleConfig,
+      global_defaults: {
+        aux_model: "hai/global-light",
+        aux_model_usable: true,
+        extract_keep_rules: "保留稳定偏好",
+        extract_skip_rules: "跳过寒暄",
+      },
+    });
     api.putExtractConfig.mockResolvedValue({
       ...idleConfig,
+      aux_model_mode: "custom",
       aux_model: "hai/mini",
     });
     providers.listResolvedModels.mockResolvedValue([
@@ -102,14 +150,82 @@ describe("<MemorySettings />", () => {
     const user = userEvent.setup();
     render(<MemorySettings agentId="ZYWZTD" />);
     await screen.findByText("记忆提取模型");
+    expect(
+      screen.getByText(/当前继承全局：hai\/global-light/),
+    ).toBeInTheDocument();
 
+    // Switch extraction model to custom while leaving memory rules inherited.
+    const customButtons = screen.getAllByText("自定义");
+    await user.click(customButtons[0]);
     await user.click(screen.getByRole("combobox", { name: "记忆提取模型" }));
     await user.click(await screen.findByTitle("hai / Mini"));
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await user.click(screen.getByRole("button", { name: "保存专家设置" }));
     await waitFor(() =>
       expect(api.putExtractConfig).toHaveBeenCalledWith(
         "ZYWZTD",
-        expect.objectContaining({ aux_model: "hai/mini" }),
+        expect.objectContaining({
+          aux_model_mode: "custom",
+          aux_model: "hai/mini",
+          extract_rules_mode: "inherit",
+        }),
+      ),
+    );
+  });
+
+  it("prefills global rules when switching to custom and supports restoring inheritance", async () => {
+    api.getExtractConfig.mockResolvedValue({
+      ...idleConfig,
+      supported_call_options: ["extract_rules"],
+      global_defaults: {
+        aux_model: "hai/global-light",
+        aux_model_usable: true,
+        extract_keep_rules: "全局保留偏好",
+        extract_skip_rules: "全局跳过闲聊",
+      },
+    });
+    api.putExtractConfig.mockResolvedValue({
+      ...idleConfig,
+      extract_rules_mode: "custom",
+      extract_keep_rules: "全局保留偏好 + 领域记录",
+      extract_skip_rules: "全局跳过闲聊",
+    });
+    const user = userEvent.setup();
+    render(<MemorySettings agentId="ZYWZTD" />);
+    await screen.findByText("记忆规则");
+    expect(screen.getByText("全局保留偏好")).toBeInTheDocument();
+    expect(screen.getByText("全局跳过闲聊")).toBeInTheDocument();
+
+    const customButtons = screen.getAllByText("自定义");
+    await user.click(customButtons[1]);
+
+    const keepInput = screen.getByLabelText("值得保留为长期记忆的信息");
+    expect(keepInput).toHaveValue("全局保留偏好");
+    await user.type(keepInput, " + 领域记录");
+
+    await user.click(screen.getByRole("button", { name: "保存专家设置" }));
+    await waitFor(() =>
+      expect(api.putExtractConfig).toHaveBeenCalledWith(
+        "ZYWZTD",
+        expect.objectContaining({
+          aux_model_mode: "inherit",
+          extract_rules_mode: "custom",
+          extract_keep_rules: "全局保留偏好 + 领域记录",
+          extract_skip_rules: "全局跳过闲聊",
+        }),
+      ),
+    );
+
+    // Restore inheritance on rules.
+    await user.click(screen.getByRole("button", { name: "恢复继承全局" }));
+    await user.click(screen.getByRole("button", { name: "保存专家设置" }));
+    await waitFor(() =>
+      expect(api.putExtractConfig).toHaveBeenLastCalledWith(
+        "ZYWZTD",
+        expect.objectContaining({
+          extract_rules_mode: "inherit",
+          extract_keep_rules: "",
+          extract_skip_rules: "",
+        }),
       ),
     );
   });
@@ -128,7 +244,7 @@ describe("<MemorySettings />", () => {
 
     await screen.findByText("存储记忆");
     expect(screen.getAllByRole("spinbutton")[0]).toHaveValue("1");
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await user.click(screen.getByRole("button", { name: "保存专家设置" }));
     await waitFor(() =>
       expect(api.putExtractConfig).toHaveBeenCalledWith(
         "ZYWZTD",
@@ -163,7 +279,7 @@ describe("<MemorySettings />", () => {
       screen.getByText(/重试和模型回退可能延长总耗时/),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await user.click(screen.getByRole("button", { name: "保存专家设置" }));
     await waitFor(() =>
       expect(api.putExtractConfig).toHaveBeenCalledWith(
         "ZYWZTD",
@@ -208,7 +324,7 @@ describe("<MemorySettings />", () => {
     ).toHaveValue(JSON.stringify({ reasoning_effort: "low" }, null, 2));
     await user.click(screen.getByRole("combobox", { name: "提炼思考模式" }));
     await user.click(await screen.findByTitle("沿用模型默认"));
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await user.click(screen.getByRole("button", { name: "保存专家设置" }));
     await waitFor(() =>
       expect(api.putExtractConfig).toHaveBeenCalledWith(
         "ZYWZTD",
@@ -231,13 +347,13 @@ describe("<MemorySettings />", () => {
     await user.click(await screen.findByText("高级模型参数（JSON）"));
     const input = screen.getByRole("textbox", { name: "高级模型参数（JSON）" });
     await user.type(input, "null");
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await user.click(screen.getByRole("button", { name: "保存专家设置" }));
     expect(api.putExtractConfig).not.toHaveBeenCalled();
     expect(
       screen.getAllByText("模型扩展参数必须是有效的 JSON 对象").length,
     ).toBeGreaterThan(0);
     await user.clear(input);
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    await user.click(screen.getByRole("button", { name: "保存专家设置" }));
     await waitFor(() =>
       expect(api.putExtractConfig).toHaveBeenCalledWith(
         "ZYWZTD",
@@ -269,4 +385,22 @@ describe("<MemorySettings />", () => {
       screen.getByRole("spinbutton", { name: "单次提炼最多生成" }),
     ).toBeEnabled();
   });
+});
+
+it("updates inherited rules after a global save while retaining the expert draft", async () => {
+  api.getExtractConfig.mockResolvedValue(idleConfig);
+  const page = render(<MemorySettings agentId="ZYWZTD" />);
+  const toggle = await screen.findByRole("switch", { name: "存储记忆" });
+  await userEvent.click(toggle);
+  const savedDefaults = {
+    aux_model: "shared/model",
+    extract_keep_rules: "new inherited rule",
+    extract_skip_rules: "",
+  };
+  page.rerender(
+    <MemorySettings agentId="ZYWZTD" savedDefaults={savedDefaults} />,
+  );
+  expect(screen.getByText(/当前继承全局：shared\/model/)).toBeInTheDocument();
+  expect(screen.getByDisplayValue("new inherited rule")).toBeInTheDocument();
+  expect(toggle).not.toBeChecked();
 });

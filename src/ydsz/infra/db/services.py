@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from ydsz.config import YdszConfig
 from ydsz.infra.db.pool import DatabasePool
 from ydsz.infra.db.repos.agents import AgentRepo
 from ydsz.infra.db.repos.audit import AuditRepo
+from ydsz.infra.db.repos.auth_challenges import AuthChallengeRepo
 from ydsz.infra.db.repos.backends import BackendRepo
 from ydsz.infra.db.repos.bridge_connections import BridgeConnectionRepo
 from ydsz.infra.db.repos.care_push import CarePushRepo
@@ -15,11 +17,14 @@ from ydsz.infra.db.repos.channels import ChannelRepo
 from ydsz.infra.db.repos.connectors import ConnectorRepo
 from ydsz.infra.db.repos.control_files import ControlFileRepo
 from ydsz.infra.db.repos.cron import CronJobRepo
+from ydsz.infra.db.repos.cron_runs import CronRunRepo
 from ydsz.infra.db.repos.invites import InviteRepo
 from ydsz.infra.db.repos.knowledge import KnowledgeRepo
 from ydsz.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
+from ydsz.infra.db.repos.profile_avatars import ProfileAvatarRepo
 from ydsz.infra.db.repos.providers import ProviderRepo
 from ydsz.infra.db.repos.published_experts import PublishedExpertRepo
+from ydsz.infra.db.repos.resource_group_grants import ResourceGroupGrantRepo
 from ydsz.infra.db.repos.secrets import SecretRepo
 from ydsz.infra.db.repos.sessions import SessionRepo
 from ydsz.infra.db.repos.settings import SettingsRepo
@@ -30,7 +35,12 @@ from ydsz.infra.db.repos.thread_shares import ThreadShareRepo
 from ydsz.infra.db.repos.threads import ThreadRepo
 from ydsz.infra.db.repos.trajectory_events import TrajectoryEventRepo
 from ydsz.infra.db.repos.usage import UsageRepo
+from ydsz.infra.db.repos.user_group_members import UserGroupMemberRepo
+from ydsz.infra.db.repos.user_groups import UserGroupRepo
 from ydsz.infra.db.repos.user_policies import UserPolicyRepo
+from ydsz.infra.db.repos.user_recovery_codes import UserRecoveryCodeRepo
+from ydsz.infra.db.repos.user_totp import UserTotpRepo
+from ydsz.infra.db.repos.user_webauthn import UserWebauthnRepo
 from ydsz.infra.db.repos.users import UserRepo
 from ydsz.infra.db.repos.voice_providers import VoiceProviderRepo
 from ydsz.infra.utils.paths import PathLayout
@@ -67,6 +77,15 @@ class RepoBundle:
     proactive_care_config_repo: ProactiveCareConfigRepo
     sso_repo: SsoRepo
     control_file_repo: ControlFileRepo
+    cron_run_repo: CronRunRepo
+    profile_avatar_repo: ProfileAvatarRepo
+    user_totp_repo: UserTotpRepo
+    user_webauthn_repo: UserWebauthnRepo
+    user_recovery_code_repo: UserRecoveryCodeRepo
+    auth_challenge_repo: AuthChallengeRepo
+    user_group_repo: UserGroupRepo
+    user_group_member_repo: UserGroupMemberRepo
+    resource_group_grant_repo: ResourceGroupGrantRepo
 
     @classmethod
     def from_pool(cls, db: DatabasePool) -> RepoBundle:
@@ -99,6 +118,15 @@ class RepoBundle:
             proactive_care_config_repo=ProactiveCareConfigRepo(db),
             sso_repo=SsoRepo(db),
             control_file_repo=ControlFileRepo(db),
+            cron_run_repo=CronRunRepo(db),
+            profile_avatar_repo=ProfileAvatarRepo(db),
+            user_totp_repo=UserTotpRepo(db),
+            user_webauthn_repo=UserWebauthnRepo(db),
+            user_recovery_code_repo=UserRecoveryCodeRepo(db),
+            auth_challenge_repo=AuthChallengeRepo(db),
+            user_group_repo=UserGroupRepo(db),
+            user_group_member_repo=UserGroupMemberRepo(db),
+            resource_group_grant_repo=ResourceGroupGrantRepo(db),
         )
 
 
@@ -119,6 +147,43 @@ class SharedServices:
     @property
     def user_policy_repo(self) -> UserPolicyRepo:
         return self.repos.user_policy_repo
+
+    @property
+    def profile_avatar_repo(self) -> ProfileAvatarRepo:
+        return self.repos.profile_avatar_repo
+
+    def avatars(self, kind: str) -> Any:
+        from ydsz.infra.users.profile_avatar import AvatarNamespace  # noqa: PLC0415
+
+        return AvatarNamespace(self.paths.root / "avatars", kind)
+
+    @property
+    def user_totp_repo(self) -> UserTotpRepo:
+        return self.repos.user_totp_repo
+
+    @property
+    def user_webauthn_repo(self) -> UserWebauthnRepo:
+        return self.repos.user_webauthn_repo
+
+    @property
+    def user_recovery_code_repo(self) -> UserRecoveryCodeRepo:
+        return self.repos.user_recovery_code_repo
+
+    @property
+    def auth_challenge_repo(self) -> AuthChallengeRepo:
+        return self.repos.auth_challenge_repo
+
+    @property
+    def user_group_repo(self) -> UserGroupRepo:
+        return self.repos.user_group_repo
+
+    @property
+    def user_group_member_repo(self) -> UserGroupMemberRepo:
+        return self.repos.user_group_member_repo
+
+    @property
+    def resource_group_grant_repo(self) -> ResourceGroupGrantRepo:
+        return self.repos.resource_group_grant_repo
 
     @property
     def invite_repo(self) -> InviteRepo:

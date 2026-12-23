@@ -36,6 +36,15 @@ WORKSPACE_MANIFEST_PATH = f"{DEFAULT_SYSTEM_FILES_PATH}/{MANIFEST_FILENAME}"
 # Prefer system path; keep root ``manifest.json`` readable for pre-migration agents.
 _WORKSPACE_MANIFEST_READ_PATHS = (WORKSPACE_MANIFEST_PATH, MANIFEST_FILENAME)
 
+
+def workspace_manifest_rel(workspace: Any) -> str:
+    """Manifest path under the agent's system directory, or the default."""
+    prefix = str(getattr(workspace, "system_files_path", "") or "").strip().strip("/")
+    if prefix:
+        return f"{prefix}/{MANIFEST_FILENAME}"
+    return WORKSPACE_MANIFEST_PATH
+
+
 # Bundled illustrated portraits live in the dashboard public assets tree.
 _BUILTIN_AVATAR_URL_TEMPLATE = "/experts/avatars/{expert_id}.svg"
 

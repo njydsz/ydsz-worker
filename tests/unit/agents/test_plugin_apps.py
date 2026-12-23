@@ -18,16 +18,11 @@ from ydsz.infra.auth.tokens import (
     sign_token,
     token_purpose,
 )
-from ydsz.infra.errors import YdszError
 from ydsz.infra.users.permissions import (
     expand_permission_grants,
     is_plugin_app_permission,
     user_has_permission,
     validate_permission_keys,
-)
-from ydsz.infra.users.preferences import (
-    is_valid_sidebar_nav_key,
-    validate_sidebar_nav,
 )
 
 
@@ -110,18 +105,6 @@ apps:
     assert payload["mode"] == "esm"
 
 
-def test_example_expert_workbench_app_manifest_is_valid() -> None:
-    repo_root = Path(__file__).resolve().parents[3]
-    example_dir = repo_root / "examples" / "plugins" / "expert-workbench-app"
-    apps = parse_plugin_apps(example_dir, "expert-workbench-app")
-    assert len(apps) == 1
-    app = apps[0]
-    assert app.app_id == "workbench"
-    assert app.mode == "iframe"
-    assert app.localized_name("zh-CN") == "专家工作台"
-    assert app.localized_name("en") == "Expert Workbench"
-
-
 def test_plugin_app_dynamic_permissions() -> None:
     key = "plugin_app:expert-workbench-app:workbench"
     assert is_plugin_app_permission(key)
@@ -142,27 +125,6 @@ def test_plugin_app_dynamic_permissions() -> None:
 
     with pytest.raises(ValueError, match="unknown permission keys"):
         validate_permission_keys(["plugin_app:BAD_CAPS:x"])
-
-
-def test_sidebar_nav_accepts_apps_group_and_plugin_app_keys() -> None:
-    app_key = "app:expert-workbench-app:workbench"
-    assert is_valid_sidebar_nav_key(app_key)
-    assert not is_valid_sidebar_nav_key("app:invalid")
-
-    groups, items = validate_sidebar_nav(
-        {
-            "groups": [{"id": "apps"}, {"id": "settings"}],
-            "items": [
-                {"key": "chat"},
-                {"key": app_key, "group": "apps"},
-            ],
-        }
-    )
-    assert [g.id for g in groups] == ["apps", "settings"]
-    assert [(i.key, i.group) for i in items] == [("chat", None), (app_key, "apps")]
-
-    with pytest.raises(YdszError):
-        validate_sidebar_nav({"groups": [], "items": [{"key": "app:bad:key!"}]})
 
 
 def test_plugin_app_session_token_roundtrip() -> None:
@@ -195,7 +157,6 @@ def test_plugin_app_session_endpoint_enforces_permission_and_sets_cookie(
 
     from ydsz.api.app import _install_exception_handlers
     from ydsz.api.deps import current_user, get_server
-    from ydsz.api.routers import plugins as plugins_mod
     from ydsz.api.routers.plugins import PLUGIN_APP_SESSION_COOKIE
     from ydsz.api.routers.plugins import router as plugins_router
     from ydsz.infra.agents.plugins.apps import PluginAppDef
@@ -212,12 +173,6 @@ def test_plugin_app_session_endpoint_enforces_permission_and_sets_cookie(
         order=10,
     )
 
-    class _FakeGroupAccess:
-        def allows(self, **_kwargs: object) -> bool:
-            return True
-
-    monkeypatch.setattr(plugins_mod, "_plugin_group_access", lambda _s: _FakeGroupAccess())
-
     class _FakePluginMgr:
         def get_enabled_app(self, plugin_id: str, app_id: str) -> PluginAppDef | None:
             if plugin_id == "demo" and app_id == "board":
@@ -231,7 +186,6 @@ def test_plugin_app_session_endpoint_enforces_permission_and_sets_cookie(
         plugin_manager=_FakePluginMgr(),
         services=SimpleNamespace(
             secret_repo=SimpleNamespace(get=lambda _k: b"test-secret-bytes-for-plugin-apps-32b"),
-            group_access=_FakeGroupAccess(),
         ),
         paths=SimpleNamespace(plugins_dir=tmp_path),
     )

@@ -60,7 +60,11 @@ class SkillHubMarketAgentCreateOptions:
     temperature: float | None = None
     top_p: float | None = None
     max_tokens: int | None = None
+    model_retry_enabled: bool | None = None
     turn_resume_max_attempts: int | None = None
+    model_retry_max_retries: int | None = None
+    model_retry_initial_delay: float | None = None
+    model_retry_max_delay: float | None = None
     enable_trajectory: bool = True
     conversation_mode: str | None = None
     workspace_patch: Any = None
@@ -325,7 +329,11 @@ async def create_agent_from_skillhub_skillset(
                 "temperature": options.temperature,
                 "top_p": options.top_p,
                 "max_tokens": options.max_tokens,
+                "model_retry_enabled": options.model_retry_enabled,
                 "turn_resume_max_attempts": options.turn_resume_max_attempts,
+                "model_retry_max_retries": options.model_retry_max_retries,
+                "model_retry_initial_delay": options.model_retry_initial_delay,
+                "model_retry_max_delay": options.model_retry_max_delay,
             }.items()
             if value is not None
         },

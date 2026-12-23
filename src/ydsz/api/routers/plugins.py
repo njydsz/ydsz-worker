@@ -8,21 +8,27 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from ydsz.api.common.agent import assert_agent_owner as _assert_agent_owner
-from ydsz.api.deps import current_user, get_server, require_permission
-from ydsz.infra.agents.plugins.apps import plugin_app_to_dict
+from ydsz.api.deps import PLUGIN_APP_COOKIE, current_user, get_server, require_permission
+from ydsz.infra.agents.plugins.apps import (
+    PluginAppDef,
+    plugin_app_entry_api_path,
+    plugin_app_to_dict,
+)
 from ydsz.infra.agents.plugins.manager import PluginManager
 from ydsz.infra.agents.plugins.plugin_tool_defaults import (
     agent_plugin_enabled,
     merge_plugins_enabled_settings,
     merge_plugins_tool_settings,
 )
+from ydsz.infra.auth.tokens import PURPOSE_PLUGIN_APP, sign_token
 from ydsz.infra.errors import ErrorCode, YdszError
 from ydsz.infra.server import YdszServer
+from ydsz.infra.users.permissions import user_has_permission
 
 router = APIRouter(prefix="/plugins", tags=["plugins"])
 
@@ -103,6 +109,60 @@ async def list_plugins(
     _user: Any = Depends(current_user),
 ) -> list[dict[str, Any]]:
     return _plugin_manager(server).list_installed()
+
+
+PLUGIN_APP_SESSION_COOKIE = PLUGIN_APP_COOKIE
+PLUGIN_APP_TOKEN_TTL_SECONDS = 1800
+
+
+def _user_can_access_plugin_app(user: Any, app: PluginAppDef) -> bool:
+    return user_has_permission(user, app.permission_key)
+
+
+@router.post(
+    "/{plugin_id}/apps/{app_id}/session",
+    summary="Issue a path-scoped HttpOnly cookie for loading an iframe plugin app",
+)
+async def create_plugin_app_session(
+    plugin_id: str,
+    app_id: str,
+    request: Request,
+    server: YdszServer = Depends(get_server),
+    user: Any = Depends(current_user),
+) -> Response:
+    """Mint a short-lived cookie scoped to ``/api/plugins/{plugin_id}/ui/``."""
+    app = _plugin_manager(server).get_enabled_app(plugin_id, app_id)
+    if app is None:
+        raise YdszError(ErrorCode.NOT_FOUND, f"plugin app {plugin_id}:{app_id} not found")
+    if not _user_can_access_plugin_app(user, app):
+        raise YdszError(ErrorCode.FORBIDDEN, "permission required")
+    if server.services is None:
+        raise YdszError(ErrorCode.INTERNAL_ERROR, "services not initialized")
+    secret = server.services.secret_repo.get("jwt")
+    if secret is None:
+        raise YdszError(ErrorCode.INTERNAL_ERROR, "jwt secret not initialized")
+    token = sign_token(
+        secret,
+        sub=int(user.id),
+        uname=str(user.username),
+        role=str(user.role),
+        purpose=PURPOSE_PLUGIN_APP,
+        ttl_seconds=PLUGIN_APP_TOKEN_TTL_SECONDS,
+        plugin_id=app.plugin_id,
+        app_id=app.app_id,
+    )
+    entry_url = plugin_app_entry_api_path(app.plugin_id, app.entry)
+    resp = JSONResponse({"entry_url": entry_url, "expires_in": PLUGIN_APP_TOKEN_TTL_SECONDS})
+    resp.set_cookie(
+        key=PLUGIN_APP_SESSION_COOKIE,
+        value=token,
+        max_age=PLUGIN_APP_TOKEN_TTL_SECONDS,
+        path=f"/api/plugins/{app.plugin_id}/ui/",
+        httponly=True,
+        samesite="strict",
+        secure=request.url.scheme == "https",
+    )
+    return resp
 
 
 @router.get("/apps", summary="List frontend apps contributed by enabled plugins")

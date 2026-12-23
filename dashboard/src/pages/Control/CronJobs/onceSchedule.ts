@@ -1,3 +1,5 @@
+import { SCHEDULE_PRESETS, cronToPreset } from "./components/constants";
+
 /** One-shot (`date:`) schedule helpers. Wall-clock strings are server timezone, not browser local. */
 
 export type OneShotPhase = "pending" | "done" | "failed" | "missed" | "paused";
@@ -121,4 +123,36 @@ export function lastRunStatusTag(
   if (status === "missed")
     return { color: "warning", labelKey: "cronJobs.lastStatusMissed" };
   return null;
+}
+
+export function resolveScheduleDisplay(
+  rawTrigger: string | null | undefined,
+  t: (key: string) => string,
+): { display: string; title: string; isRawCron: boolean } {
+  const trigger = rawTrigger ?? "";
+  const triggerLabel = formatTriggerText(trigger, {
+    mail: t("cronJobs.form.agentlyNewMail"),
+    once: t("cronJobs.form.scheduleModeOnce"),
+  });
+  const isCronExpr =
+    Boolean(trigger) &&
+    !trigger.startsWith("agently:") &&
+    !isOnceTrigger(trigger);
+  if (!isCronExpr) {
+    return { display: triggerLabel, title: triggerLabel, isRawCron: false };
+  }
+  const cronExpr = scheduleFieldFromTrigger(trigger);
+  const presetKey = cronToPreset(cronExpr);
+  const preset = presetKey
+    ? SCHEDULE_PRESETS.find((item) => item.value === presetKey)
+    : undefined;
+  if (preset) {
+    const label = t(preset.labelKey);
+    return {
+      display: label,
+      title: `${label} (${cronExpr})`,
+      isRawCron: false,
+    };
+  }
+  return { display: cronExpr, title: cronExpr, isRawCron: true };
 }

@@ -65,6 +65,8 @@ export interface YdszThread {
   created_at: number;
   is_active?: boolean;
   has_messages?: boolean;
+  /** True when the caller owns this conversation. */
+  owned?: boolean;
   pinned?: boolean;
   unread_count?: number;
   model_ref?: string | null;

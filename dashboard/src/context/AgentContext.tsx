@@ -63,6 +63,8 @@ export interface YdszAgent {
   unread_count?: number;
   /** True while BOOTSTRAP.md onboarding has not written ``.bootstrapped`` yet. */
   bootstrap_pending?: boolean;
+  /** Whether this expert's backend can run ``task_type='script'`` cron jobs. */
+  script_cron_supported?: boolean;
   /** ``expert`` (default) or ``team`` host. */
   kind?: "expert" | "team" | string;
   /** Member agent ids when ``kind === "team"``. */

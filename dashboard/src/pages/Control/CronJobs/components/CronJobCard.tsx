@@ -7,6 +7,7 @@ import {
   MoreHorizontal,
   Clock,
   AlertCircle,
+  History,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { CronJobSpecOutput } from "../../../../api/types";
@@ -40,6 +41,7 @@ interface CronJobCardProps {
   onExecuteNow: (job: CronJob) => void;
   onEdit: (job: CronJob) => void;
   onDelete: (jobId: string) => void;
+  onOpenRuns?: (job: CronJob) => void;
 }
 
 export function CronJobCard({
@@ -49,6 +51,7 @@ export function CronJobCard({
   onExecuteNow,
   onEdit,
   onDelete,
+  onOpenRuns,
 }: CronJobCardProps) {
   const { t } = useTranslation();
   const meta = (job.meta as Record<string, unknown> | undefined) ?? {};
@@ -102,6 +105,16 @@ export function CronJobCard({
   const taskType = job.task_type === "text" ? "text" : "agent";
 
   const moreMenuItems: MenuProps["items"] = [
+    ...(onOpenRuns
+      ? [
+          {
+            key: "runs",
+            label: t("cronJobs.runs.title"),
+            icon: <History size={13} />,
+            onClick: () => onOpenRuns(job),
+          },
+        ]
+      : []),
     {
       key: "delete",
       label: t("common.delete"),

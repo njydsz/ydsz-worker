@@ -1659,6 +1659,8 @@ def _cell(row: Any, key: str) -> str:
             return str(row[key])
         return str(next(iter(row.values())))
     return str(row[0])
+
+
 def _cron_task_check_sql(db: DatabasePool) -> str:
     with db.connect() as conn:
         if db.dialect == "postgresql":
@@ -1673,6 +1675,8 @@ def _cron_task_check_sql(db: DatabasePool) -> str:
     if row is None:
         return ""
     return _cell(row, "sql")
+
+
 def _widen_cron_task_type_check(db: DatabasePool) -> None:
     """Allow ``task_type='script'`` on tables created with the text/agent check."""
     if not _table_exists(db, "cron_jobs"):
@@ -1684,6 +1688,8 @@ def _widen_cron_task_type_check(db: DatabasePool) -> None:
     if "'script'" in _cron_task_check_sql(db):
         return
     _rebuild_sqlite_cron_jobs(db)
+
+
 def _widen_postgres_cron_task_check(db: DatabasePool) -> None:
     with db.connect() as conn:
         rows = conn.execute(
@@ -1706,6 +1712,8 @@ def _widen_postgres_cron_task_check(db: DatabasePool) -> None:
             "ALTER TABLE cron_jobs ADD CONSTRAINT cron_jobs_task_type_check "
             "CHECK (task_type IN ('text', 'agent', 'script'))"
         )
+
+
 def _rebuild_sqlite_cron_jobs(db: DatabasePool) -> None:
     columns = _table_columns(db, "cron_jobs")
     select = ", ".join(name for name in _CRON_JOBS_COLUMNS if name in columns)
@@ -1748,6 +1756,8 @@ def _rebuild_sqlite_cron_jobs(db: DatabasePool) -> None:
         conn.execute(f"INSERT INTO cron_jobs ({select}) SELECT {select} FROM cron_jobs_legacy")
         conn.execute("DROP TABLE cron_jobs_legacy")
         conn.execute("PRAGMA foreign_keys = ON")
+
+
 def _usage_log_has_foreign_keys(db: DatabasePool) -> bool:
     with db.connect() as conn:
         if db.dialect == "postgresql":
@@ -1758,6 +1768,8 @@ def _usage_log_has_foreign_keys(db: DatabasePool) -> bool:
             return bool(rows)
         rows = conn.execute("PRAGMA foreign_key_list(usage_log)").fetchall()
         return bool(rows)
+
+
 def _ensure_usage_log_preserve_history_schema(db: DatabasePool) -> None:
     """Drop CASCADE FKs on ``usage_log`` and ensure snapshot name columns exist."""
     if not _table_exists(db, "usage_log"):
@@ -1876,12 +1888,16 @@ def _ensure_usage_log_preserve_history_schema(db: DatabasePool) -> None:
                 "(SELECT username FROM users WHERE users.id = usage_log.user_id), ''"
                 ") WHERE username = ''"
             )
+
+
 def _ensure_user_group_profile_schema(db: DatabasePool) -> None:
     """Enable flag and preset avatar on user groups. Idempotent."""
     if not _table_exists(db, "user_group"):
         return
     _ensure_column(db, "user_group", "enabled", "INTEGER NOT NULL DEFAULT 1")
     _ensure_column(db, "user_group", "avatar_icon", "TEXT")
+
+
 def _ensure_cron_runs_schema(db: DatabasePool) -> None:
     """Scheduled-run history (v28). Idempotent when a database skipped the file."""
     if _table_exists(db, "cron_runs"):
@@ -1922,6 +1938,8 @@ def _ensure_cron_runs_schema(db: DatabasePool) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_cron_runs_thread ON cron_runs(thread_id, status)"
         )
+
+
 def _ensure_hitl_pending_schema(db: DatabasePool) -> None:
     """Pending approval cards (v28). Idempotent when a database skipped the file."""
     if _table_exists(db, "hitl_pending"):
@@ -1963,6 +1981,8 @@ def _ensure_hitl_pending_schema(db: DatabasePool) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_hitl_pending_thread ON hitl_pending(thread_id, status)"
         )
+
+
 def _ensure_instance_lease_schema(db: DatabasePool) -> None:
     """Cron run leases and channel connection leases (v25). Idempotent."""
     until = "BIGINT" if db.dialect == "postgresql" else "INTEGER"
@@ -1980,6 +2000,8 @@ def _ensure_instance_lease_schema(db: DatabasePool) -> None:
             "runtime_generation",
             "INTEGER NOT NULL DEFAULT 0",
         )
+
+
 def _ensure_connector_credential_lease_schema(db: DatabasePool) -> None:
     """Credential-rotation lease on connectors (v28). Idempotent."""
     if not _table_exists(db, "connectors"):
@@ -1988,6 +2010,8 @@ def _ensure_connector_credential_lease_schema(db: DatabasePool) -> None:
     _ensure_column(db, "connectors", "cred_lease_owner", "TEXT")
     _ensure_column(db, "connectors", "cred_lease_token", "TEXT")
     _ensure_column(db, "connectors", "cred_lease_until", until)
+
+
 def _ensure_control_blobs_schema(db: DatabasePool) -> None:
     """Profile avatars and shared file trees (plugins, published experts)."""
     if db.dialect == "postgresql":
@@ -2036,11 +2060,15 @@ def _ensure_control_blobs_schema(db: DatabasePool) -> None:
             );
             """
         )
+
+
 def _ensure_thread_contributed_schema(db: DatabasePool) -> None:
     """``threads.contributed`` (v25). Idempotent for SQLite, which skips the SQL file."""
     if not _table_exists(db, "threads"):
         return
     _ensure_column(db, "threads", "contributed", "INTEGER NOT NULL DEFAULT 0")
+
+
 def _ensure_care_generation_schema(db: DatabasePool) -> None:
     if not _table_exists(db, "proactive_care_config"):
         return
@@ -2049,6 +2077,8 @@ def _ensure_care_generation_schema(db: DatabasePool) -> None:
     _ensure_column(
         db, "proactive_care_config", "generation_timeout_seconds", "INTEGER NOT NULL DEFAULT 30"
     )
+
+
 def _ensure_care_push_reply_schema(db: DatabasePool) -> None:
     """Proactive care thread/message/reply tracking on ``care_push_records``. Idempotent."""
     if not _table_exists(db, "care_push_records"):
@@ -2080,7 +2110,11 @@ def _ensure_care_push_reply_schema(db: DatabasePool) -> None:
             "CREATE INDEX IF NOT EXISTS idx_care_push_agent_status "
             "ON care_push_records(agent_id, status, pushed_at)"
         )
-_LOGIN_AUDIT_ACTIONS_SQL = "'auth.login', 'auth.ldap_login', 'auth.oidc_login', 'auth.passkey_login'"
+
+
+_LOGIN_AUDIT_ACTIONS_SQL = (
+    "'auth.login', 'auth.ldap_login', 'auth.oidc_login', 'auth.passkey_login'"
+)
 
 
 def _ensure_user_last_login_schema(db: DatabasePool) -> None:
@@ -2103,6 +2137,8 @@ def _ensure_user_last_login_schema(db: DatabasePool) -> None:
             f"AND action IN ({actions})"
             ")"
         )
+
+
 def _ensure_thread_shares_schema(db: DatabasePool) -> None:
     """Read-only conversation share links (v25). Idempotent."""
     if not _table_exists(db, "threads") or not _table_exists(db, "users"):
@@ -2149,12 +2185,16 @@ def _ensure_thread_shares_schema(db: DatabasePool) -> None:
               ON thread_shares(thread_id) WHERE revoked_at IS NULL;
             """
         )
+
+
 def _ensure_invite_expert_template_schema(db: DatabasePool) -> None:
     """Ensure user_invites has default-expert template columns (v29)."""
     if not _table_exists(db, "user_invites"):
         return
     _ensure_column(db, "user_invites", "create_default_expert", "INTEGER NOT NULL DEFAULT 1")
     _ensure_column(db, "user_invites", "expert_template_id", "TEXT")
+
+
 def _ensure_tailscale_runtime_schema(db: DatabasePool) -> None:
     """Singleton Tailscale owner lease row (v31). Idempotent."""
     until = "BIGINT" if db.dialect == "postgresql" else "INTEGER"
@@ -2177,6 +2217,8 @@ def _ensure_tailscale_runtime_schema(db: DatabasePool) -> None:
             )
         else:
             conn.execute("INSERT OR IGNORE INTO tailscale_runtime (singleton) VALUES (1)")
+
+
 def _ensure_invite_redemptions_schema(db: DatabasePool) -> None:
     """Repair v26, backfill the cumulative count, and remove legacy fields."""
     columns = _table_columns(db, "user_invites")
@@ -2259,6 +2301,8 @@ def _ensure_invite_redemptions_schema(db: DatabasePool) -> None:
         for column in legacy_columns:
             if column in columns:
                 conn.execute(f"ALTER TABLE user_invites DROP COLUMN {column}")
+
+
 def _ensure_user_mfa_schema(db: DatabasePool) -> None:
     """MFA tables + users.mfa_* / password_version columns (v25). Idempotent."""
     if not _table_exists(db, "users"):
@@ -2397,15 +2441,20 @@ def _ensure_user_mfa_schema(db: DatabasePool) -> None:
               ON auth_challenges(expires_at);
             """
         )
+
+
 def _ensure_knowledge_base_icon_url_schema(db: DatabasePool) -> None:
     """Optional portrait URL on knowledge bases. Idempotent."""
     if not _table_exists(db, "knowledge_bases"):
         return
     _ensure_column(db, "knowledge_bases", "icon_url", "TEXT NOT NULL DEFAULT ''")
+
+
 def _ensure_turn_result_schema(db: DatabasePool) -> None:
     if _table_exists(db, "threads"):
         _ensure_column(db, "threads", "last_turn_id", "TEXT")
         _ensure_column(db, "threads", "last_turn_json", "TEXT")
+    _ensure_skill_package_shared_schema(db)
     if _table_exists(db, "usage_log"):
         _ensure_column(db, "usage_log", "turn_id", "TEXT")
         _ensure_column(db, "usage_log", "outcome_json", "TEXT")
@@ -2413,26 +2462,47 @@ def _ensure_turn_result_schema(db: DatabasePool) -> None:
             conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_chat_turn ON usage_log(thread_id, turn_id) WHERE turn_id IS NOT NULL"
             )
+
+
 def _ensure_knowledge_base_config_json_schema(db: DatabasePool) -> None:
     """Per-knowledge-base layered indexing and retrieval settings. Idempotent."""
     if not _table_exists(db, "knowledge_bases"):
         return
     _ensure_column(db, "knowledge_bases", "config_json", "TEXT NOT NULL DEFAULT '{}'")
+
+
 def _ensure_knowledge_document_source_url_schema(db: DatabasePool) -> None:
     """Web page a knowledge document was fetched from (v30). Idempotent."""
     if not _table_exists(db, "knowledge_documents"):
         return
     _ensure_column(db, "knowledge_documents", "source_url", "TEXT NOT NULL DEFAULT ''")
+
+
+def _ensure_skill_package_shared_schema(db: DatabasePool) -> None:
+    """Owner can share a skill package with everyone or selected groups. Idempotent."""
+    if not _table_exists(db, "skill_packages"):
+        return
+    _ensure_column(db, "skill_packages", "shared", "INTEGER NOT NULL DEFAULT 0")
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_skill_packages_shared ON skill_packages(shared) WHERE shared = 1"
+        )
+
+
 def _ensure_bridge_icon_url_schema(db: DatabasePool) -> None:
     """Optional portrait URL on bridge connections. Idempotent."""
     if not _table_exists(db, "bridge_connections"):
         return
     _ensure_column(db, "bridge_connections", "icon_url", "TEXT NOT NULL DEFAULT ''")
+
+
 def _ensure_bridge_shared_schema(db: DatabasePool) -> None:
     """Owner can share a bridge link with everyone or selected groups. Idempotent."""
     if not _table_exists(db, "bridge_connections"):
         return
     _ensure_column(db, "bridge_connections", "shared", "INTEGER NOT NULL DEFAULT 0")
+
+
 _CRON_JOBS_COLUMNS = (
     "id",
     "cron_id",

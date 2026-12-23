@@ -55,6 +55,7 @@ import CreateFromExpertDrawer, {
   type CreateFromTemplateSource,
 } from "./components/CreateFromExpertDrawer";
 import TeamDrawer from "./components/TeamDrawer";
+import ManagedDrawer from "./components/ManagedDrawer";
 import type { TeamRecord } from "../../api/modules/teams";
 import { TeamCard } from "./components/TeamCard";
 import { PublishedExpertCard } from "./components/PublishedExpertCard";
@@ -302,6 +303,7 @@ export default function ExpertsPage() {
 
   // ── Edit Drawer ────────────────────────────────────────────────
   const [editAgent, setEditAgent] = useState<YdszAgent | null>(null);
+  const [managedOpen, setManagedOpen] = useState(false);
   const [teamDrawer, setTeamDrawer] = useState<
     { mode: "create" } | { mode: "edit"; team: YdszAgent } | null
   >(null);
@@ -635,6 +637,13 @@ export default function ExpertsPage() {
             >
               {t("experts.teams.create")}
             </button>
+            <button
+              className={styles.toolbarBtn}
+              type="button"
+              onClick={() => setManagedOpen(true)}
+            >
+              {t("experts.managed.createTitle")}
+            </button>
           </div>
         </div>
         {visibleTeamAgents.length === 0 ? (
@@ -893,6 +902,15 @@ export default function ExpertsPage() {
         lang={lang}
         onClose={() => setCreateSource(null)}
         onCreated={handleCreated}
+      />
+
+      <ManagedDrawer
+        open={managedOpen}
+        onClose={() => setManagedOpen(false)}
+        onCreated={() => {
+          setManagedOpen(false);
+          void refreshAgents({ silent: true, force: true });
+        }}
       />
 
       <TeamDrawer

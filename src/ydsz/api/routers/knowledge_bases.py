@@ -526,12 +526,20 @@ async def list_bases(
     server: YdszServer = Depends(get_server),
     user: User = Depends(current_user),
 ) -> list[dict[str, Any]]:
-    return [
-        _base_payload(server, base)
-        for base in _knowledge_service(server).list_visible_bases(
+    from ydsz.infra.users.groups import RESOURCE_KNOWLEDGE_BASE, GroupAccess  # noqa: PLC0415
+
+    assert server.services is not None
+    bases = GroupAccess(server.services.repos).filter_rows(
+        _knowledge_service(server).list_visible_bases(
             actor_user_id=user.id, is_admin=_is_admin(user)
-        )
-    ]
+        ),
+        user_id=user.id,
+        is_admin=_is_admin(user),
+        resource_type=RESOURCE_KNOWLEDGE_BASE,
+        key_of=lambda base: base.id,
+        is_owner=lambda base: int(base.owner_user_id) == int(user.id),
+    )
+    return [_base_payload(server, base) for base in bases]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Create a knowledge base")
@@ -583,12 +591,20 @@ async def get_base(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     try:
-        return _base_payload(
-            server,
-            _knowledge_service(server).get_readable_base(
-                kb_id, actor_user_id=user.id, is_admin=_is_admin(user)
-            ),
+        base = _knowledge_service(server).get_readable_base(
+            kb_id, actor_user_id=user.id, is_admin=_is_admin(user)
         )
+        from ydsz.infra.users.groups import RESOURCE_KNOWLEDGE_BASE, GroupAccess  # noqa: PLC0415
+
+        assert server.services is not None
+        GroupAccess(server.services.repos).assert_allowed(
+            user_id=user.id,
+            is_admin=_is_admin(user),
+            resource_type=RESOURCE_KNOWLEDGE_BASE,
+            resource_key=kb_id,
+            is_owner=int(base.owner_user_id) == int(user.id),
+        )
+        return _base_payload(server, base)
     except Exception as exc:
         raise _map_knowledge_error(
             exc, locale=resolve_request_locale(request), server=server

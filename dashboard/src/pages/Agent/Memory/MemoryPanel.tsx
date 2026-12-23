@@ -4,17 +4,19 @@
  */
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Empty, Segmented, Tabs } from "antd";
+import { Button, Empty, Segmented, Tabs } from "antd";
 import type { LucideIcon } from "lucide-react";
 import {
   Bell,
   Heart,
   Inbox,
+  KeyRound,
   LayoutDashboard,
   MessageSquare,
   Network,
   Pin,
   ScrollText,
+  SlidersHorizontal,
   Settings,
   User,
 } from "lucide-react";
@@ -32,7 +34,11 @@ import CandidatesReview from "./CandidatesReview";
 import MemoryTree from "./MemoryTree";
 import ProactiveConfig from "./ProactiveConfig";
 import MemorySettings from "./MemorySettings";
+import McpAccess from "./McpAccess";
 import StrongMemory from "./StrongMemory";
+import GlobalDefaultsDrawer from "../../Admin/Memory";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { PERM, userCanKey } from "../../../utils/permissions";
 
 import memoryDashboardApi from "../../../api/modules/memoryDashboard";
 import styles from "./index.module.less";
@@ -48,6 +54,7 @@ type MemoryTab =
   | "journal"
   | "conversations"
   | "proactive"
+  | "mcp"
   | "settings";
 
 type LibraryView = "tree" | "atoms" | "raw";
@@ -128,7 +135,41 @@ const TABS: TabDef[] = [
     fallback: "设置",
     icon: Settings,
   },
+  {
+    key: "mcp",
+    labelKey: "memory.tabs.mcp",
+    fallback: "共享记忆",
+    icon: KeyRound,
+  },
 ];
+
+/** Settings tab plus the admin-only global memory defaults drawer entry. */
+function SettingsTab({ agentId }: { agentId: string }) {
+  const { t } = useTranslation();
+  const user = useCurrentUser();
+  const [globalOpen, setGlobalOpen] = useState(false);
+  const canManageDefaults = userCanKey(user, PERM.memoryDefaults);
+  const entry = canManageDefaults ? (
+    <Button
+      icon={<SlidersHorizontal size={14} />}
+      aria-haspopup="dialog"
+      onClick={() => setGlobalOpen(true)}
+    >
+      {t("memory.workspace.global")}
+    </Button>
+  ) : null;
+  return (
+    <>
+      <MemorySettings agentId={agentId} globalDefaultsEntry={entry} />
+      {canManageDefaults ? (
+        <GlobalDefaultsDrawer
+          open={globalOpen}
+          onClose={() => setGlobalOpen(false)}
+        />
+      ) : null}
+    </>
+  );
+}
 
 export interface MemoryPanelProps {
   agentId: string | null;
@@ -304,7 +345,10 @@ export default function MemoryPanel({
           );
           break;
         case "settings":
-          children = <MemorySettings agentId={agentId} />;
+          children = <SettingsTab agentId={agentId} />;
+          break;
+        case "mcp":
+          children = <McpAccess />;
           break;
       }
 

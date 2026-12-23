@@ -70,6 +70,7 @@ def _cnb_refresh_due(creds: dict[str, Any]) -> bool:
         return False
     return exp <= int(time.time()) + _OAUTH_REFRESH_SKEW_SEC
 
+
 def _needs_internal_token(
     entry: ConnectorCatalogEntry | None,
     creds: dict[str, Any],
@@ -609,6 +610,7 @@ class ConnectorService:
         *,
         apply_defaults: bool | None = None,
         extra_defaults: list[str] | None = None,
+        agent_owner_id: int | None = None,
     ) -> list[str] | None:
         """Resolve turn MCP servers vs the user's default_open set.
 

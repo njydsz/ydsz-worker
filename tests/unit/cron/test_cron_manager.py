@@ -212,7 +212,7 @@ async def test_reload_from_db_clears_user_jobs_then_reschedules(tmp_path: Path) 
     stale = MagicMock()
     stale.id = "stale-cron"
     system = MagicMock()
-    system.id = "ydsz_tls_auto_renew"
+    system.id = "octop_tls_auto_renew"
     mgr._system_job_ids.add(system.id)
     mgr._scheduler.get_jobs = MagicMock(return_value=[stale, system])
 
@@ -294,6 +294,35 @@ async def test_create_persists_row(tmp_path: Path) -> None:
     assert row.prompt == "morning report"
     assert row.agent_id == aid
     assert mgr.get(cid) is not None
+
+
+@pytest.mark.asyncio
+async def test_create_script_drops_model_and_allow_all(tmp_path: Path) -> None:
+    services = _make_services(tmp_path)
+    aid, uid = _make_agent(services)
+    mgr = _make_manager(services)
+
+    row = await mgr.create(
+        cron_id=_cron_id(),
+        agent_id=aid,
+        user_id=uid,
+        name="nightly",
+        trigger="cron:0 9 * * *",
+        prompt="print(1)",
+        task_type="script",
+        script_lang="Python",
+        script_source="inline",
+        allow_all=True,
+        model="gpt-x",
+        mcp_servers=["mail"],
+    )
+
+    assert row.task_type == "script"
+    assert row.script_lang == "python"
+    assert row.script_source == "inline"
+    assert row.allow_all == 0
+    assert row.model is None
+    assert row.mcp_servers == []
 
 
 @pytest.mark.asyncio
@@ -390,6 +419,53 @@ async def test_create_stores_fresh_thread(tmp_path: Path) -> None:
     )
 
     assert bool(row.fresh_thread) is True
+
+
+@pytest.mark.asyncio
+async def test_create_pins_history_thread(tmp_path: Path) -> None:
+    services = _make_services(tmp_path)
+    aid, uid = _make_agent(services)
+    channel_key = ThreadRegistry.dashboard_key(agent_id=aid, user_id=uid)
+    thread = MagicMock()
+    thread.agent_id = aid
+    thread.user_id = uid
+    thread.session_key = channel_key
+    gateway = _make_gateway()
+    gateway.thread_registry.get_thread = MagicMock(return_value=thread)
+    mgr = _make_manager(services, gateway=gateway)
+
+    row = await mgr.create(
+        cron_id=_cron_id(),
+        agent_id=aid,
+        user_id=uid,
+        trigger="interval:120",
+        prompt="work",
+        session_key="thread:thr_old",
+    )
+
+    assert row.session_key == "thread:thr_old"
+    gateway.thread_registry.get_or_create_by_key.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_rejects_missing_history_thread(tmp_path: Path) -> None:
+    from ydsz.infra.errors import YdszError  # noqa: PLC0415
+
+    services = _make_services(tmp_path)
+    aid, uid = _make_agent(services)
+    gateway = _make_gateway()
+    gateway.thread_registry.get_thread = MagicMock(return_value=None)
+    mgr = _make_manager(services, gateway=gateway)
+
+    with pytest.raises(YdszError):
+        await mgr.create(
+            cron_id=_cron_id(),
+            agent_id=aid,
+            user_id=uid,
+            trigger="interval:120",
+            prompt="work",
+            session_key="thread:missing",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -508,6 +584,93 @@ async def test_update_persists_prompt_change(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_update_metadata_keeps_pending_schedule(tmp_path: Path) -> None:
+    """Name/prompt edits, including an echoed trigger and enabled flag, do not reschedule."""
+    services = _make_services(tmp_path)
+    aid, uid = _make_agent(services)
+    mgr = _make_manager(services)
+    cid = _cron_id()
+    await mgr.create(cron_id=cid, agent_id=aid, user_id=uid, trigger="interval:3600", prompt="p")
+    mgr._scheduler.get_job = MagicMock(return_value=MagicMock())
+    mgr._scheduler.add_job.reset_mock()
+    mgr._scheduler.remove_job.reset_mock()
+
+    await mgr.update(cid, name="Renamed", prompt="Updated", trigger="interval:3600", enabled=1)
+
+    mgr._scheduler.remove_job.assert_not_called()
+    mgr._scheduler.add_job.assert_not_called()
+    assert mgr.get(cid).prompt == "Updated"
+    assert mgr.get(cid).name == "Renamed"
+
+
+@pytest.mark.asyncio
+async def test_update_restores_missing_schedule(tmp_path: Path) -> None:
+    """An enabled job that fell off the scheduler is attached again on any update."""
+    services = _make_services(tmp_path)
+    aid, uid = _make_agent(services)
+    mgr = _make_manager(services)
+    cid = _cron_id()
+    await mgr.create(cron_id=cid, agent_id=aid, user_id=uid, trigger="interval:10", prompt="p")
+    mgr._scheduler.add_job.reset_mock()
+    mgr._scheduler.get_job = MagicMock(return_value=None)
+
+    await mgr.update(cid, prompt="still due")
+
+    mgr._scheduler.add_job.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_metadata_update_preserves_interval_deadline(tmp_path: Path) -> None:
+    """A real interval job keeps next_run_time when only name and prompt change."""
+    from datetime import timedelta  # noqa: PLC0415
+
+    services = _make_services(tmp_path)
+    aid, uid = _make_agent(services)
+    gw = _make_gateway()
+    mgr = CronManager(
+        gateway=gw,
+        delivery_service=CronDeliveryService(
+            gateway=gw,
+            agent_manager=MagicMock(),
+            repos=services.repos,
+        ),
+        repos=services.repos,
+        timezone="UTC",
+    )
+    cid = _cron_id()
+    await mgr.create(
+        cron_id=cid,
+        agent_id=aid,
+        user_id=uid,
+        trigger="interval:3600",
+        prompt="Original",
+        name="Hourly",
+    )
+    mgr._scheduler.start(paused=True)
+    try:
+        scheduled = mgr._scheduler.get_job(cid)
+        assert scheduled is not None
+        assert scheduled.next_run_time is not None
+        pending = scheduled.next_run_time - timedelta(minutes=30)
+        mgr._scheduler.modify_job(cid, next_run_time=pending)
+
+        await mgr.update(cid, name="Renamed", prompt="Updated", trigger="interval:3600", enabled=1)
+
+        kept = mgr._scheduler.get_job(cid)
+        assert kept is not None
+        assert kept.next_run_time == pending
+
+        await mgr.update(cid, trigger="interval:7200")
+        rebuilt = mgr._scheduler.get_job(cid)
+        assert rebuilt is not None
+        assert rebuilt.next_run_time is not None
+        assert rebuilt.next_run_time > pending
+    finally:
+        if mgr._scheduler.running:
+            mgr._scheduler.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
 async def test_update_reschedules_on_trigger_change(tmp_path: Path) -> None:
     """update() with a new trigger removes old job and re-adds."""
     services = _make_services(tmp_path)
@@ -558,6 +721,16 @@ async def test_update_reschedules_when_re_enabled(tmp_path: Path) -> None:
     await mgr.update(cid, enabled=1)
 
     mgr._scheduler.add_job.assert_called_once()
+
+
+def test_mail_watch_counts_as_attached_schedule(tmp_path: Path) -> None:
+    services = _make_services(tmp_path)
+    mgr = _make_manager(services)
+    row = MagicMock(trigger="agently:box", cron_id="mail-job")
+    mgr._mail_watch.has_job = MagicMock(return_value=True)
+
+    assert mgr._schedule_is_attached(row) is True
+    mgr._scheduler.get_job.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -651,7 +824,7 @@ async def test_run_now_raises_for_unknown(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_run_now_fires_job(tmp_path: Path) -> None:
-    """run_now() schedules an immediate async task via create_task."""
+    """run_now() schedules an immediate async task via ensure_future."""
     services = _make_services(tmp_path)
     aid, uid = _make_agent(services)
     gateway = _make_gateway()
@@ -665,10 +838,10 @@ async def test_run_now_fires_job(tmp_path: Path) -> None:
         prompt="run",
     )
 
-    with patch("ydsz.infra.cron.manager.asyncio.create_task") as mock_ct:
+    with patch("ydsz.infra.cron.manager.asyncio.ensure_future") as mock_ef:
         await mgr.run_now(cid)
-        mock_ct.assert_called_once()
-        coro = mock_ct.call_args[0][0]
+        mock_ef.assert_called_once()
+        coro = mock_ef.call_args[0][0]
         coro.close()  # clean up without awaiting
 
 
@@ -756,6 +929,10 @@ async def test_mail_trigger_validates_owner_delivers_context_and_can_be_disabled
     mgr = _make_manager(services)
     mgr._mail_watch = MagicMock()
     mgr._mail_watch.unsubscribe = AsyncMock()
+    mgr._mail_watch.detach = MagicMock(return_value=[])
+    mgr._mail_watch.detach_instance = MagicMock(return_value=[])
+    mgr._mail_watch.detach_all = MagicMock(return_value=[])
+    mgr._mail_watch.wait_cancelled = AsyncMock()
     mgr._mail_watch.close = AsyncMock()
     mgr._mail_watch.stop_instance = AsyncMock()
     mgr._mail_watch.has_job = MagicMock(return_value=False)
@@ -785,7 +962,8 @@ async def test_mail_trigger_validates_owner_delivers_context_and_can_be_disabled
     assert "mail_source_agently_read" in delivered[0].prompt
     assert mgr.get(cid).prompt == "Read new mail"
     await mgr.update(cid, enabled=0)
-    mgr._mail_watch.unsubscribe.assert_awaited_once_with(cid)
+    mgr._mail_watch.detach.assert_called_once_with(cid)
+    mgr._mail_watch.wait_cancelled.assert_awaited_once()
     await mgr._run_mail_event(cid, "msg_next")
     assert len(delivered) == 1
     await mgr.shutdown()
@@ -859,6 +1037,10 @@ async def test_sync_mail_watch_does_not_restart_other_mailboxes(tmp_path, monkey
     mgr = _make_manager(services)
     mgr._mail_watch = MagicMock()
     mgr._mail_watch.unsubscribe = AsyncMock()
+    mgr._mail_watch.detach = MagicMock(return_value=[])
+    mgr._mail_watch.detach_instance = MagicMock(return_value=[])
+    mgr._mail_watch.detach_all = MagicMock(return_value=[])
+    mgr._mail_watch.wait_cancelled = AsyncMock()
     mgr._mail_watch.close = AsyncMock()
     mgr._mail_watch.stop_instance = AsyncMock()
     mgr._mail_watch.has_job = MagicMock(return_value=False)
@@ -884,6 +1066,7 @@ async def test_sync_mail_watch_does_not_restart_other_mailboxes(tmp_path, monkey
     await mgr.sync_mail_watch(second)
     mgr._mail_watch.close.assert_not_awaited()
     mgr._mail_watch.stop_instance.assert_not_awaited()
+    mgr._mail_watch.detach_instance.assert_not_called()
     await mgr.shutdown()
 
 
@@ -1171,3 +1354,103 @@ def test_scheduler_miss_leaves_recurring_job_enabled(tmp_path: Path) -> None:
     assert row is not None
     assert row.enabled == 1
     assert row.last_status is None
+
+
+@pytest.mark.asyncio
+async def test_script_rejected_when_agent_uses_filesystem_backend(tmp_path: Path) -> None:
+    from ydsz.infra.errors import ErrorCode, YdszError
+
+    services = _make_services(tmp_path)
+    uid = services.repos.user_repo.create(username="fs-user", password_hash="x", role="user")
+    aid = new_ulid()
+    services.repos.agent_repo.create(
+        agent_id=aid,
+        user_id=uid,
+        name="fs-bot",
+        config_json='{"backend":{"type":"filesystem","virtual_mode":true}}',
+    )
+    mgr = _make_manager(services)
+
+    with pytest.raises(YdszError) as exc:
+        await mgr.create(
+            cron_id=_cron_id(),
+            agent_id=aid,
+            user_id=uid,
+            name="rce",
+            trigger="interval:10",
+            prompt="id",
+            task_type="script",
+            script_lang="bash",
+            script_source="inline",
+        )
+    assert exc.value.code == ErrorCode.CRON_SCRIPT_BACKEND_UNSUPPORTED
+
+    text_row = await mgr.create(
+        cron_id=_cron_id(),
+        agent_id=aid,
+        user_id=uid,
+        name="reminder",
+        trigger="interval:60",
+        prompt="hello",
+        task_type="text",
+    )
+    with pytest.raises(YdszError) as patch_exc:
+        await mgr.update(
+            text_row.cron_id,
+            task_type="script",
+            script_lang="bash",
+            script_source="inline",
+            prompt="id",
+        )
+    assert patch_exc.value.code == ErrorCode.CRON_SCRIPT_BACKEND_UNSUPPORTED
+
+
+@pytest.mark.asyncio
+async def test_script_respects_user_allowed_backend_types_and_allows_disabling(
+    tmp_path: Path,
+) -> None:
+    from ydsz.infra.errors import ErrorCode, YdszError
+    from ydsz.infra.users.resource_policy import POLICY_ALLOWED_BACKEND_TYPES
+
+    services = _make_services(tmp_path)
+    aid, uid = _make_agent(services)
+    mgr = _make_manager(services)
+
+    row = await mgr.create(
+        cron_id=_cron_id(),
+        agent_id=aid,
+        user_id=uid,
+        name="legit",
+        trigger="interval:60",
+        prompt="print(1)",
+        task_type="script",
+        script_lang="python",
+        script_source="inline",
+    )
+
+    services.repos.user_policy_repo.set(uid, POLICY_ALLOWED_BACKEND_TYPES, "filesystem")
+
+    with pytest.raises(YdszError) as create_exc:
+        await mgr.create(
+            cron_id=_cron_id(),
+            agent_id=aid,
+            user_id=uid,
+            name="blocked",
+            trigger="interval:60",
+            prompt="print(2)",
+            task_type="script",
+            script_lang="python",
+            script_source="inline",
+        )
+    assert create_exc.value.code == ErrorCode.BACKEND_TYPE_NOT_ALLOWED
+
+    with pytest.raises(YdszError) as edit_exc:
+        await mgr.update(row.cron_id, prompt="print(3)")
+    assert edit_exc.value.code == ErrorCode.BACKEND_TYPE_NOT_ALLOWED
+
+    disabled = await mgr.update(row.cron_id, enabled=0)
+    assert disabled.enabled == 0
+
+    with pytest.raises(YdszError) as reenable_exc:
+        await mgr.update(row.cron_id, enabled=1)
+    assert reenable_exc.value.code == ErrorCode.BACKEND_TYPE_NOT_ALLOWED

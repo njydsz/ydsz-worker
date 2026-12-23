@@ -17,6 +17,8 @@ if TYPE_CHECKING:
     from ydsz.infra.db.repos.agents import AgentRow
     from ydsz.infra.db.repos.providers import ProviderRepo
 
+PROVIDER_DISPLAY_NAME_MAX_LENGTH = 100
+
 KIND_TO_PROTOCOL: dict[str, str] = {
     "openai": "openai",
     "anthropic": "anthropic",
@@ -414,3 +416,21 @@ __all__ = [
     "clear_stale_pins_for_provider",
     "enabled_model_refs",
 ]
+
+
+def resolve_provider_display_name(extra: dict[str, Any] | None) -> str | None:
+    """Return the optional user-editable display label stored in ``extra_json``."""
+    if not isinstance(extra, dict):
+        return None
+    raw = extra.get("display_name")
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    return cleaned[:PROVIDER_DISPLAY_NAME_MAX_LENGTH]
+
+
+def provider_display_name_from_row(row: Any) -> str | None:
+    """Return the validated ``display_name`` from a provider DB row, or ``None``."""
+    return resolve_provider_display_name(_provider_extra_dict(row))

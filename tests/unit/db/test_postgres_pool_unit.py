@@ -35,6 +35,4 @@ def test_pg_connection_proxy_executemany_uses_cursor() -> None:
 
     proxy = _PgConnectionProxy(Conn())
     proxy.executemany("INSERT INTO t VALUES (?, ?)", [(1, 2), (3, 4)])
-    assert calls == [
-        ("executemany", "INSERT INTO t VALUES (%s, %s)", [(1, 2), (3, 4)])
-    ]
+    assert calls == [("executemany", "INSERT INTO t VALUES (%s, %s)", [(1, 2), (3, 4)])]
