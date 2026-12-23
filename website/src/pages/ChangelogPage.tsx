@@ -22,6 +22,26 @@ interface VersionEntry {
 
 const VERSIONS: VersionEntry[] = [
   {
+    version: '0.5.261223',
+    codename: '会话模式与 Windows 服务',
+    date: '2026-12-23',
+    summary: '聊天会话模式菜单与 ACP 会话模式路由、Windows 服务安装与生命周期管理、电脑操控守卫、密钥字段工具与 PG 知识图谱、记忆可视化回顾。',
+    groups: [
+      {
+        labelKey: 'cl.new',
+        icon: '✨',
+        color: 'yuanbao',
+        items: [
+          { text: '聊天会话模式（Session Mode）菜单与 ACP 会话模式路由' },
+          { text: 'Windows 服务：安装 / 卸载 / 状态与启动生命周期管理（service CLI、launch 停机 Hook）' },
+          { text: '电脑操控守卫：活动检测、开关与共享资产防护' },
+          { text: 'infra/utils/secret_fields 密钥字段工具；PostgreSQL 知识图谱与沙箱后端加固' },
+          { text: '记忆可视化回顾（visual review）与 Webauthn 设置样式刷新' },
+        ],
+      },
+    ],
+  },
+  {
     version: '0.4.261223',
     codename: '电脑操控与部署',
     date: '2026-12-23',

@@ -108,14 +108,14 @@ Options:
 ## `ydsz-worker service`
 
 Install and manage the Ydsz Worker system service. The backend is detected
-automatically (systemd on Linux, launchd on macOS); the scope
-(`user` vs `system`) can be forced via `--scope` or
-`YDSZ_SERVICE_SCOPE`.
+automatically (systemd on Linux, launchd on macOS, the Windows SCM via
+`sc.exe` on Windows); the scope (`user` vs `system`) can be forced via
+`--scope` or `YDSZ_SERVICE_SCOPE`.
 
 ```
 Usage: ydsz-worker service [OPTIONS] COMMAND [ARGS]...
 
-  Manage the Ydsz Worker system service (systemd on Linux, launchd on macOS).
+  Manage the Ydsz Worker system service (systemd on Linux, launchd on macOS, Windows SCM).
 
 Commands:
   start     Install (if missing) and start the service.
@@ -126,6 +126,16 @@ Commands:
 
 `status` probes the HTTP health endpoint and prints journal/log hints
 on failure.
+
+On Windows, installing the service requires an elevated (Administrator)
+prompt. The default `--scope user` runs the service as the current account,
+so `--password` (or an interactive prompt) supplies that account's password;
+`--scope system` runs under `LocalSystem`. The service binary is
+`<python> -m ydsz.infra.setup.win_service run --home <YDSZ_HOME>`, so the
+data directory does not depend on the service account's profile. Logs go to
+`<YDSZ_HOME>/logs/ydsz.log`; inspect the service with `sc query ydsz` and
+`qc`/`stop` are driven by `service status` / `service stop`. Uninstall with
+`sc delete ydsz` from an elevated prompt.
 
 On Linux, `start` and `restart` install a systemd drop-in
 (`ydsz-worker.service.d/10-nofile.conf`) with `LimitNOFILE=65535` (user
@@ -256,7 +266,7 @@ Commands:
   test          Test a channel (instantiate → start → stop).
   config        Edit channel config offline.
   feishu-setup  Drive the Feishu bot-creator flow.
-  bind          Bind-group helper for WeCom / Weixin (QR login, etc.).
+  bind          QR bind group: qq | wecom | weixin.
 ```
 
 ## `ydsz-worker cron`

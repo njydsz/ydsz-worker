@@ -7,12 +7,12 @@
 <p align="center">
   <a href="https://www.python.org/downloads/"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" /></a>
-  <a href="pyproject.toml"><img alt="Version 0.4.261223" src="https://img.shields.io/badge/version-0.4.261223-7b61ff?style=flat-square" /></a>
+  <a href="pyproject.toml"><img alt="Version 0.5.261223" src="https://img.shields.io/badge/version-0.5.261223-7b61ff?style=flat-square" /></a>
   <a href="https://pypi.org/project/ydsz-worker/"><img src="https://img.shields.io/pypi/v/ydsz-worker" alt="PyPI" /></a>
   <a href="https://github.com/astral-sh/ruff"><img alt="Code Style: Ruff" src="https://img.shields.io/badge/code%20style-ruff-000000?logo=ruff&logoColor=white" /></a>
 </p>
 
-> 文档基线：撰写时的当前工作区代码（含最新提交 `3b5910e` 及后续未提交改动），包版本 `0.4.261223`，数据库最高迁移版本 `032`。本文以源码和实测命令为准；部分专题文档（如 `docs/api.md`、`docs/acp.md`、产品需求文档）仍保留滞后表述，差异已在对应章节和文末说明。
+> 文档基线：撰写时的当前工作区代码（含最新提交 `3b5910e` 及后续未提交改动），包版本 `0.5.261223`，数据库最高迁移版本 `032`。本文以源码和实测命令为准；部分专题文档（如 `docs/api.md`、`docs/acp.md`、产品需求文档）仍保留滞后表述，差异已在对应章节和文末说明。
 
 ## 目录
 
@@ -409,7 +409,7 @@ helm upgrade --install ydsz deploy/helm/ydsz \
 
 **Helm 部署注意事项**：
 
-- `values.yaml` 默认 `image.repository` 为 `ghcr.io/tencentcloud/ydsz`，且 `image.tag` 为空时回退到 Chart `appVersion`（`0.3.261223`，落后于本包 `0.4.261223`）。该仓库属于上游引用，使用前请确认镜像确实已发布，或覆盖为自有构建推送的镜像，并**显式指定 `image.tag`**（本地向量、OCR、桌面需 `full` 标签）。
+- `values.yaml` 默认 `image.repository` 为 `ghcr.io/tencentcloud/ydsz`，且 `image.tag` 为空时回退到 Chart `appVersion`（已随本版升至 `0.5.261223`）。该仓库属于上游引用，使用前请确认镜像确实已发布，或覆盖为自有构建推送的镜像，并**显式指定 `image.tag`**（本地向量、OCR、桌面需 `full` 标签）。
 - 多副本时 `YDSZ_HOME` 位于 `emptyDir`（非共享持久卷），因此专家文件工作区必须使用 PostgreSQL、OpenSandbox、CubeSandbox 或对象存储等可跨副本访问的后端，不能依赖单机本地磁盘。
 - 更多说明见 [deploy/helm/ydsz/README_CN.md](deploy/helm/ydsz/README_CN.md)（其中引用的 `docs/cluster_CN.md` 在当前仓库不存在，请以模板和 `values.yaml` 实际定义为准）。
 
@@ -499,7 +499,7 @@ YDSZ_DESKTOP_URL=http://127.0.0.1:8088 wails3 dev
 
 ## CLI 速查
 
-安装后命令入口为 `ydsz-worker`（源码目录下可用 `uv run ydsz-worker`）。`--version` 实测输出 `ydsz-worker v0.4.261223`。当前 `src/ydsz/cli/registry.py` 共注册 **24 个一级命令**（以下子命令均经 `--help` 实测）：
+安装后命令入口为 `ydsz-worker`（源码目录下可用 `uv run ydsz-worker`）。`--version` 实测输出 `ydsz-worker v0.5.261223`。当前 `src/ydsz/cli/registry.py` 共注册 **24 个一级命令**（以下子命令均经 `--help` 实测）：
 
 | 一级命令 | 主要子命令 | 说明 |
 |----------|-----------|------|

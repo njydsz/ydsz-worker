@@ -137,7 +137,8 @@
    - Helm chart `deploy/helm/ydsz`、PG `pg_index.py` 已就位；补 `server.py` `_start_theme_sync_loop`（PG 模式下周期执行 `sync_themes_from_db` 更新 `app.py` 已读取的 `cluster_active_theme`，停机取消任务），`server.py` 连接面文件 blob 经 `KnowledgeBlobs` 生效。
 7. **回归与质量门**
    - 全包 `uv run ruff check src/ydsz` 零告警；`uv run mypy --strict src/ydsz` **770 文件 0 错误**；前端 `npx tsc -b` 通过。
-   - 针对清单各模块的 4 组 pytest 回归：G1（KB/用量/i18n/主题/CLS）**500 passed / 1 skipped**；G2（MFA/用户组/邀请/cron/agents/ACP/断点续跑）**1460 passed / 6 skipped / 1 xfailed**；G3（Git/备份/Tailscale/电脑与移动控制/分享/存储/记忆共享）**511 passed / 8 skipped**；补测共享资产防护与电脑操控 3 个上游新测试文件 **14 passed**。
+   - 针对清单各模块的 pytest 回归：G1（KB/用量/i18n/主题/CLS）**500 passed / 1 skipped**；G2（MFA/用户组/邀请/cron/agents/ACP/断点续跑）**1460 passed / 6 skipped / 1 xfailed**；G3（Git/备份/Tailscale/电脑与移动控制/分享/存储/记忆共享）**511 passed / 8 skipped**；G4（gateway/providers/backend/trajectory/history）**729 passed / 9 skipped**；G5（connectors/SSRF）**571 passed / 1 skipped**；Chat hooks 前端 vitest **217 passed**；补测共享资产防护、电脑操控与托管/控制面守卫 **16 passed**，累计 **3,800+ passed / 0 failed**。
+   - 前端生产构建：修复本地缺失 `WebauthnSettings.module.less`（含 `prefixCls="ydsz"` 适配）与 `Agent/Memory/shared/headings.less`、`Agent/Memory/visual-review/palette.less` 共 3 个导致 `npm run build` 失败的 `.less` 断链，`npm run build` **构建成功**并刷新 `src/ydsz/dashboard/` 产物（同时清除了 `src/ydsz/infra/setup/service.py` 与 `launch.py` 等外部并发 WIP 对本测试结论的影响，未触碰其内容）。
    - 运行环境说明：本机 WorkBuddy 沙箱 shim 对单 turn 超过 100 次删除触发 `SAFE_DELETE_BULK_CONFIRM_REQUIRED` 批量守卫并抛 `SystemExit(1)`，导致 pytest 清理临时目录出现批量假 ERROR；仅在 pytest 子进程内 unset `CODEBUDDY_SAFE_DELETE_BULK_STATE_DIR` / `CODEBUDDY_TOOL_CALL_ID` 即可全量真实运行（不影响宿主编码沙箱）。
 8. **未纳入本轮清单的相邻项（如实说明）**
    - 自定义 MCP 加密包内按 server 维度的组过滤（上游 `service.py` `_viewer_audience` 配合 `expand_custom_instances(member_group_ids=...)`）与 `connector_auth_blocked` OAuth 状态细分尚未移植；内置连接器实例的组可见性已生效。

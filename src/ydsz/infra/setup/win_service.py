@@ -67,9 +67,7 @@ _ENABLED_START_TYPES = {_BOOT_START, _SYSTEM_START, _AUTO_START}
 
 # Field labels are English on most systems but localise on some (zh-CN
 # prints ``状态``); the numeric code is stable everywhere.
-_STATE_CODE_RE = re.compile(
-    r"^\s*(?:STATE|状态)\s*:\s*(?P<code>\d+)", re.MULTILINE | re.IGNORECASE
-)
+_STATE_CODE_RE = re.compile(r"^\s*(?:STATE|状态)\s*:\s*(?P<code>\d+)", re.MULTILINE | re.IGNORECASE)
 _START_TYPE_CODE_RE = re.compile(
     r"^\s*(?:START_TYPE|启动类型)\s*:\s*(?P<code>\d+)", re.MULTILINE | re.IGNORECASE
 )
@@ -236,16 +234,18 @@ if sys.platform == "win32":
             ("dwWaitHint", wintypes.DWORD),
         ]
 
-    class SERVICE_TABLE_ENTRYW(ctypes.Structure):
-        _fields_ = [
-            ("lpServiceName", wintypes.LPWSTR),
-            ("lpServiceProc", ctypes.c_void_p),
-        ]
-
     _HANDLER_FN = ctypes.WINFUNCTYPE(
         ctypes.c_int, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID
     )
     _SERVICE_MAIN_FN = ctypes.WINFUNCTYPE(None, wintypes.DWORD, ctypes.POINTER(wintypes.LPWSTR))
+
+    class SERVICE_TABLE_ENTRYW(ctypes.Structure):
+        _fields_ = [
+            ("lpServiceName", wintypes.LPWSTR),
+            # The WINFUNCTYPE class itself as the field type lets ctypes accept
+            # the callback instance directly (no cast needed).
+            ("lpServiceProc", _SERVICE_MAIN_FN),
+        ]
 
     _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     _register_ctrl_handler = _advapi32.RegisterServiceCtrlHandlerExW
@@ -391,7 +391,7 @@ if sys.platform == "win32":
 
         table = (SERVICE_TABLE_ENTRYW * 1)()
         table[0].lpServiceName = SERVICE_NAME
-        table[0].lpServiceProc = ctypes.cast(state.service_main_ref, ctypes.c_void_p)
+        table[0].lpServiceProc = state.service_main_ref
         if not _dispatch_table(table):
             logger.error(
                 "StartServiceCtrlDispatcher failed (%d) — is this process started by the SCM?",

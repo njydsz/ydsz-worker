@@ -12,7 +12,7 @@ five Python packages that make up the Ydsz Worker system.
 
 | Package | PyPI name | Current version | Role |
 |---------|-----------|-----------------|------|
-| ydsz-worker | `ydsz-worker` | `0.4.261223` | Root package (FastAPI server + CLI + dashboard) |
+| ydsz-worker | `ydsz-worker` | `0.5.261223` | Root package (FastAPI server + CLI + dashboard) |
 | ydsz-harness | `ydsz-harness` | `1.0.16` | Agent harness runtime (SOUL, skills, experts, plugins) |
 | ydsz-gateway | `ydsz-gateway` | `1.0.8` | IM channel gateway (DingTalk, WeCom, Feishu, Telegram, QQ, Slack, WhatsApp) |
 | ydsz-browser | `ydsz-browser` | `1.0.1` | Browser automation (CDP) |

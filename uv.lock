@@ -5754,7 +5754,7 @@ dev = [
 
 [[package]]
 name = "ydsz-worker"
-version = "0.4.261223"
+version = "0.5.261223"
 source = { editable = "." }
 dependencies = [
     { name = "acme" },
