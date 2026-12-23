@@ -1,7 +1,5 @@
 # 部署
 
-[English](README.md)
-
 | 目录 | 内容 |
 |------|------|
 | [docker/](docker/README.md) | 镜像构建、Compose、容器入口 |
