@@ -20,7 +20,8 @@ import (
 //go:embed assets/*
 var assets embed.FS
 
-const trayDoubleClick = 400 * time.Millisecond
+// singleInstanceID 单实例标识：重复启动时把已有窗口前置而不是再拉起一个进程。
+const singleInstanceID = "com.ydszworker.desktop"
 
 // App is the Wails service bound to the shell UI.
 type App struct {
@@ -33,11 +34,11 @@ type App struct {
 	mu             sync.Mutex
 	quitting       bool
 
-	trayClickMu    sync.Mutex
-	lastTrayClick  time.Time
-	trayClickTimer *time.Timer
 	drops          dropServer
 	ownsListenPort bool
+
+	bootMu  sync.Mutex
+	booting bool
 }
 
 func (a *App) ServiceName() string { return "desktop" }
@@ -149,6 +150,13 @@ func (a *App) applyDashboardPrefs(s Settings) {
 		`(function(){try{localStorage.setItem('ydsz:ui-locale',%s);}catch(e){}})();`,
 		jsonString(string(s.Locale)),
 	)
+	// 供前端「关于」展示本机环境：日志 / 数据目录（仅桌面壳运行时有值）。
+	if support, err := json.Marshal(a.GetSupportInfo()); err == nil {
+		js += fmt.Sprintf(
+			`(function(){try{localStorage.setItem('ydsz:support',%s);}catch(e){}})();`,
+			jsonString(string(support)),
+		)
+	}
 	a.window.ExecJS(js)
 }
 
@@ -164,7 +172,67 @@ func (a *App) setStatus(msg string) {
 	a.app.Event.Emit("desktop:status", msg)
 }
 
+// fail 上报启动/运行故障：既刷新状态文案，也广播 desktop:failed，
+// 让启动页进入诊断态（展示错误详情 + 日志位置 + 重试）。
+func (a *App) fail(msg string) {
+	a.setStatus(msg)
+	if a.app == nil {
+		return
+	}
+	a.app.Event.Emit("desktop:failed", msg)
+}
+
+// failedPayload 是 desktop:failed 事件的载荷：错误信息 + 环境自检 + 目标站点。
+// 自检只在「服务已启动但连不上」类故障（waitHealth 超时）附带。
+type failedPayload struct {
+	Message     string `json:"message"`
+	Diagnostics string `json:"diagnostics"`
+	Target      string `json:"target"`
+}
+
+// failWithDiagnostics 在等待健康检查失败时收集本机回环 / 端口 / 防火墙证据，
+// 帮助区分「服务没起来」与「回环被安全软件拦截」。
+func (a *App) failWithDiagnostics(msg, target string, port int) {
+	a.setStatus(msg)
+	if a.app == nil {
+		return
+	}
+	a.app.Event.Emit("desktop:failed", failedPayload{
+		Message:     msg,
+		Diagnostics: collectLoopbackDiagnostics(port),
+		Target:      target,
+	})
+}
+
+// SupportInfo 供启动诊断面板展示本机环境（日志与数据目录）。
+type SupportInfo struct {
+	LogPath string `json:"logPath"`
+	DataDir string `json:"dataDir"`
+}
+
+func (a *App) GetSupportInfo() SupportInfo {
+	return SupportInfo{LogPath: shellLogPath(), DataDir: ydszHome()}
+}
+
+// RetryBoot 供用户在启动失败后重试；boot 自身保证不并发执行。
+func (a *App) RetryBoot() {
+	go a.boot()
+}
+
 func (a *App) boot() {
+	a.bootMu.Lock()
+	if a.booting {
+		a.bootMu.Unlock()
+		return
+	}
+	a.booting = true
+	a.bootMu.Unlock()
+	defer func() {
+		a.bootMu.Lock()
+		a.booting = false
+		a.bootMu.Unlock()
+	}()
+
 	locale := LocaleEN
 	if a.store != nil {
 		locale = a.store.get().Locale
@@ -172,7 +240,7 @@ func (a *App) boot() {
 	if url := os.Getenv("YDSZ_DESKTOP_URL"); url != "" {
 		a.setStatus(desktopText(locale, copyStatusConnecting))
 		if err := waitHealth(locale, url, 60*time.Second); err != nil {
-			a.setStatus(err.Error())
+			a.failWithDiagnostics(err.Error(), url, portFromURL(url))
 			return
 		}
 		a.showDashboard(url)
@@ -180,19 +248,19 @@ func (a *App) boot() {
 	}
 	a.setStatus(desktopText(locale, copyStatusCheckingRuntime))
 	if err := ensurePortable(locale, a.setStatus); err != nil {
-		a.setStatus(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	root := portableDir()
 	a.mu.Lock()
-		stopYdsz(a.cmd)
+	stopYdsz(a.cmd)
 	a.cmd = nil
 	a.mu.Unlock()
 	host, preferred := resolveListen()
 	if existing := findRunningDashboard(host, preferred); existing != "" {
 		a.setStatus(desktopText(locale, copyStatusUsingExisting))
 		if err := waitHealth(locale, existing, 30*time.Second); err != nil {
-			a.setStatus(err.Error())
+			a.failWithDiagnostics(err.Error(), existing, preferred)
 			return
 		}
 		a.showDashboard(existing)
@@ -204,11 +272,11 @@ func (a *App) boot() {
 		var bind cannotBindError
 		switch {
 		case errors.As(err, &busy):
-			a.setStatus(desktopText(locale, copyErrorNoFreePort, busy.From, busy.To))
+			a.fail(desktopText(locale, copyErrorNoFreePort, busy.From, busy.To))
 		case errors.As(err, &bind):
-			a.setStatus(desktopText(locale, copyErrorCannotBind, bind.Host, bind.Port, bind.Err.Error()))
+			a.fail(desktopText(locale, copyErrorCannotBind, bind.Host, bind.Port, bind.Err.Error()))
 		default:
-			a.setStatus(err.Error())
+			a.fail(err.Error())
 		}
 		return
 	}
@@ -217,13 +285,13 @@ func (a *App) boot() {
 	a.cmd = cmd
 	a.mu.Unlock()
 	if err != nil {
-		a.setStatus(err.Error())
+		a.fail(err.Error())
 		return
 	}
 	base := dashboardURL(host, port)
 	a.setStatus(desktopText(locale, copyStatusStartingService))
 	if err := waitHealth(locale, base, 2*time.Minute); err != nil {
-		a.setStatus(err.Error())
+		a.failWithDiagnostics(err.Error(), base, port)
 		return
 	}
 	if err := writeDesktopPort(port); err != nil {
@@ -248,6 +316,9 @@ func (a *App) showDashboard(base string) {
 		a.applyDashboardPrefs(s)
 	}()
 	a.setStatus(desktopText(s.Locale, copyStatusReady))
+	if a.app != nil {
+		a.app.Event.Emit("desktop:ready", base)
+	}
 }
 
 func (a *App) hideToTray() {
@@ -279,28 +350,6 @@ func (a *App) toggleMainWindow() {
 	a.showWindow()
 }
 
-func (a *App) onTrayLeftClick() {
-	a.trayClickMu.Lock()
-	defer a.trayClickMu.Unlock()
-	if a.trayClickTimer != nil {
-		a.trayClickTimer.Stop()
-		a.trayClickTimer = nil
-	}
-	now := time.Now()
-	if !a.lastTrayClick.IsZero() && now.Sub(a.lastTrayClick) < trayDoubleClick {
-		a.lastTrayClick = time.Time{}
-		go a.toggleMainWindow()
-		return
-	}
-	a.lastTrayClick = now
-	a.trayClickTimer = time.AfterFunc(trayDoubleClick, func() {
-		a.trayClickMu.Lock()
-		a.trayClickTimer = nil
-		a.trayClickMu.Unlock()
-		a.showWindow()
-	})
-}
-
 func (a *App) installDragOverlay() {
 	if a.window == nil {
 		return
@@ -329,6 +378,9 @@ func (a *App) requestQuit() {
 }
 
 func main() {
+	if logFile := setupShellLog(); logFile != nil {
+		defer func() { _ = logFile.Close() }()
+	}
 	store := &settingsStore{cur: loadSettings()}
 	appName := localizedAppName(store.get().Locale)
 	api := &App{
@@ -345,6 +397,13 @@ func main() {
 		},
 		Assets: application.AssetOptions{
 			Handler: application.BundledAssetFileServer(assets),
+		},
+		// 单实例：重复启动只把已有窗口前置，避免多起一个本地服务进程。
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: singleInstanceID,
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
+				api.showWindow()
+			},
 		},
 		Windows: application.WindowsOptions{
 			DisableQuitOnLastWindowClosed: true,
@@ -363,17 +422,51 @@ func main() {
 		applyAppIcon(app)
 	})
 
+	// 首启几何：按主屏幕工作区比例取值并居中（Windows），其余平台沿用默认尺寸；
+	// Windows 可在设置中回退到系统原生标题栏（重启生效）。
+	chromeFrameless, chromeTranslucent, chromeBackdrop := windowChromeOptions()
+	if runtime.GOOS == "windows" && store.get().SystemTitlebar {
+		chromeFrameless, chromeTranslucent = false, false
+		chromeBackdrop = application.Auto
+	}
+	bgType := application.BackgroundTypeSolid
+	if chromeTranslucent {
+		bgType = application.BackgroundTypeTranslucent
+	}
+	winW, winH := defaultWindowGeometry()
+	// 复用上次的位置 / 尺寸（Windows 下校验仍在某块屏幕内），否则居中首启。
+	initPos := application.WindowCentered
+	initX, initY := 0, 0
+	if x, y, w, h, ok := startupGeometry(store.get().Window); ok {
+		initX, initY, winW, winH = x, y, w, h
+		initPos = application.WindowXY
+	}
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:                appName,
-		Width:                1200,
-		Height:               800,
+		Width:                winW,
+		Height:               winH,
+		X:                    initX,
+		Y:                    initY,
+		MinWidth:             defaultWinMinWidth,
+		MinHeight:            defaultWinMinHeight,
 		URL:                  "/",
-		Frameless:            true,
+		Frameless:            chromeFrameless,
+		BackgroundType:       bgType,
+		InitialPosition:      initPos,
+		StartState:           application.WindowStateNormal,
 		AllowSimpleEventEmit: true,
 		EnableFileDrop:       true,
 		BackgroundColour:     application.NewRGB(247, 248, 250),
+		Windows: application.WindowsWindow{
+			// 保留 frameless 的 Aero 阴影与 Win11 圆角；WebView2 原生命中测试支撑 app-region 自绘标题栏。
+			DisableFramelessWindowDecorations: false,
+			NonClientRegionSupport:            chromeFrameless,
+			BackdropType:                      chromeBackdrop,
+		},
 	})
 	api.window = win
+	api.startMaximisedSync()
+	api.trackWindowGeometry(win)
 	app.Event.On("desktop:toggle-maximise", func(_ *application.CustomEvent) {
 		win.ToggleMaximise()
 	})
@@ -388,7 +481,7 @@ func main() {
 	win.OnWindowEvent(events.Windows.WebViewNavigationCompleted, installDragOverlay)
 	win.OnWindowEvent(events.Linux.WindowLoadFinished, installDragOverlay)
 	settingsWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            appName+" Settings",
+		Title:            appName + " Settings",
 		Width:            settingsWindowWidth,
 		Height:           settingsWindowOuterHeight(),
 		URL:              "/?settings=1",
@@ -415,6 +508,12 @@ func main() {
 			return
 		}
 		e.Cancel()
+		// macOS 点关闭按系统习惯保留 Dock 图标（应用继续运行）；
+		// Windows / Linux 由「关闭窗口时退出」偏好决定。
+		if runtime.GOOS != "darwin" && api.store.get().CloseOnClose {
+			api.requestQuit()
+			return
+		}
 		api.hideToTray()
 	})
 	win.OnWindowEvent(events.Common.WindowMinimise, func(_ *application.WindowEvent) {
@@ -430,17 +529,7 @@ func main() {
 		settingsWin.Hide()
 	})
 
-	tray := app.SystemTray.New()
-	applyTrayIcon(tray)
-	tray.SetTooltip(appName)
-	tray.AttachWindow(settingsWin).WindowOffset(6)
-	showSettings := func() { tray.ShowWindow() }
-	if trayLeftClickShowsSettings(runtime.GOOS) {
-		tray.OnClick(showSettings)
-	} else {
-		tray.OnClick(func() { api.onTrayLeftClick() })
-	}
-	tray.OnRightClick(showSettings)
+	setupTray(app, win, settingsWin, api, appName)
 
 	if _, err := api.setAutostart(store.get().Autostart); err != nil {
 		log.Printf("sync autostart: %v", err)

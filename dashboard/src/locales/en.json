@@ -18,7 +18,27 @@
     "group": "Window controls",
     "minimize": "Minimize",
     "maximize": "Maximize",
+    "restore": "Restore",
     "close": "Close"
+  },
+  "about": {
+    "title": "About Ydsz Worker",
+    "version": "Version",
+    "runMode": "Runtime",
+    "runModeDesktop": "Desktop app",
+    "runModeBrowser": "Web browser",
+    "shellChrome": "Window chrome",
+    "chromeMac": "Custom title bar (macOS)",
+    "chromeWindows": "Custom title bar (Windows)",
+    "dataDir": "Data directory",
+    "logPath": "Log file",
+    "language": "Language",
+    "theme": "Theme",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "palette": "Brand palette",
+    "timezone": "Server timezone",
+    "origin": "Service URL"
   },
   "common": {
     "save": "Save",

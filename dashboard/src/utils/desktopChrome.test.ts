@@ -5,9 +5,12 @@ import {
   applyDesktopChrome,
   CHROME_END_PAD_ATTR,
   chromeEndPadValue,
+  DESKTOP_MAXIMISED_EVENT,
   emitDesktopWindowAction,
+  installDesktopMaximisedBridge,
   installDesktopWindowDrag,
   isDesktopShell,
+  readDesktopSupport,
   resolveDesktopChromeStyle,
   shouldArmDesktopDrag,
   titleRowEndPadding,
@@ -146,6 +149,52 @@ describe("desktopChrome", () => {
 
     region.remove();
     chrome.remove();
+  });
+
+  it("reads shell-injected support info from localStorage", () => {
+    const store = new Map<string, string>([
+      [
+        "ydsz:support",
+        JSON.stringify({ logPath: "/tmp/a.log", dataDir: "/tmp" }),
+      ],
+    ]);
+    const win = {
+      localStorage: { getItem: (k: string) => store.get(k) ?? null },
+    };
+    expect(readDesktopSupport(win)).toEqual({
+      logPath: "/tmp/a.log",
+      dataDir: "/tmp",
+    });
+    expect(
+      readDesktopSupport({ localStorage: { getItem: () => null } }),
+    ).toEqual({});
+    expect(
+      readDesktopSupport({ localStorage: { getItem: () => "{not json" } }),
+    ).toEqual({});
+  });
+
+  it("installs the maximised hook exactly once and dispatches state", () => {
+    expect(installDesktopMaximisedBridge()).toBe(true);
+    expect(installDesktopMaximisedBridge()).toBe(false);
+
+    const seen: boolean[] = [];
+    const onChange = (event: Event) =>
+      seen.push((event as CustomEvent<boolean>).detail);
+    window.addEventListener(DESKTOP_MAXIMISED_EVENT, onChange);
+    (
+      window as Window & {
+        __YDSZ_DESKTOP_SET_MAXIMISED__?: (m: boolean) => void;
+      }
+    ).__YDSZ_DESKTOP_SET_MAXIMISED__?.(true);
+    window.removeEventListener(DESKTOP_MAXIMISED_EVENT, onChange);
+
+    expect(document.documentElement.getAttribute("data-maximized")).toBe(
+      "true",
+    );
+    expect(seen).toEqual([true]);
+    delete (window as Window & { __YDSZ_DESKTOP_SET_MAXIMISED__?: unknown })
+      .__YDSZ_DESKTOP_SET_MAXIMISED__;
+    document.documentElement.removeAttribute("data-maximized");
   });
 
   it("starts a Wails window drag after a move on an armed title-bar target", () => {

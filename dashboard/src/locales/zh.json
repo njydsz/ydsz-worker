@@ -18,7 +18,27 @@
     "group": "窗口控制",
     "minimize": "最小化",
     "maximize": "最大化",
+    "restore": "还原",
     "close": "关闭"
+  },
+  "about": {
+    "title": "关于 云顶数字工作台",
+    "version": "当前版本",
+    "runMode": "运行形态",
+    "runModeDesktop": "桌面客户端",
+    "runModeBrowser": "浏览器访问",
+    "shellChrome": "窗口外观",
+    "chromeMac": "自绘标题栏（macOS）",
+    "chromeWindows": "自绘标题栏（Windows）",
+    "dataDir": "数据目录",
+    "logPath": "日志文件",
+    "language": "界面语言",
+    "theme": "主题模式",
+    "themeLight": "浅色",
+    "themeDark": "深色",
+    "palette": "品牌配色",
+    "timezone": "服务器时区",
+    "origin": "服务地址"
   },
   "common": {
     "save": "保存",

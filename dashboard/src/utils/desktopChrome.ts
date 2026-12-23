@@ -1,5 +1,6 @@
 type DesktopWindow = Window & {
   _wails?: { invoke?: (message: string) => void };
+  __YDSZ_DESKTOP_SET_MAXIMISED__?: (maximised: boolean) => void;
 };
 
 export type DesktopChromeStyle = "mac" | "windows";
@@ -76,6 +77,51 @@ export function applyDesktopChrome(
   }
   root.dataset.ydszDesktopChrome = style;
   root.style.setProperty(INSET_VAR, `${WINDOW_CONTROLS_INSET[style]}px`);
+}
+
+/** Shell-provided host info injected into localStorage by the Go shell. */
+export type DesktopSupportInfo = {
+  logPath?: string | null;
+  dataDir?: string | null;
+};
+
+export const DESKTOP_SUPPORT_STORAGE_KEY = "ydsz:support";
+export const DESKTOP_MAXIMISED_EVENT = "ydsz:maximised";
+
+/** Read the shell-injected support info; absent in a plain browser session. */
+export function readDesktopSupport(
+  win: Pick<Window, "localStorage"> = window,
+): DesktopSupportInfo {
+  try {
+    const raw = win.localStorage.getItem(DESKTOP_SUPPORT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<DesktopSupportInfo>;
+    return {
+      logPath: typeof parsed.logPath === "string" ? parsed.logPath : null,
+      dataDir: typeof parsed.dataDir === "string" ? parsed.dataDir : null,
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Install the callback the Go shell calls when the real window state changes.
+ * Wails has no maximise event, so the shell polls and injects this hook.
+ */
+export function installDesktopMaximisedBridge(): boolean {
+  const win = window as DesktopWindow;
+  if (typeof win.__YDSZ_DESKTOP_SET_MAXIMISED__ === "function") return false;
+  win.__YDSZ_DESKTOP_SET_MAXIMISED__ = (maximised: boolean) => {
+    document.documentElement.setAttribute(
+      "data-maximized",
+      maximised ? "true" : "false",
+    );
+    window.dispatchEvent(
+      new CustomEvent<boolean>(DESKTOP_MAXIMISED_EVENT, { detail: maximised }),
+    );
+  };
+  return true;
 }
 
 export function emitDesktopWindowAction(

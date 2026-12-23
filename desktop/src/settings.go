@@ -21,7 +21,21 @@ type Settings struct {
 	Autostart      bool   `json:"autostart"`
 	MinimizeToTray bool   `json:"minimizeToTray"`
 	PreventSleep   bool   `json:"preventSleep"`
-	Port           int    `json:"port,omitempty"`
+	// CloseOnClose: 点击关闭按钮时直接退出应用（默认 false = 隐藏到托盘继续运行）。
+	CloseOnClose bool `json:"closeOnClose"`
+	// SystemTitlebar: Windows 下使用系统原生标题栏而非自绘标题栏（重启生效）。
+	SystemTitlebar bool `json:"systemTitlebar"`
+	// Window 记忆主窗口位置与尺寸（仅窗口非最大化时记录； nil = 首次运行 / 无记忆）。
+	Window *WindowGeometry `json:"window,omitempty"`
+	Port   int             `json:"port,omitempty"`
+}
+
+// WindowGeometry 是主窗口的位置与尺寸（逻辑像素 / DIP），仅做本机记忆用。
+type WindowGeometry struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 func defaultSettings() Settings {
@@ -30,6 +44,8 @@ func defaultSettings() Settings {
 		Autostart:      false,
 		MinimizeToTray: true,
 		PreventSleep:   false,
+		CloseOnClose:   false,
+		SystemTitlebar: false,
 		Port:           8088,
 	}
 }
@@ -92,6 +108,10 @@ func (st *settingsStore) save(next Settings) error {
 	defer st.mu.Unlock()
 	if next.Port == 0 {
 		next.Port = 8088
+	}
+	// 未提交的调用方（如只改外观项）不应抹掉已有窗口记忆。
+	if next.Window == nil {
+		next.Window = st.cur.Window
 	}
 	if err := os.MkdirAll(ydszHome(), 0o755); err != nil {
 		return err

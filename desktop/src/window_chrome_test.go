@@ -66,6 +66,18 @@ func TestSplashLoadingCardWrapsProgressAndStatus(t *testing.T) {
 		`class="loading-footer"`,
 		`class="loading-bar"`,
 		`id="status"`,
+		`id="loading-detail"`,
+		`id="detail-text"`,
+		`id="detail-diag"`,
+		`id="detail-meta"`,
+		`id="retry-boot"`,
+		`id="export-diag"`,
+		`id="quit-app"`,
+		`"GetSupportInfo"`,
+		`"RetryBoot"`,
+		`"desktop:failed"`,
+		`"desktop:ready"`,
+		`payloadObject`,
 		`.loading-card {`,
 		`border-radius: 14px`,
 		`box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06)`,
@@ -152,7 +164,7 @@ func TestSettingsWindowSizeFitsContent(t *testing.T) {
 	if settingsWindowWidth != 400 {
 		t.Fatalf("settings width is %d, expected 400", settingsWindowWidth)
 	}
-	if settingsWindowHeight >= 500 {
+	if settingsWindowHeight >= 640 {
 		t.Fatalf("settings height %d leaves empty space under the form", settingsWindowHeight)
 	}
 	if settingsWindowHeight < 456 {

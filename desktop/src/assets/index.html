@@ -403,6 +403,52 @@
       .loading.is-error .loading-status {
         color: #991b1b;
       }
+      .loading-detail {
+        display: none;
+        width: 100%;
+        margin-top: 4px;
+        flex-direction: column;
+        gap: 8px;
+        text-align: left;
+      }
+      .loading.is-error .loading-detail {
+        display: flex;
+      }
+      .detail-text {
+        margin: 0;
+        font-size: 12.5px;
+        line-height: 1.55;
+        color: #991b1b;
+        word-break: break-all;
+      }
+      .detail-meta {
+        margin: 0;
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--text-tertiary);
+        word-break: break-all;
+        white-space: pre-line;
+      }
+      .detail-diag {
+        margin: 0;
+        max-height: 168px;
+        overflow: auto;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: #fbfcfd;
+        border: 1px solid var(--border);
+        font-size: 11.5px;
+        line-height: 1.5;
+        white-space: pre-wrap;
+        word-break: break-all;
+        color: var(--text-secondary);
+        text-align: left;
+      }
+      .detail-actions {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
       @keyframes loading-slide {
         0% {
           transform: translateX(-120%);
@@ -501,6 +547,16 @@
           </div>
           <p class="loading-status" id="status">正在启动，请稍候…</p>
         </div>
+        <div class="loading-detail" id="loading-detail">
+          <p class="detail-text" id="detail-text"></p>
+          <pre class="detail-diag hidden" id="detail-diag"></pre>
+          <p class="detail-meta" id="detail-meta"></p>
+          <div class="detail-actions">
+            <button class="primary" id="retry-boot">重试</button>
+            <button class="ghost" id="export-diag">导出诊断报告</button>
+            <button class="ghost" id="quit-app">退出</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -553,6 +609,26 @@
               <span></span>
             </label>
           </div>
+          <div class="row" id="row-close">
+            <div>
+              <div class="label" id="l-close">关闭窗口时退出</div>
+              <small id="h-close">关闭主窗口即退出应用；不勾选则隐藏到托盘继续运行</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="closequit" />
+              <span></span>
+            </label>
+          </div>
+          <div class="row" id="row-titlebar">
+            <div>
+              <div class="label" id="l-titlebar">使用系统标题栏</div>
+              <small id="h-titlebar">Windows 下改用系统原生标题栏（重启后生效）</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="titlebar" />
+              <span></span>
+            </label>
+          </div>
         </div>
         <div class="actions">
           <button class="primary" id="show-main">显示 云顶数字工作台</button>
@@ -579,12 +655,19 @@
           trayH: "点击最小化时隐藏窗口并保留在系统托盘",
           sleep: "防止系统休眠",
           sleepH: "应用运行期间阻止系统自动休眠",
+          closeQuit: "关闭窗口时退出",
+          closeQuitH: "关闭主窗口即退出应用；不勾选则隐藏到托盘继续运行",
+          titlebar: "使用系统标题栏",
+          titlebarH: "Windows 下改用系统原生标题栏（重启后生效）",
           showMain: "显示 云顶数字工作台",
           quit: "退出",
           winGroup: "窗口控制",
           winMin: "最小化",
           winMax: "最大化",
           winClose: "关闭",
+          retry: "重试",
+          exportDiag: "导出诊断报告",
+          quitApp: "退出",
         },
         en: {
           appName: "Ydsz Worker",
@@ -600,12 +683,19 @@
           trayH: "Hide the window on minimize and keep Ydsz Worker in the tray",
           sleep: "Prevent system sleep",
           sleepH: "Keeps the system awake while Ydsz Worker is running",
+          closeQuit: "Quit when window closes",
+          closeQuitH: "Closing the main window quits the app; otherwise it stays in the tray",
+          titlebar: "Use system title bar",
+          titlebarH: "Use the native Windows title bar instead (takes effect after restart)",
           showMain: "Show Ydsz Worker",
           quit: "Quit",
           winGroup: "Window controls",
           winMin: "Minimize",
           winMax: "Maximize",
           winClose: "Close",
+          retry: "Retry",
+          exportDiag: "Export diagnostics",
+          quitApp: "Quit",
         },
       };
 
@@ -638,8 +728,15 @@
         document.getElementById("h-tray").textContent = t.trayH;
         document.getElementById("l-sleep").textContent = t.sleep;
         document.getElementById("h-sleep").textContent = t.sleepH;
+        document.getElementById("l-close").textContent = t.closeQuit;
+        document.getElementById("h-close").textContent = t.closeQuitH;
+        document.getElementById("l-titlebar").textContent = t.titlebar;
+        document.getElementById("h-titlebar").textContent = t.titlebarH;
         document.getElementById("show-main").textContent = t.showMain;
         document.getElementById("quit").textContent = t.quit;
+        document.getElementById("retry-boot").textContent = t.retry;
+        document.getElementById("export-diag").textContent = t.exportDiag;
+        document.getElementById("quit-app").textContent = t.quitApp;
         document.getElementById("loading-hint").textContent = t.loadingHint;
         applyWindowCopy(t);
       }
@@ -697,6 +794,8 @@
           autostart: document.getElementById("autostart").checked,
           minimizeToTray: document.getElementById("tray").checked,
           preventSleep: document.getElementById("sleep").checked,
+          closeOnClose: document.getElementById("closequit").checked,
+          systemTitlebar: document.getElementById("titlebar").checked,
         };
       }
 
@@ -729,6 +828,13 @@
         }
       }
 
+      let support = { logPath: "", dataDir: "" };
+      try {
+        support = await call("GetSupportInfo");
+      } catch (e) {
+        /* 诊断信息拉取失败不阻塞启动 */
+      }
+
       const settingsMode =
         new URLSearchParams(window.location.search).get("settings") === "1";
       const s = await call("GetSettingsStatus");
@@ -744,8 +850,17 @@
         document.getElementById("autostart").checked = !!s.autostart;
         document.getElementById("tray").checked = s.minimizeToTray !== false;
         document.getElementById("sleep").checked = !!s.preventSleep;
+        document.getElementById("closequit").checked = !!s.closeOnClose;
+        document.getElementById("titlebar").checked = !!s.systemTitlebar;
+        // 「使用系统标题栏」只对 Windows 有意义；「关闭窗口时退出」在 macOS
+        // 不生效（点关闭按系统习惯保留 Dock 图标），两者都在对应平台隐藏。
+        const ua = navigator.userAgent;
+        document.getElementById("row-titlebar").style.display =
+          /Windows/.test(ua) ? "" : "none";
+        document.getElementById("row-close").style.display =
+          /Mac|iPhone|iPad/.test(ua) ? "none" : "";
 
-        for (const id of ["locale", "autostart", "tray", "sleep"]) {
+        for (const id of ["locale", "autostart", "tray", "sleep", "closequit", "titlebar"]) {
           document.getElementById(id).addEventListener("change", persist);
         }
         document
@@ -756,18 +871,88 @@
           .addEventListener("click", () => call("Quit"));
       }
 
-      Events.On("desktop:status", (ev) => {
-        const msg =
+      // 事件载荷可能是纯字符串（旧格式）或对象（failedPayload）。
+      function payloadObject(ev) {
+        const v =
           typeof ev === "string"
             ? ev
-            : ev?.data ?? ev?.payload ?? JSON.stringify(ev);
-        const text = String(msg);
-        document.getElementById("status").textContent = text;
-        const stuck = /未就绪|did not become ready|无法连接|Could not connect/.test(
-          text,
-        );
-        document.getElementById("loading-panel").classList.toggle("is-error", stuck);
+            : ev?.data ?? ev?.payload ?? ev;
+        if (v && typeof v === "object") return v;
+        return null;
+      }
+
+      function statusText(ev) {
+        const obj = payloadObject(ev);
+        if (obj) return String(obj.message ?? "");
+        return String(typeof ev === "string" ? ev : JSON.stringify(ev));
+      }
+
+      let lastFailure = { message: "", diagnostics: "", target: "" };
+
+      Events.On("desktop:status", (ev) => {
+        document.getElementById("status").textContent = statusText(ev);
       });
+
+      Events.On("desktop:failed", (ev) => {
+        const obj = payloadObject(ev);
+        if (obj) {
+          lastFailure = {
+            message: String(obj.message ?? ""),
+            diagnostics: String(obj.diagnostics ?? ""),
+            target: String(obj.target ?? ""),
+          };
+        } else {
+          lastFailure = { message: statusText(ev), diagnostics: "", target: "" };
+        }
+        const panel = document.getElementById("loading-panel");
+        panel.classList.add("is-error");
+        document.getElementById("status").textContent = lastFailure.message;
+        document.getElementById("detail-text").textContent = lastFailure.message;
+        const diagEl = document.getElementById("detail-diag");
+        if (lastFailure.diagnostics) {
+          diagEl.textContent = lastFailure.diagnostics;
+          diagEl.classList.remove("hidden");
+        } else {
+          diagEl.classList.add("hidden");
+        }
+        const meta = [];
+        if (lastFailure.target) meta.push(`目标站点：${lastFailure.target}`);
+        if (support.logPath) meta.push(`日志文件：${support.logPath}`);
+        if (support.dataDir) meta.push(`数据目录：${support.dataDir}`);
+        document.getElementById("detail-meta").textContent = meta.join("\n");
+      });
+
+      Events.On("desktop:ready", () => {
+        document.getElementById("loading-panel").classList.remove("is-error");
+      });
+
+      document
+        .getElementById("retry-boot")
+        .addEventListener("click", () => call("RetryBoot"));
+      document
+        .getElementById("quit-app")
+        .addEventListener("click", () => call("Quit"));
+      document
+        .getElementById("export-diag")
+        .addEventListener("click", () => {
+          const report = [
+            `目标站点：${lastFailure.target || "—"}`,
+            `错误信息：${lastFailure.message || "—"}`,
+            `日志文件：${support.logPath || "—"}`,
+            `数据目录：${support.dataDir || "—"}`,
+            "",
+            lastFailure.diagnostics || "（无环境自检数据）",
+          ].join("\n");
+          const blob = new Blob([report], { type: "text/plain;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `ydsz-worker-diagnostics-${Date.now()}.txt`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        });
     </script>
   </body>
 </html>

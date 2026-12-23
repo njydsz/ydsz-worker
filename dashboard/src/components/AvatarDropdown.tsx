@@ -36,6 +36,7 @@ import {
   Lock,
   LockOpen,
   SlidersHorizontal,
+  Info,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -65,6 +66,7 @@ import {
   ProfileAvatarPicker,
 } from "../pages/Admin/Users/ProfileAvatar";
 import NavigationConfigPage from "../pages/Settings/NavigationConfig";
+import AboutModal from "./AboutModal";
 import styles from "./AvatarDropdown.module.less";
 
 const AccountSecurityDrawer = lazy(() => import("./AccountSecurityDrawer"));
@@ -130,7 +132,8 @@ const AvatarDropdown = forwardRef<AvatarDropdownHandle, AvatarDropdownProps>(
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [passwordOpen, setPasswordOpen] = useState(false);
     const [navConfigOpen, setNavConfigOpen] = useState(false);
-  const [securityOpen, setSecurityOpen] = useState(false);
+    const [aboutOpen, setAboutOpen] = useState(false);
+    const [securityOpen, setSecurityOpen] = useState(false);
     const [saving, setSaving] = useState(false);
     const [ssoProviders, setSsoProviders] = useState<
       { kind: string; display_name: string; enabled: boolean }[]
@@ -431,6 +434,18 @@ const AvatarDropdown = forwardRef<AvatarDropdownHandle, AvatarDropdownProps>(
           <Github size={16} strokeWidth={1.8} />
           <span>{t("account.projectUrl")}</span>
         </a>
+
+        <button
+          type="button"
+          className={styles.menuItem}
+          onClick={() => {
+            setMenuOpen(false);
+            deferOpen(() => setAboutOpen(true));
+          }}
+        >
+          <Info size={16} strokeWidth={1.8} />
+          <span>{t("about.title")}</span>
+        </button>
 
         <button
           type="button"
@@ -930,8 +945,13 @@ const AvatarDropdown = forwardRef<AvatarDropdownHandle, AvatarDropdownProps>(
         </Drawer>
 
         <Suspense fallback={null}>
-          <AccountSecurityDrawer open={securityOpen} onClose={() => setSecurityOpen(false)} />
+          <AccountSecurityDrawer
+            open={securityOpen}
+            onClose={() => setSecurityOpen(false)}
+          />
         </Suspense>
+
+        <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
       </>
     );
   },
