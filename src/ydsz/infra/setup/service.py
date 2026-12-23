@@ -1,4 +1,4 @@
-"""System service helpers for systemd (Linux) and launchd (macOS)."""
+"""System service helpers for systemd (Linux), launchd (macOS), and the Windows SCM."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from typing import Literal
 
 from ydsz.config import load_config
 from ydsz.infra.errors import corrupt_config_error
+from ydsz.infra.setup import win_service
 from ydsz.infra.utils import posix_compat as pwd
 from ydsz.infra.utils.json_file import (
     JsonFileCorruptError,
@@ -28,7 +29,7 @@ from ydsz.infra.utils.process_resources import NOFILE_TARGET
 
 logger = logging.getLogger(__name__)
 
-ServiceMode = Literal["systemd", "launchd"]
+ServiceMode = Literal["systemd", "launchd", "windows"]
 ServiceScope = Literal["user", "system"]
 
 SERVICE_NAME = "ydsz"
@@ -73,6 +74,10 @@ class ServiceRuntime:
     ydsz_bin: Path
     run_as_user: str
     scope: ServiceScope = "system"
+    # Windows only: ``obj=`` account (``.\\user``) and its password when the
+    # SCM service should run as a specific user instead of LocalSystem.
+    account: str | None = None
+    account_password: str | None = None
 
 
 @dataclass(frozen=True)
@@ -89,7 +94,7 @@ class ServiceStatus:
 def detect_service_mode() -> ServiceMode | None:
     """Return the service mode for the current process (from YDSZ_SERVICE_MODE)."""
     raw = os.environ.get("YDSZ_SERVICE_MODE", "").strip().lower()
-    if raw in {"systemd", "launchd"}:
+    if raw in {"systemd", "launchd", "windows"}:
         return raw  # type: ignore[return-value]
     return None
 
@@ -100,6 +105,8 @@ def detect_platform_mode() -> ServiceMode | None:
         return "systemd"
     if system == "Darwin":
         return "launchd"
+    if system == "Windows":
+        return "windows"
     return None
 
 
@@ -212,7 +219,17 @@ def resolve_run_as_user() -> str:
 
 
 def _account_home(user: str) -> Path:
-    """Home directory for ``user`` from passwd (not the installer's euid)."""
+    """Home directory for ``user`` from passwd (not the installer's euid).
+
+    On Windows there is no passwd database; fall back to the profile of the
+    account that owns this process (``USERPROFILE``), which is also what the
+    SCM uses to resolve ``~`` for a user-scoped service.
+    """
+    if os.name != "posix":
+        profile = os.environ.get("USERPROFILE", "").strip()
+        if profile:
+            return Path(profile)
+        return Path.home()
     try:
         return Path(pwd.getpwnam(user).pw_dir)
     except KeyError:
@@ -277,7 +294,9 @@ def build_runtime(
 ) -> ServiceRuntime:
     resolved_mode = mode or detect_platform_mode()
     if resolved_mode is None:
-        raise RuntimeError("system services are only supported on Linux and macOS")
+        raise RuntimeError(
+            f"system services are not supported on {platform.system() or 'this platform'}"
+        )
     run_as_user = resolve_run_as_user()
     root = home or resolve_service_home(run_as_user=run_as_user)
     bind_host, bind_port = resolve_bind_options(root)
@@ -355,6 +374,8 @@ def unit_path(
     User-level paths are resolved from the service owner's passwd home, not the
     installer's ``Path.home()`` (so ``sudo`` does not point at ``/root``).
     """
+    if mode == "windows":
+        raise ValueError("the Windows SCM service has no unit file")
     owner_home = _account_home(run_as_user or resolve_run_as_user())
     if mode == "systemd":
         if scope is None:
@@ -375,6 +396,8 @@ def is_service_installed(
     *,
     run_as_user: str | None = None,
 ) -> bool:
+    if mode == "windows":
+        return win_service.is_installed(win_service.SERVICE_NAME)
     return unit_path(mode, scope=scope, run_as_user=run_as_user).is_file()
 
 
@@ -510,6 +533,8 @@ def _cmd_ok(proc: subprocess.CompletedProcess[str], fallback: str) -> None:
 def _rendered_unit(runtime: ServiceRuntime) -> str:
     if runtime.mode == "systemd":
         return render_systemd_unit(runtime)
+    if runtime.mode == "windows":
+        raise ValueError("the Windows SCM service has no unit file")
     return render_launchd_plist(runtime)
 
 
@@ -726,6 +751,16 @@ def install_service(
     set — never because the template gained a new line.  systemd also gets
     managed limit drop-ins so existing custom units keep ExecStart/User.
     """
+    if runtime.mode == "windows":
+        win_service.install_service_entry(
+            win_service.SERVICE_NAME,
+            bin_path=win_service.build_bin_path(Path(sys.executable), home=runtime.home),
+            display_name=win_service.DISPLAY_NAME,
+            account=runtime.account,
+            password=runtime.account_password,
+        )
+        return True
+
     was_installed = is_service_installed(
         runtime.mode, scope=runtime.scope, run_as_user=runtime.run_as_user
     )
@@ -790,6 +825,10 @@ def start_service(runtime: ServiceRuntime, *, apply_unit: bool = False) -> None:
     written), systemd ``start`` is a no-op if the process is already running,
     so bounce with ``restart`` so the new directives take effect.
     """
+    if runtime.mode == "windows":
+        win_service.start_entry(win_service.SERVICE_NAME)
+        _wait_for_startup()
+        return
     if runtime.mode == "systemd":
         verb = "restart" if apply_unit else "start"
         proc = _systemd_run(runtime, verb, SERVICE_NAME)
@@ -802,7 +841,10 @@ def start_service(runtime: ServiceRuntime, *, apply_unit: bool = False) -> None:
 def stop_service(runtime: ServiceRuntime) -> None:
     if not is_service_installed(runtime.mode, scope=runtime.scope, run_as_user=runtime.run_as_user):
         return
-    if runtime.mode == "systemd":
+    if runtime.mode == "windows":
+        win_service.stop_entry(win_service.SERVICE_NAME)
+        _wait_for_stop(runtime)
+    elif runtime.mode == "systemd":
         proc = _systemd_run(runtime, "stop", SERVICE_NAME)
         _cmd_ok(proc, "stop failed")
         _wait_for_stop(runtime)
@@ -818,10 +860,27 @@ def restart_service(runtime: ServiceRuntime) -> None:
     Drop-in / daemon-reload problems must not block ``systemctl restart``.
     """
     if not is_service_installed(runtime.mode, scope=runtime.scope, run_as_user=runtime.run_as_user):
+        if runtime.mode == "windows":
+            raise RuntimeError(
+                "ydsz-worker Windows service is not installed "
+                f"(sc query {win_service.SERVICE_NAME} reports no such service)"
+            )
         raise RuntimeError(
             "ydsz-worker system service is not installed "
             f"(expected {unit_path(runtime.mode, scope=runtime.scope, run_as_user=runtime.run_as_user)})"
         )
+    if runtime.mode == "windows":
+        try:
+            install_service(runtime, force=False)
+        except Exception:
+            logger.exception(
+                "service refresh failed; continuing with restart so the process comes back"
+            )
+        win_service.stop_entry(win_service.SERVICE_NAME, tolerate_not_running=True)
+        _wait_for_stop(runtime)
+        win_service.start_entry(win_service.SERVICE_NAME)
+        _wait_for_startup()
+        return
     wrote = False
     try:
         wrote = install_service(runtime, force=False)
@@ -925,19 +984,23 @@ def collect_service_status(
             installed=False,
             active=False,
             enabled=None,
-            detail="system services are only supported on Linux and macOS",
+            detail="system services are not supported on this platform",
         )
 
     scope = runtime.scope if runtime is not None else resolve_service_scope()
     run_as = runtime.run_as_user if runtime is not None else None
-    installed = is_service_installed(mode, scope=scope, run_as_user=run_as)
-    if mode == "systemd":
-        if runtime is None:
-            active, enabled, detail = False, None, ""
-        else:
-            active, enabled, detail = _systemd_status(runtime)
+    if mode == "windows":
+        installed, state, enabled, detail = win_service.query_service(win_service.SERVICE_NAME)
+        active = state == "RUNNING"
     else:
-        active, enabled, detail = _launchd_status(scope)
+        installed = is_service_installed(mode, scope=scope, run_as_user=run_as)
+        if mode == "systemd":
+            if runtime is None:
+                active, enabled, detail = False, None, ""
+            else:
+                active, enabled, detail = _systemd_status(runtime)
+        else:
+            active, enabled, detail = _launchd_status(scope)
 
     health_ok: bool | None = None
     health_detail: str | None = None

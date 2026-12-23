@@ -319,6 +319,84 @@ def _path_under(child: Path, root: Path) -> bool:
         return False
 
 
+def assert_backend_not_control_plane(
+    backend: Any,
+    *,
+    paths: Any | None = None,
+    agent_id: str | None = None,
+    storage_backend_repo: Any | None = None,
+) -> None:
+    """Reject local backend ``root_dir`` values that contain or target Ydsz control-plane files.
+
+    Agent-owned subdirectories (``agents/<id>`` / ``workspaces/<id>``) stay allowed
+    unless they escape into sibling control-plane directories or an ancestor of
+    the control-plane home. Best-effort expands ``named`` storage references.
+    """
+    from ydsz.infra.errors import ErrorCode, YdszError  # noqa: PLC0415
+    from ydsz.infra.utils.host_dirs import iter_local_backend_root_dirs  # noqa: PLC0415
+    from ydsz.infra.utils.paths import PathLayout  # noqa: PLC0415
+
+    if backend is None:
+        return
+    expanded = backend
+    if (
+        storage_backend_repo is not None
+        and isinstance(backend, dict)
+        and backend.get("type") == "named"
+    ):
+        get_by_name = getattr(storage_backend_repo, "get_by_name", None)
+        row = get_by_name(str(backend.get("name") or "")) if callable(get_by_name) else None
+        if row is not None:
+            from ydsz.infra.backend.adapter import row_to_backend_spec  # noqa: PLC0415
+
+            inner = row_to_backend_spec(row)
+            if inner is not None and inner != backend:
+                expanded = inner
+
+    candidates: list[Path] = []
+    root = getattr(paths, "root", None) if paths is not None else None
+    if isinstance(root, (Path, str)):
+        candidates.append(Path(root))
+    candidates.append(PathLayout.from_env().root)
+    ctrl_roots: list[Path] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        try:
+            resolved = Path(os.path.realpath(os.path.expanduser(os.fspath(cand))))
+        except OSError:
+            continue
+        key = os.path.normcase(str(resolved))
+        if key not in seen:
+            seen.add(key)
+            ctrl_roots.append(resolved)
+
+    for raw_root in iter_local_backend_root_dirs(expanded):
+        if not raw_root:
+            continue
+        try:
+            resolved = Path(os.path.realpath(os.path.expanduser(raw_root)))
+        except OSError as exc:
+            raise YdszError(ErrorCode.FORBIDDEN, f"backend root_dir not allowed: {exc}") from exc
+        if resolved.parent == resolved:
+            continue
+        for ctrl_root in ctrl_roots:
+            if _path_under(ctrl_root, resolved):
+                raise YdszError(
+                    ErrorCode.FORBIDDEN,
+                    "backend root_dir cannot contain or target the control-plane directory",
+                )
+            if _path_under(resolved, ctrl_root):
+                parts = resolved.relative_to(ctrl_root).parts
+                owned = len(parts) >= 2 and parts[0] in {"agents", SCOPED_WORKSPACE_DIRNAME}
+                if owned and agent_id is not None:
+                    owned = os.path.normcase(parts[1]) == os.path.normcase(str(agent_id))
+                if not owned:
+                    raise YdszError(
+                        ErrorCode.FORBIDDEN,
+                        "backend root_dir cannot target the control-plane directory",
+                    )
+
+
 def resolve_workspace_host_path(raw: str, cfg: dict[str, Any] | None = None) -> Path:
     """Map persisted ``workspace_dir`` to an on-disk path for Ydsz Worker host FS ops.
 

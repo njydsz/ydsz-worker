@@ -54,6 +54,11 @@ async def _serve(server: Any) -> None:
     await server.serve()
 
 
+async def _wait_shutdown(event: asyncio.Event) -> None:
+    """Resolve once ``event`` is set (used by the Windows SCM host)."""
+    await event.wait()
+
+
 async def run_foreground(
     *,
     host: str | None,
@@ -63,8 +68,14 @@ async def run_foreground(
     log_level: str | None,
     ssl_certfile: str | None,
     ssl_keyfile: str | None,
+    shutdown_event: asyncio.Event | None = None,
 ) -> None:
-    """Boot the domain server, serve the HTTP API, then shut down cleanly."""
+    """Boot the domain server, serve the HTTP API, then shut down cleanly.
+
+    ``shutdown_event`` (optional) lets an external owner — the Windows SCM
+    service host — request a stop without signals; it races the uvicorn
+    servers so the first finisher wins and cleanup still runs.
+    """
     import uvicorn
 
     from ydsz.api.app import build_app
@@ -154,11 +165,32 @@ async def run_foreground(
     with coalesce_accept_errors(asyncio.get_running_loop()):
         try:
             await memory_control.start()
-            await asyncio.gather(*(_serve(s) for s in servers))
+            await _serve_until_done(servers, shutdown_event)
         finally:
             await memory_control.close()
             await _cancel_background_task(bwrap_task)
             await srv.stop()
+
+
+async def _serve_until_done(servers: list[Any], shutdown_event: asyncio.Event | None) -> None:
+    """Serve every uvicorn server; return when one exits or a stop is requested."""
+    waiters = [asyncio.create_task(_serve(s)) for s in servers]
+    if shutdown_event is not None:
+        waiters.append(asyncio.create_task(_wait_shutdown(shutdown_event), name="shutdown-event"))
+    done, pending = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+    try:
+        for task in done:
+            if task.cancelled():
+                continue
+            exc = task.exception()
+            if exc is not None:
+                raise exc
+    finally:
+        for task in pending:
+            task.cancel()
+        for task in pending:
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 def run_foreground_blocking(**kwargs: Any) -> None:

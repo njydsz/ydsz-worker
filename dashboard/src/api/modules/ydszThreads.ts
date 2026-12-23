@@ -306,7 +306,7 @@ export const ydszThreadsApi = {
       reasoning_mode?: "auto" | "enabled" | "disabled" | null;
       reasoning_effort?: string | null;
       conversation_mode?: "ask" | "plan" | "craft" | null;
-  session_mode?: string | null;
+      session_mode?: string | null;
       pending_plan_path?: string | null;
       hitl_policy?: HitlSessionPolicy | null;
     }>(

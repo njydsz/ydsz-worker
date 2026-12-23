@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import NoReturn
 
 import click
 
 from ydsz.infra.errors import YdszError
+from ydsz.infra.setup import win_service
 from ydsz.infra.setup.service import (
     DEFAULT_HEALTH_ATTEMPTS,
     DEFAULT_HEALTH_DELAY_SECONDS,
@@ -27,7 +29,7 @@ from ydsz.infra.setup.service import (
 
 @click.group()
 def service() -> None:
-    """Manage the Ydsz Worker system service (systemd on Linux, launchd on macOS)."""
+    """Manage the Ydsz Worker system service (systemd on Linux, launchd on macOS, Windows SCM)."""
 
 
 def _runtime(host: str | None, port: int | None, scope: ServiceScope | None) -> ServiceRuntime:
@@ -59,6 +61,11 @@ def _resolve_scope(value: str) -> ServiceScope | None:
 
 def _health_failure_hint(runtime: ServiceRuntime) -> str:
     log_path = runtime.home / "logs" / "ydsz.log"
+    if runtime.mode == "windows":
+        return (
+            f"hint: inspect logs with `Get-Content {log_path} -Tail 80` "
+            f"or `sc query {win_service.SERVICE_NAME}`"
+        )
     if runtime.mode == "systemd":
         journal = (
             "journalctl --user -u ydsz -n 80 --no-pager"
@@ -73,6 +80,8 @@ def _health_failure_hint(runtime: ServiceRuntime) -> str:
 
 
 def _describe_runtime(runtime: ServiceRuntime) -> str:
+    if runtime.mode == "windows":
+        return f"scope: {runtime.scope}, service: {win_service.SERVICE_NAME} (Windows SCM)"
     path = unit_path(runtime.mode, scope=runtime.scope, run_as_user=runtime.run_as_user)
     if runtime.mode == "systemd":
         return f"scope: {runtime.scope}, unit: {path}"
@@ -103,6 +112,18 @@ def _echo_summary_for(runtime: ServiceRuntime, *, warn_health: bool) -> None:
     _echo_health(info, warn_only=warn_health, runtime=runtime)
 
 
+def _with_windows_account(runtime: ServiceRuntime, password: str | None) -> ServiceRuntime:
+    """Fill SCM account credentials for a user-scoped Windows service."""
+    if runtime.mode != "windows" or runtime.scope != "user":
+        return runtime
+    if password is None:
+        password = click.prompt(
+            f"Password for {runtime.run_as_user}", hide_input=True, confirmation_prompt=False
+        )
+    account = runtime.run_as_user if "\\" in runtime.run_as_user else f".\\{runtime.run_as_user}"
+    return replace(runtime, account=account, account_password=password)
+
+
 @service.command("start")
 @click.option("--host", default=None, help="Bind host saved to config.json before install.")
 @click.option(
@@ -122,16 +143,30 @@ def _echo_summary_for(runtime: ServiceRuntime, *, warn_health: bool) -> None:
     help=(
         "Install scope.  Like LightClaw: root → system unit (/etc/systemd/system); "
         "other users → user unit (~/.config/systemd/user).  ``sudo`` from a normal "
-        "user still installs a user unit for that user."
+        "user still installs a user unit for that user. On Windows: user = the "
+        "current account (--password), system = LocalSystem."
     ),
 )
-def start(host: str | None, port: int | None, force_install: bool, scope: str) -> None:
+@click.option(
+    "--password",
+    "service_password",
+    default=None,
+    help="Windows only (scope=user): password of the account the service runs as.",
+)
+def start(
+    host: str | None,
+    port: int | None,
+    force_install: bool,
+    scope: str,
+    service_password: str | None,
+) -> None:
     """Install if needed, ensure the NOFILE drop-in, then start the service."""
     runtime = _runtime(host, port, _resolve_scope(scope))
     try:
         if host is not None or port is not None:
             persist_bind_options(runtime.home, host=host, port=port)
             runtime = _runtime(host, port, _resolve_scope(scope))
+        runtime = _with_windows_account(runtime, service_password)
         wrote = install_service(runtime, force=force_install)
         start_service(runtime, apply_unit=wrote)
     except (RuntimeError, YdszError) as exc:

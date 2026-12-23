@@ -89,6 +89,8 @@ class CreateInstanceBody(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     credentials: dict[str, Any] = Field(default_factory=dict)
     shared: bool = False
+    visibility: Literal["all", "groups", "owner"] | None = None
+    group_ids: list[str] | None = None
     default_open: bool = Field(
         default=False,
         description=(
@@ -105,6 +107,8 @@ class PatchInstanceBody(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     credentials: dict[str, Any] | None = None
     shared: bool | None = None
+    visibility: Literal["all", "groups", "owner"] | None = None
+    group_ids: list[str] | None = None
     default_open: bool | None = Field(
         default=None,
         description=(
@@ -299,9 +303,10 @@ def _connector_service(server: Any) -> ConnectorService:
     )
 
 
-def _instance_to_dict(inst: Any) -> dict[str, Any]:
+def _instance_to_dict(inst: Any, *, access: GroupAccess | None = None) -> dict[str, Any]:
     config = ConnectorRepo.parse_config_json(inst) if hasattr(inst, "config_json") else {}
-    return {
+    shared = bool(inst.shared)
+    payload: dict[str, Any] = {
         "instance_id": inst.instance_id,
         "kind": inst.kind,
         "display_name": inst.display_name,
@@ -310,11 +315,14 @@ def _instance_to_dict(inst: Any) -> dict[str, Any]:
         "mcp_server_name": inst.mcp_server_name,
         "has_credentials": inst.has_credentials,
         "default_open": read_default_open(config),
-        "shared": bool(inst.shared),
+        "shared": shared,
         "owner_user_id": inst.user_id,
         "created_at": inst.created_at,
         "updated_at": inst.updated_at,
     }
+    if access is not None:
+        payload.update(access.visibility(RESOURCE_CONNECTOR, inst.instance_id, shared=shared))
+    return payload
 
 
 async def _prepare_credentials(

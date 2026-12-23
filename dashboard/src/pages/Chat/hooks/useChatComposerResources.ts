@@ -148,7 +148,13 @@ export function useChatComposerResources(
       return;
     }
     setSessionMode(stickySessionMode?.trim() || expertSessionMode);
-  }, [expert?.kind, isNewSession, stickySessionMode, activeThreadId, expertSessionMode]);
+  }, [
+    expert?.kind,
+    isNewSession,
+    stickySessionMode,
+    activeThreadId,
+    expertSessionMode,
+  ]);
   const [conversationOverrides, setConversationOverrides] = useState<
     Record<
       string,
@@ -608,7 +614,11 @@ export function useChatComposerResources(
       if (activeThreadId) {
         syncSessionMode(activeThreadId, modeId);
       }
-      if (resolvedAgentId && activeThreadId && !isPendingThread(activeThreadId)) {
+      if (
+        resolvedAgentId &&
+        activeThreadId &&
+        !isPendingThread(activeThreadId)
+      ) {
         void ydszThreadsApi.patch(resolvedAgentId, activeThreadId, {
           session_mode: modeId,
         });

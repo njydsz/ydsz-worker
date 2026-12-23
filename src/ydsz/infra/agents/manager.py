@@ -770,9 +770,7 @@ class AgentManager:
             if spec.user_id is not None and package_ids_json:
                 raw_pkg_ids = json.loads(package_ids_json)
                 if isinstance(raw_pkg_ids, list):
-                    self._assert_skill_packages_visible(
-                        spec.user_id, [str(x) for x in raw_pkg_ids]
-                    )
+                    self._assert_skill_packages_visible(spec.user_id, [str(x) for x in raw_pkg_ids])
             self._repos.agent_repo.create(
                 agent_id=agent_id,
                 user_id=spec.user_id,
@@ -967,7 +965,9 @@ class AgentManager:
             if owner_row is not None and getattr(owner_row, "kind", None) == "managed":
                 from ydsz.infra.agents.managed import preserve_managed_config  # noqa: PLC0415
 
-                previous_cfg = parse_config_json(owner_row.config_json) if owner_row is not None else {}
+                previous_cfg = (
+                    parse_config_json(owner_row.config_json) if owner_row is not None else {}
+                )
                 preserve_managed_config(parsed_profile_cfg, previous_cfg)
             if owner_row is not None and owner_row.user_id is not None:
                 from ydsz.infra.users.resource_policy import raise_if_backend_outside_user_root

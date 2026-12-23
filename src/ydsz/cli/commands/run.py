@@ -118,9 +118,7 @@ def _warn_admin_env_without_init() -> None:
     nothing".  Print one actionable line instead.  The check is limited
     to a missing DB so normal restarts stay quiet.
     """
-    if not os.environ.get("YDSZ_ADMIN_PASSWORD") and not os.environ.get(
-        "YDSZ_ADMIN_USERNAME"
-    ):
+    if not os.environ.get("YDSZ_ADMIN_PASSWORD") and not os.environ.get("YDSZ_ADMIN_USERNAME"):
         return
     db_path = PathLayout.from_env().db
     try:

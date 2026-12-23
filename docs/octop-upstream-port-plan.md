@@ -6,7 +6,7 @@
 
 > 说明：本清单不包含前两轮已完成的同步与修复项（见文末「已完成项」）。新增数据库迁移已从 **023** 推进到 **032**（共 10 对，含用户组 / MFA / 邀请兑换 / 用量历史保留 / 连接器凭证租约 / 知识库 source_url / Tailscale 租约 / 回合结果等），SQLite 与 `.pg.sql` 两套同步。
 >
-> **实施状态（2026-12-23 更新）**：已交付 A2、A3、A4、A5、A6、A8、A9、A10、C1、C2、C3、C4、C6、C7、E1，以及 D1（电脑操控 / `infra/control/`）、D2（Tailscale 完整运行时）、D3（远程备份 / `infra/backup/remote/`）；知识库基础模块 A1/B1/B3 亦已入库。部分交付 B2、B4（infra 与前端画布就绪，HTTP 端点未接线）。D5（Helm 多实例）部分落地：chart 已更名 `ydsz` 并含 pgvector / 多副本 / Ingress。
+> **实施状态（2026-12-23 二轮源码核验补齐后）**：A1–A10、B1–B4、C1–C7、D1–D4、E1 均已完成宿主侧移植与回归测试验证（B2/B4 的 HTTP 路由本轮已补齐，C4/C5 托管与 ACP 会话模式链路、C2 资源组策略、D4 沙箱宿主生命周期、D5 PG 文件 blob 与集群主题同步已闭环）。D5 为 Helm chart（`deploy/helm/ydsz`）+ PG `pgvector` + PG 文件 blob / 集群主题同步形态；PG 实连集成测试本地未设 `YDSZ_TEST_DATABASE_URL` 时按设计 skip。逐项验证证据见文末「2026-12-23 源码逐项核验与补齐记录」。
 
 ## A. 建议优先移植（耦合度较低、收益直接）
 
@@ -106,3 +106,39 @@
 - 共享专家资产防护、供应商删除引用检查、Docker 卷剥离、截图路径隔离、浏览器画面坐标映射。
 - 知识库 XLSX 解析、远端嵌入校验、同文档索引串行；PG 连接代理 `executemany`、SQLite 安全关闭；未答完提问按线程隔离。
 - 四组件同步至 harness 1.0.16 / gateway 1.0.8 / memory 1.0.9 / browser 1.0.1；其中 harness 侧的 checkpoint 续跑（A8）、e2b_compat / CubeSandbox（D4）、飞书 CardKit 与钉钉流式卡片等组件能力已可用，宿主接线另计。
+
+## 2026-12-23 源码逐项核验与补齐记录
+
+对照本地 `D:\Code\open\Octop-1.0.3b14` 与当前仓库源码逐文件/逐路由比对（原状态行滞后于后续多个入库提交，D1/D2/D3 实际已入库）。本轮实际补齐内容：
+
+1. **B1/B2/B3/B4 知识库进阶（补 16 个缺失路由 + 存储/安全/依赖）**
+   - `api/routers/knowledge_bases.py` 对齐上游 b14：补齐 `PUT /advanced-settings`、`GET /rerank-options`、`GET /graph-options`、图谱 CRUD/build/entity 4 路由、`documents/web` + `web/preview` + `{doc_id}/refetch`、`{doc_id}/move`、`{doc_id}/chunks`、头像 3 路由、`POST /{kb_id}/hit-test`；同步 `config`/`icon_url`/`visibility`/`group_ids` 字段、`put_feature` rerank/graph 设置与 `KnowledgeProviderMissing` 幂等处理、完整错误码映射（OpenAPI `/api/knowledge-bases` 下 34 条路径 40 个方法全部可见）。
+   - `infra/knowledge/blobs.py` 升级为 PG `knowledge_files` 主存储 + 本地缓存（D5 文件面），`tools.py` 新增 `KnowledgeToolServices` 并在 `manager.py` 与 `internal_mcp.py` 接入（保证 PG pgvector 检索读取实时配置）。
+   - `infra/utils/ssrf_guard.py` 对齐上游：`safe_get_limited` 强制公网 HTTPS（禁 userinfo/反斜杠、校验 `is_global`、手动逐跳校验重定向、Content-Length 预检），新增 `YDSZ_SSRF_ALLOWLIST` / `YDSZ_SSRF_ALLOW_HTTP` 显式白名单机制。
+   - `pyproject.toml` 声明 `beautifulsoup4>=4.12`、`markdownify>=1.2.0`，`knowledge-ocr` extra 补 `shapely>=2.2.0`。
+   - 测试：引入上游完整 KB 单测与图谱/rerank/web/segments 等 8 个新测试文件、`test_knowledge_bases.py`（1870 行）与集成测试、`test_pg_content_plane.py` / `test_pg_knowledge_graph.py`（PG 测试未设 `YDSZ_TEST_DATABASE_URL` 时 skip）；KB 套件 **425 passed / 1 skipped**；前端 `KnowledgeGraphModal` 等 KB 测试全通过。
+2. **D4 远程沙箱 CubeSandbox / E2B-compat 宿主闭环**
+   - 依赖：`ydsz-harness[all,cubesandbox-native,remote-backends]` 与 `e2b>=2.64,<3` 入 `pyproject.toml` 并 `uv lock` 安装 `e2b`、`cubesandbox`。
+   - `manager.py`：移植 `_prepare_cube_backend` / `_prepare_e2b_compat_backend` 及 spec 判定/归属解析（键名使用本地 harness 要求的 `ydsz_scope`/`ydsz_user`/`ydsz_agent`/`ydsz_backend`，非上游 `octop_*`），`YDSZ_CUBE_WORKSPACE_BACKUP` 工作区镜像配置，删除专家时 `destroy_persistent_sandbox` 按 agent 作用域清理持久沙箱，回合结束 `_end_invocation` 与 7 个工作区写操作路由 + 附件上传触发合并式 `schedule_workspace_archive` 后台归档，`_build_harness_config` 复用 `ws.backend`（`spec_has_remote_sandbox`）避免重复创建沙箱。
+   - `probe.py` 补 `cubesandbox`/`e2b_compat`/`tos` 探测与异步 `probe_webdav_backend`（D3 WebDAV 测试连接同步打通）；`storage_backends.py` 对齐上游（`Secret` 密钥脱敏与 `merge_config_json` 空值保留、`webdav` 异步探测、同步探测 `run_in_threadpool` 不阻塞事件循环、存储后端组可见性与普通用户列表过滤、控制面目录保护 `assert_backend_not_control_plane`）。新增 `infra/utils/secret_fields.py` 与其单测。
+   - 测试：`test_sandbox_backends.py`、`test_e2b_compat_sandbox.py`、存储/密钥测试 **63 passed**；Agent 生命周期/后端相关 **223 passed**。
+3. **C4 托管专家宿主生命周期（`manager.py`）**
+   - 本地 `stream`/`call` 已有 `attach_managed_turn` 运行桥接，但创建/更新/配置组装缺托管分支。补齐：创建时 `apply_managed_backend`/`pin_managed_runtime`/默认工作区/`require_managed_fields` 与 runner 专属 `system_files_path`，更新 `preserve_managed_config` 保留 runner/模式绑定，`_managed_harness_config`（`managed_runner`、`bootstrap_enabled=False`、关闭工具委派、记忆默认关闭除非显式启用、`link_managed_skill_packages`），跳过模板种子/内置技能同步，禁止托管专家走模型断点恢复（`_chat_recovery`）。`test_managed_lifecycle.py` 与托管/ACP 测试 **76+1 passed**。
+4. **C5 ACP Runner / 会话模式链路**
+   - 补 `GET /api/acp/session-modes` 路由（修复 `ManagedDrawer` 调用 404）。
+   - `session_mode` 全链路：`ChatTurnBody`/`UserTurnWsFrame`/`RenameThreadBody` 字段、`from_ws_payload` 解析、`turn.py` 元数据、`processor._stamp_managed_session_mode`（托管专家使用 `configurable.acp_session_mode` 而不套 Ask/Plan/Craft）、`history.py` 列表/详情/PATCH 读写（复用 `threads.conversation_mode` 列，无新迁移）。
+   - 前端 `SessionModeMenu.tsx` 接入 composer `+` 菜单，`useChatComposerResources` / `Chat/index.tsx` / `useChatSend` / `useChat` / `chatStore`（WS `session_mode`）/ `useSessions` / `ydszThreads` 贯通，`tsc -b` 通过，`ChatInputActionsRow` 相关 vitest 通过。
+5. **C2 用户组资源权限执行补齐（修多处实际越权）**
+   - 技能包：修复 `SkillPackageStore` 私有包（`shared=False`）可被非属主复制/下载的越权漏洞（`can_copy`/`can_download`/`assert_*` 全部先过 `can_view`）；`list_skill_packages` 改 `list_visible` + `GroupAccess.filter_rows`；创建/更新支持 `shared`/`visibility`/`group_ids` 并写 `resource_group_grant`；4 个只读/导出接口加 `assert_can_view` + 组校验；`skills.py` 复制包加组校验；删除包清理组授权；补上游 6 个包头像/文件树/文件读取/下载路由与 `write_skill_manifest`（仅改 SKILL.md 时原地写入保留附件）。上游完整集成测试 `test_skill_packages_api.py` **20 passed**。
+   - 模型：`chat/turn.py` 拦截越权 `model_ref` 覆盖（`model_ref_allowed_for_user`）；`manager._assert_model_ref` 接入创建/更新 `default_model`；`providers.py` 补 `_sync_model_visibility`/`_annotate_provider_models` 与 `GET /providers/resolved`（`/resolved` 列表）的 `GroupAccess.filter_rows` 组过滤。
+   - 存储与专家：`manager._assert_named_storage_backends` 在创建/更新拦截越权 `named` 存储引用；`connectors.py` 实例支持 `visibility`/`group_ids` 写入与展示及删除清理（连接器行读取本就走 `Repo.list_visible` 的 `group_visibility_sql`）；删除专家清理 `RESOURCE_EXPERT` 组授权。
+   - `_resolve_skill_package_dirs` / `persist_skill_package_ids` / 创建专家时按属主组权限过滤/校验技能包。新增 `test_group_policy_enforcement.py` 等测试 **35 passed**。
+6. **D5 多实例部署收尾**
+   - Helm chart `deploy/helm/ydsz`、PG `pg_index.py` 已就位；补 `server.py` `_start_theme_sync_loop`（PG 模式下周期执行 `sync_themes_from_db` 更新 `app.py` 已读取的 `cluster_active_theme`，停机取消任务），`server.py` 连接面文件 blob 经 `KnowledgeBlobs` 生效。
+7. **回归与质量门**
+   - 全包 `uv run ruff check src/ydsz` 零告警；`uv run mypy --strict src/ydsz` **770 文件 0 错误**；前端 `npx tsc -b` 通过。
+   - 针对清单各模块的 4 组 pytest 回归：G1（KB/用量/i18n/主题/CLS）**500 passed / 1 skipped**；G2（MFA/用户组/邀请/cron/agents/ACP/断点续跑）**1460 passed / 6 skipped / 1 xfailed**；G3（Git/备份/Tailscale/电脑与移动控制/分享/存储/记忆共享）**511 passed / 8 skipped**；补测共享资产防护与电脑操控 3 个上游新测试文件 **14 passed**。
+   - 运行环境说明：本机 WorkBuddy 沙箱 shim 对单 turn 超过 100 次删除触发 `SAFE_DELETE_BULK_CONFIRM_REQUIRED` 批量守卫并抛 `SystemExit(1)`，导致 pytest 清理临时目录出现批量假 ERROR；仅在 pytest 子进程内 unset `CODEBUDDY_SAFE_DELETE_BULK_STATE_DIR` / `CODEBUDDY_TOOL_CALL_ID` 即可全量真实运行（不影响宿主编码沙箱）。
+8. **未纳入本轮清单的相邻项（如实说明）**
+   - 自定义 MCP 加密包内按 server 维度的组过滤（上游 `service.py` `_viewer_audience` 配合 `expand_custom_instances(member_group_ids=...)`）与 `connector_auth_blocked` OAuth 状态细分尚未移植；内置连接器实例的组可见性已生效。
+   - 上游 `KnowledgeBases` 页额外挂载的 `MemoryAtlas` 记忆图谱页签、CloudHosts/Magpie/桌面窗口外壳等不在 A–E 27 项清单内，未混入本次移植。

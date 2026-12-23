@@ -390,8 +390,7 @@ export default function ChatInputActionsRow({
   const activeSkillSlugs = parseSkillSlugsInText(text, skillTokenRefs);
   const showManagedModes =
     (sessionModes?.length ?? 0) > 0 && Boolean(onSessionModeChange);
-  const showModePicker =
-    showManagedModes || Boolean(onConversationModeChange);
+  const showModePicker = showManagedModes || Boolean(onConversationModeChange);
   const activeSessionMode = sessionModes?.find(
     (mode) => mode.id === sessionMode,
   );
@@ -760,7 +759,11 @@ export default function ChatInputActionsRow({
         >
           <span className={styles.mobileOverflowItemMain}>
             <ModeIcon size={16} />
-            <span>{showManagedModes ? t("chat.sessionModePicker", "Session mode") : t("chat.conversationMode.picker")}</span>
+            <span>
+              {showManagedModes
+                ? t("chat.sessionModePicker", "Session mode")
+                : t("chat.conversationMode.picker")}
+            </span>
           </span>
           <span className={styles.mobileOverflowItemMeta}>
             <span className={styles.mobileOverflowItemMetaLabel}>
