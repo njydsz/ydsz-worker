@@ -49,7 +49,7 @@ spec:
             - name: HOME
               value: /data
             - name: YDSZ_HOME
-              value: /data/.ydsz
+              value: /data/.ydsz-worker
             - name: YDSZ_BIND_HOST
               value: 0.0.0.0
             - name: YDSZ_PORT
@@ -143,7 +143,7 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - name: home
-              mountPath: /data/.ydsz
+              mountPath: /data/.ydsz-worker
             {{- if .Values.shm.enabled }}
             - name: shm
               mountPath: /dev/shm

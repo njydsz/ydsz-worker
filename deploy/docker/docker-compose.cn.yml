@@ -3,7 +3,7 @@
 #
 # Does not build locally. Use this when ghcr.io/tencentcloud/ydsz cannot be
 # pulled. The image comes from the NJU GHCR mirror:
-# ghcr.nju.edu.cn/tencentcloud/ydsz:latest
+# ghcr.nju.edu.cn/tencentcloud/ydsz-worker:latest
 #
 # From the repository root:
 #   docker compose -f deploy/docker/docker-compose.cn.yml up -d
@@ -17,8 +17,8 @@
 
 services:
   ydsz:
-    image: ghcr.nju.edu.cn/tencentcloud/ydsz:latest
-    container_name: ydsz
+    image: ghcr.nju.edu.cn/tencentcloud/ydsz-worker:latest
+    container_name: ydsz-worker
     restart: unless-stopped
     ulimits:
       nofile:
@@ -30,7 +30,7 @@ services:
       - "${YDSZ_PORT:-8088}:${YDSZ_PORT:-8088}"
     volumes:
       # 默认仍是宿主机 ~/.ydsz-worker（${HOME}，未设置时 /root）。不要写字面 ~。
-      - ${YDSZ_DATA:-${HOME:-/root}/.ydsz}:/data/.ydsz
+      - ${YDSZ_DATA:-${HOME:-/root}/.ydsz-worker}:/data/.ydsz-worker
     environment:
       - HOME=/data
       - YDSZ_BIND_HOST=0.0.0.0

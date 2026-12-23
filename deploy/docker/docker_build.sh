@@ -7,8 +7,8 @@
 #
 # 示例:
 #   bash deploy/docker/docker_build.sh
-#   bash deploy/docker/docker_build.sh myreg/ydsz:v1
-#   bash deploy/docker/docker_build.sh ydsz:dev --no-cache
+#   bash deploy/docker/docker_build.sh myreg/ydsz-worker:v1
+#   bash deploy/docker/docker_build.sh ydsz-worker:dev --no-cache
 #
 # 国内加速（可选，需 BuildKit，本脚本默认已开启）:
 #   PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple \
@@ -22,7 +22,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-IMAGE_TAG="${1:-ydsz:latest}"
+IMAGE_TAG="${1:-ydsz-worker:latest}"
 shift 2>/dev/null || true
 
 # BuildKit 启用 Dockerfile 缓存挂载，加速 npm / pip / apt 下载
@@ -62,7 +62,7 @@ echo ""
 echo "✅ 构建完成: ${IMAGE_TAG}"
 echo ""
 echo "启动示例:"
-echo "  docker run -d -p 8088:8088 -v ydsz-data:/data/.ydsz -e HOME=/data ${IMAGE_TAG}"
+echo "  docker run -d -p 8088:8088 -v ydsz-data:/data/.ydsz-worker -e HOME=/data ${IMAGE_TAG}"
 echo ""
 echo "或使用 Compose:"
 echo "  docker compose -f deploy/docker/docker-compose.yml up -d"

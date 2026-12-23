@@ -7,7 +7,7 @@
 #
 # 用法（在仓库根目录执行，构建上下文为根目录）:
 #   docker build -f deploy/docker/Dockerfile -t ydsz:latest .
-#   docker run -d -p 8088:8088 --shm-size=1g -v ydsz-data:/data/.ydsz -e HOME=/data ydsz:latest
+#   docker run -d -p 8088:8088 --shm-size=1g -v ydsz-data:/data/.ydsz-worker -e HOME=/data ydsz:latest
 #
 # --shm-size=1g 是启用远程桌面所必需的。Docker 默认 /dev/shm 只有 64MB，Xvnc 会起不来。
 # compose 文件里已经写了 shm_size: 1gb。
@@ -201,7 +201,7 @@ RUN if [ "$YDSZ_IMAGE_VARIANT" = "lite" ]; then \
       bash /usr/local/bin/bake-desktop.sh; \
     fi
 
-RUN mkdir -p /data/.ydsz
+RUN mkdir -p /data/.ydsz-worker
 
 EXPOSE 8088
 

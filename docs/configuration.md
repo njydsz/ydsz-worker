@@ -234,7 +234,7 @@ remains in effect. `database_env_configured()` returns `True` when any
 configured backend at boot.
 
 **Docker Compose:** put `YDSZ_DATABASE_*` in `docker/.env` *and* ensure
-they are listed under `environment:` in `docker/docker-compose.yml`
+they are listed under `environment:` in `deploy/docker/docker-compose.yml`
 (Compose uses `.env` for interpolation only; unset keys do not enter the
 container). Writing the same keys to the mounted `~/.ydsz-worker/env` also works.
 

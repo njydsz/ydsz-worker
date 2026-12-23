@@ -18,7 +18,7 @@
 # mounted data directory.
 # The password must be at least 8 characters and contain both letters and
 # digits. If it is unset or rejected, no admin is created and the setup
-# wizard starts (unlock password in /data/.ydsz/ydsz-login.txt).
+# wizard starts (unlock password in /data/.ydsz-worker/ydsz-login.txt).
 # =============================================================================
 
 services:
@@ -26,8 +26,8 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
-    image: ydsz:latest
-    container_name: ydsz
+    image: ydsz-worker:latest
+    container_name: ydsz-worker
     restart: unless-stopped
     ulimits:
       nofile:
@@ -41,7 +41,7 @@ services:
       # 默认仍是宿主机 ~/.ydsz-worker，已有数据不用改配置。Compose 不展开字面 ~（HOME
       # 未设置时会挂到 compose 文件旁的 ~ 目录，升级后是空目录）。用 ${HOME} 得到
       # 同一路径；HOME 未设置时回退 /root（sudo 的默认家目录）。
-      - ${YDSZ_DATA:-${HOME:-/root}/.ydsz}:/data/.ydsz
+      - ${YDSZ_DATA:-${HOME:-/root}/.ydsz-worker}:/data/.ydsz-worker
     environment:
       - HOME=/data
       - YDSZ_BIND_HOST=0.0.0.0

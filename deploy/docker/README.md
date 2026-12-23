@@ -12,7 +12,7 @@ This directory contains the Docker build and deployment assets for Ydsz Worker.
 | `../.dockerignore` | Build context ignore rules (applies to both Podman and BuildKit) |
 | `docker_build.sh` | Build image from source (BuildKit cache enabled by default) |
 | `docker-compose.yml` | One-command local / self-hosted deployment |
-| `docker-compose.cn.yml` | Same stack, pulls `ghcr.nju.edu.cn/tencentcloud/ydsz:latest` (no local build) |
+| `docker-compose.cn.yml` | Same stack, pulls `ghcr.nju.edu.cn/tencentcloud/ydsz-worker:latest` (no local build) |
 | `docker-compose.postgres.yml` | PostgreSQL (+ pgvector) for dual-backend dev/tests |
 | `docker-compose.cluster.yml` | Lab: one PostgreSQL and two Ydsz Worker processes with separate data directories |
 | `postgres/init-vector.sql` | Instance-level `CREATE EXTENSION vector` (initdb.d; **not** Ydsz Worker migrations) |
@@ -28,7 +28,7 @@ From the repository root:
 docker compose -f deploy/docker/docker-compose.yml up -d --build
 ```
 
-Open `http://localhost:8088`. A valid `YDSZ_DEFAULT_PASSWORD` (≥8 characters with letters and digits) creates the admin on first boot and writes credentials to `/data/.ydsz/credential.txt`. If the variable is unset, or the password fails policy (too short, missing letters/digits, or a common password), **no** admin is created — open the dashboard and complete the setup wizard. The wizard unlock password is in `/data/.ydsz/ydsz-login.txt` (also noted in `credential.txt`).
+Open `http://localhost:8088`. A valid `YDSZ_DEFAULT_PASSWORD` (≥8 characters with letters and digits) creates the admin on first boot and writes credentials to `/data/.ydsz-worker/credential.txt`. If the variable is unset, or the password fails policy (too short, missing letters/digits, or a common password), **no** admin is created — open the dashboard and complete the setup wizard. The wizard unlock password is in `/data/.ydsz-worker/ydsz-login.txt` (also noted in `credential.txt`).
 
 Compose sets the open-file limit to 65535 for multi-agent workloads. Server startup also raises the soft limit up to 65535 within the inherited hard limit and logs the effective limits. Recreate existing containers to apply changed Compose limits; a restart alone does not change their hard limit.
 
@@ -40,12 +40,12 @@ docker run -d \
   --name ydsz \
   --ulimit nofile=65535:65535 \
   -p 8088:8088 \
-  -v ydsz-data:/data/.ydsz \
+  -v ydsz-data:/data/.ydsz-worker \
   -e HOME=/data \
   ydsz:latest
 ```
 
-Published tags: `ghcr.io/tencentcloud/ydsz:<version>` and `:latest` are the lite image. `:<version>-full` and `:full` add desktop, OCR, and local embedding. A local build is full unless you pass `--build-arg YDSZ_IMAGE_VARIANT=lite`. `docker-compose.cn.yml` and `docker-compose.cluster.yml` pull `:latest`, the lite image. To use local ONNX embeddings or local OCR in the knowledge base, use `:<version>-full` (see [Knowledge-base dependencies](#knowledge-base-dependencies)).
+Published tags: `ghcr.io/tencentcloud/ydsz-worker:<version>` and `:latest` are the lite image. `:<version>-full` and `:full` add desktop, OCR, and local embedding. A local build is full unless you pass `--build-arg YDSZ_IMAGE_VARIANT=lite`. `docker-compose.cn.yml` and `docker-compose.cluster.yml` pull `:latest`, the lite image. To use local ONNX embeddings or local OCR in the knowledge base, use `:<version>-full` (see [Knowledge-base dependencies](#knowledge-base-dependencies)).
 
 ### Faster downloads (China mirrors)
 
@@ -65,7 +65,7 @@ bash deploy/docker/docker_build.sh
 |----------|---------|-------------|
 | `HOME` | `/data` | Must be `/data` so `~/.ydsz-worker` maps to the data volume |
 | `YDSZ_PORT` | `8088` | HTTP listen port |
-| `YDSZ_DEFAULT_PASSWORD` | _(unset)_ | First-run admin password (≥8 chars, letters + digits). Valid → `ydsz init`; unset or rejected → web setup wizard |
+| `YDSZ_DEFAULT_PASSWORD` | _(unset)_ | First-run admin password (≥8 chars, letters + digits). Valid → `ydsz-worker init`; unset or rejected → web setup wizard |
 | `YDSZ_ADMIN_USERNAME` | `admin` | Initial admin username |
 | `YDSZ_DATABASE_URL` | — | PostgreSQL DSN (or other `YDSZ_DATABASE_*`; see [configuration.md](../docs/configuration.md)) |
 | `YDSZ_DATABASE_DRIVER` | — | `sqlite` \| `postgresql` when overriding defaults via env |
@@ -93,8 +93,8 @@ feature.
 
 Dependencies installed from the dashboard into a running container live in its
 writable layer and disappear when that container is recreated. Pull
-`ghcr.io/tencentcloud/ydsz:<version>-full` (or build the default full variant)
-instead of relying on runtime installation. Keep the `/data/.ydsz` volume to
+`ghcr.io/tencentcloud/ydsz-worker:<version>-full` (or build the default full variant)
+instead of relying on runtime installation. Keep the `/data/.ydsz-worker` volume to
 preserve settings, knowledge indexes and the local embedding model cache. When
 upgrading, keep the `-full` suffix on the new tag: moving to `:<version>` or
 `:latest` switches to the lite image, and a knowledge base that uses local
@@ -102,10 +102,10 @@ embeddings stops working until you switch back.
 
 ### Data persistence
 
-- Compose bind-mounts the invoking user's `~/.ydsz-worker` → container `/data/.ydsz`. Existing installs keep that directory with no config change and no data migration
+- Compose bind-mounts the invoking user's `~/.ydsz-worker` → container `/data/.ydsz-worker`. Existing installs keep that directory with no config change and no data migration
 - The compose file uses `${HOME}/.ydsz` (`/root/.ydsz-worker` when `HOME` is unset). A literal `~` is not expanded by Compose when `HOME` is missing, and would mount an empty `~` directory next to the compose file
 - `docker run` example uses named volume `ydsz-data`
-- First boot: a valid `YDSZ_DEFAULT_PASSWORD` runs `ydsz init` and writes `credential.txt`; unset or rejected passwords skip admin creation and write the wizard unlock password to `/data/.ydsz/ydsz-login.txt`. The container does not exit because of a weak default.
+- First boot: a valid `YDSZ_DEFAULT_PASSWORD` runs `ydsz-worker init` and writes `credential.txt`; unset or rejected passwords skip admin creation and write the wizard unlock password to `/data/.ydsz-worker/ydsz-login.txt`. The container does not exit because of a weak default.
 
 ### Kubernetes
 

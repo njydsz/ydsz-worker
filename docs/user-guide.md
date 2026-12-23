@@ -122,7 +122,7 @@ ydsz-worker run --help
 
 ```bash
 # 构建并后台启动
-docker compose -f docker/docker-compose.yml up -d
+docker compose -f deploy/docker/docker-compose.yml up -d
 
 # 或手动构建后运行
 bash docker/docker_build.sh

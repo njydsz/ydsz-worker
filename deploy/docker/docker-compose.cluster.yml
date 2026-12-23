@@ -16,7 +16,7 @@
 
 services:
   ydsz-a:
-    image: ghcr.io/tencentcloud/ydsz:latest
+    image: ghcr.io/tencentcloud/ydsz-worker:latest
     restart: unless-stopped
     ulimits:
       nofile:
@@ -28,10 +28,10 @@ services:
     ports:
       - "8088:8088"
     volumes:
-      - ydsz_a:/data/.ydsz
+      - ydsz_a:/data/.ydsz-worker
     environment:
       - HOME=/data
-      - YDSZ_HOME=/data/.ydsz
+      - YDSZ_HOME=/data/.ydsz-worker
       - YDSZ_BIND_HOST=0.0.0.0
       - YDSZ_PORT=8088
       - YDSZ_DEFAULT_PASSWORD=${YDSZ_DEFAULT_PASSWORD:?set an admin password of at least 8 characters with letters and digits}
@@ -47,7 +47,7 @@ services:
       - YDSZ_DATABASE_URL=${YDSZ_DATABASE_URL:-}
 
   ydsz-b:
-    image: ghcr.io/tencentcloud/ydsz:latest
+    image: ghcr.io/tencentcloud/ydsz-worker:latest
     restart: unless-stopped
     ulimits:
       nofile:
@@ -59,10 +59,10 @@ services:
     ports:
       - "8089:8088"
     volumes:
-      - ydsz_b:/data/.ydsz
+      - ydsz_b:/data/.ydsz-worker
     environment:
       - HOME=/data
-      - YDSZ_HOME=/data/.ydsz
+      - YDSZ_HOME=/data/.ydsz-worker
       - YDSZ_BIND_HOST=0.0.0.0
       - YDSZ_PORT=8088
       - YDSZ_DEFAULT_PASSWORD=${YDSZ_DEFAULT_PASSWORD:?set an admin password of at least 8 characters with letters and digits}

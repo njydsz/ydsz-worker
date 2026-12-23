@@ -1,6 +1,6 @@
 """Live Docker image boot: valid vs invalid YDSZ_DEFAULT_PASSWORD.
 
-Requires a built image (default ``ydsz:test``) and a working Docker daemon.
+Requires a built image (default ``ydsz-worker:test``) and a working Docker daemon.
 These tests start real containers; they are marked ``slow``.
 """
 
@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-IMAGE = os.environ.get("YDSZ_TEST_IMAGE", "ydsz:test")
+IMAGE = os.environ.get("YDSZ_TEST_IMAGE", "ydsz-worker:test")
 READY_TIMEOUT_S = 180
 
 

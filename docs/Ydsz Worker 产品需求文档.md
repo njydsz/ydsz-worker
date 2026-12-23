@@ -113,7 +113,7 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 
 | 编号 | 需求 | 优先级 | 验证参考 |
 |------|------|--------|----------|
-| DEP-01 | 安装：一键脚本（install.sh/ps1/bat）经 uv 在 `~/.ydsz-worker/` 建隔离环境；PyPI / Docker / 源码三种途径 | P0 | `scripts/install*`、`docker/docker-compose*.yml` |
+| DEP-01 | 安装：一键脚本（install.sh/ps1/bat）经 uv 在 `~/.ydsz-worker/` 建隔离环境；PyPI / Docker / 源码三种途径 | P0 | `scripts/install*`、`deploy/docker/docker-compose*.yml` |
 | DEP-02 | 初始化向导：建库、JWT 密钥、首个管理员；支持向导密码、数据库连通性预检 | P0 | `POST /api/setup/{test-database,database,initial-admin,finish}`、`cli/commands/init.py` |
 | DEP-03 | 运行：`ydsz-worker run` 前台启动，支持 host/port/SSL；可注册系统服务 | P0 | `cli/commands/run.py`、`launch.py` |
 | DEP-04 | 升级：`ydsz-worker update` 检查/下载/替换 wheel，保留数据目录；自动迁移 | P1 | `api/routers/update.py`、`infra/setup/update*` |
@@ -394,7 +394,7 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 
 ### B. 参考
 
-- [README_CN.md](../README_CN.md) ｜ [README.md](../README.md) ｜ [CHANGELOG.md](../CHANGELOG.md)
+- [README.md](../README.md) ｜ [CHANGELOG.md](../CHANGELOG.md)
 - [architecture.md](architecture.md) ｜ [api.md](api.md) ｜ [cli.md](cli.md) ｜ [configuration.md](configuration.md)
 - [release-version-matrix.md](release-version-matrix.md) ｜ [agent-backend-file-io.md](agent-backend-file-io.md)
 - [acp.md](acp.md) ｜ [bridge.md](bridge.md) ｜ [user-guide.md](user-guide.md) ｜ [connectors.md](connectors.md)

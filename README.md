@@ -348,20 +348,20 @@ ydsz-worker update --yes        # 通过 PyPI 下载并安装新版本（--allow
 
 | Compose 文件 | 用途 | 镜像 |
 |--------------|------|------|
-| `docker/docker-compose.yml` | 从本地源码构建并启动 | 本地构建 `ydsz-worker:latest` |
-| `docker/docker-compose.cn.yml` | 不本地构建，直接拉取镜像 | `ghcr.io/njydsz/ydsz-worker:latest` |
-| `docker/docker-compose.postgres.yml` | 仅启动 PostgreSQL（供外部或联调使用） | 见该 compose 文件定义 |
+| `deploy/docker/docker-compose.yml` | 从本地源码构建并启动 | 本地构建 `ydsz-worker:latest` |
+| `deploy/docker/docker-compose.cn.yml` | 不本地构建，直接拉取镜像 | `ghcr.io/njydsz/ydsz-worker:latest` |
+| `deploy/docker/docker-compose.postgres.yml` | 仅启动 PostgreSQL（供外部或联调使用） | 见该 compose 文件定义 |
 
 ```bash
 # 方式 A：本地源码构建启动
-docker compose -f docker/docker-compose.yml up -d
+docker compose -f deploy/docker/docker-compose.yml up -d
 
 # 方式 B：拉取镜像启动（不本地构建）
-docker compose -f docker/docker-compose.cn.yml up -d
+docker compose -f deploy/docker/docker-compose.cn.yml up -d
 
 # 指定端口与首次管理员密码
 YDSZ_PORT=9090 YDSZ_DEFAULT_PASSWORD='<强密码>' \
-  docker compose -f docker/docker-compose.cn.yml up -d
+  docker compose -f deploy/docker/docker-compose.cn.yml up -d
 
 # 手动 docker run（注意卷路径是 /data/.ydsz-worker）
 bash docker/docker_build.sh
@@ -372,7 +372,7 @@ docker run -d --name ydsz-worker -p 8088:8088 \
   ydsz-worker:latest
 ```
 
-关键路径与规则（以 `docker/docker-compose.yml` 和 `docker/docker-entrypoint.sh` 实测内容为准）：
+关键路径与规则（以 `deploy/docker/docker-compose.yml` 和 `docker/docker-entrypoint.sh` 实测内容为准）：
 
 - 容器内 `HOME=/data`，运行时数据目录为 **`/data/.ydsz-worker`**；Compose 默认挂载 `${YDSZ_DATA:-~/.ydsz-worker}` 到该目录（Compose 对字面 `~` 的展开依环境而异，生产建议显式设置 `YDSZ_DATA=/绝对路径`）。
 - **首次管理员引导**：
@@ -382,7 +382,7 @@ docker run -d --name ydsz-worker -p 8088:8088 \
 
 ### 2. `deploy/docker/` 目录（上游发行版布局）
 
-`deploy/docker/docker-compose.yml` 面向 `ydsz:latest` 镜像，默认 `shm_size: "1gb"` 以满足完整镜像内 Xvnc 虚拟桌面需求：
+`deploy/deploy/docker/docker-compose.yml` 面向 `ydsz:latest` 镜像，默认 `shm_size: "1gb"` 以满足完整镜像内 Xvnc 虚拟桌面需求：
 
 - 容器内数据目录为 **`/data/.ydsz`**（不是 `/data/.ydsz-worker`）；宿主机默认挂载 `${YDSZ_DATA:-${HOME:-/root}/.ydsz}`，因此向导口令和凭据路径变为 `/data/.ydsz/ydsz-login.txt` 与 `/data/.ydsz/credential.txt`。
 - 提供 `docker-compose.cn.yml`、仅数据库的 compose 文件以及**实验性**的 `docker-compose.cluster.yml`；镜像区分 `lite`（无虚拟桌面、本地向量与 OCR）与 `full` 变体。
@@ -768,7 +768,7 @@ make dev-frontend
 ### Beta / 有条件可用
 
 - **AgentTeams（专家团队）**：当前标记为 Beta，受成员构成与不可嵌套等约束。
-- **集群 Compose（`deploy/docker/docker-compose.cluster.yml`）**：标记为实验性配置；生产多副本建议优先参考 Helm 方案并自行验证存储后端。
+- **集群 Compose（`deploy/deploy/docker/docker-compose.cluster.yml`）**：标记为实验性配置；生产多副本建议优先参考 Helm 方案并自行验证存储后端。
 
 ### 规划中（尚未作为已交付能力提供）
 
@@ -813,6 +813,6 @@ Ydsz Worker 构建在 [Octop](https://github.com/TencentCloud/Octop) 开源生�
 | [desktop/README.md](desktop/README.md) | 桌面客户端打包与产物说明 | — |
 | [deploy/helm/ydsz/README_CN.md](deploy/helm/ydsz/README_CN.md) | Helm 多副本部署说明 | 引用上游镜像与缺失的 `docs/cluster_CN.md` |
 
-另外，根目录保留了 `README_CN.md`，它是早期英文版 README 的旧中文镜像，**本次未同步重写**，其中同样存在“知识图谱端点未补齐”等过时表述；最新准确信息请以本文件（`README.md`）和源码为准。
+根目录统一只维护本文件（`README.md`）作为项目说明入口，最新准确信息请以本文件和源码为准。
 
 本项目基于 [MIT License](LICENSE) 开源。主要依赖生态：[LangGraph](https://github.com/langchain-ai/langgraph)、[LangChain](https://github.com/langchain-ai/langchain)、[FastAPI](https://github.com/fastapi/fastapi)。
