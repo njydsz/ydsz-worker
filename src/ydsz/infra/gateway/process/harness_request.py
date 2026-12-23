@@ -305,6 +305,7 @@ def build_harness_request(
     auto_route: bool = False,
     message_kwargs: dict[str, Any] | None = None,
     reasoning_overrides: dict[str, Any] | None = None,
+    api_user_id: int | None = None,
 ) -> dict[str, Any]:
     if messages is not None:
         req: dict[str, Any] = {
@@ -315,13 +316,12 @@ def build_harness_request(
         }
         if agent_id is not None:
             req["agent_id"] = agent_id
-        configurable: dict[str, Any] = {}
-        if auto_route:
-            configurable["ydsz_auto_route"] = True
-        if session_key is not None:
-            configurable["session_key"] = session_key
-        if reasoning_overrides:
-            configurable["ydsz_reasoning_overrides"] = reasoning_overrides
+        configurable = _turn_configurable(
+            auto_route=auto_route,
+            session_key=session_key,
+            reasoning_overrides=reasoning_overrides,
+            api_user_id=api_user_id,
+        )
         if configurable:
             req["configurable"] = configurable
         if model:
@@ -350,18 +350,39 @@ def build_harness_request(
     }
     if agent_id is not None:
         req["agent_id"] = agent_id
-    configurable = {}
+    configurable = _turn_configurable(
+        auto_route=auto_route,
+        session_key=session_key,
+        reasoning_overrides=reasoning_overrides,
+        api_user_id=api_user_id,
+    )
+    if configurable:
+        req["configurable"] = configurable
+    if model:
+        req["model"] = model
+    return req
+
+
+def _turn_configurable(
+    *,
+    auto_route: bool,
+    session_key: str | None,
+    reasoning_overrides: dict[str, Any] | None,
+    api_user_id: int | None,
+) -> dict[str, Any]:
+    """Runtime config Ydsz sets. The model cannot supply ``ydsz_api_user``."""
+    from ydsz.infra.auth.agent_access import YDSZ_API_USER_KEY  # noqa: PLC0415
+
+    configurable: dict[str, Any] = {}
     if auto_route:
         configurable["ydsz_auto_route"] = True
     if session_key is not None:
         configurable["session_key"] = session_key
     if reasoning_overrides:
         configurable["ydsz_reasoning_overrides"] = reasoning_overrides
-    if configurable:
-        req["configurable"] = configurable
-    if model:
-        req["model"] = model
-    return req
+    if api_user_id is not None and api_user_id > 0:
+        configurable[YDSZ_API_USER_KEY] = int(api_user_id)
+    return configurable
 
 
 # Re-export for callers that previously imported from here.

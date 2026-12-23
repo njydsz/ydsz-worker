@@ -54,6 +54,15 @@ from ydsz.infra.agents.security.hitl_session import (
 )
 from ydsz.infra.agents.settings.acp import ACPSettingsStore
 from ydsz.infra.agents.settings.decision import DecisionSettings, DecisionSettingsStore
+from ydsz.infra.agents.settings.cls_observability import (
+    ClsAgentApplication,
+    ClsObservabilitySettings,
+    ClsObservabilitySettingsStore,
+    env_cls_enabled,
+    env_cls_harness_config,
+    env_cls_settings,
+    probe_env_cls_connection,
+)
 from ydsz.infra.agents.settings.langfuse import LangfuseSettings, LangfuseSettingsStore
 from ydsz.infra.agents.settings.media_generation import (
     MediaGenerationSettings,
@@ -341,6 +350,10 @@ class AgentManager:
             settings_repo=repos.settings_repo,
             secret_repo=repos.secret_repo,
         )
+        self._cls_observability = ClsObservabilitySettingsStore(
+            settings_repo=repos.settings_repo,
+            secret_repo=repos.secret_repo,
+        )
         self._decision = DecisionSettingsStore(
             settings_repo=repos.settings_repo,
             secret_repo=repos.secret_repo,
@@ -377,6 +390,10 @@ class AgentManager:
         self._repos = repos
         self._config = config
         self._langfuse = LangfuseSettingsStore(
+            settings_repo=repos.settings_repo,
+            secret_repo=repos.secret_repo,
+        )
+        self._cls_observability = ClsObservabilitySettingsStore(
             settings_repo=repos.settings_repo,
             secret_repo=repos.secret_repo,
         )
@@ -428,7 +445,7 @@ class AgentManager:
         providers = self._providers.build_harness_configs()
         self._harness_manager = HarnessAgentManager(
             providers=providers,
-            langfuse=self._langfuse.harness_config(),
+            langfuse=self._resolve_observability_harness_config(),
             team_processor=self._team_processor,
             file_logging=False,
         )
@@ -522,6 +539,57 @@ class AgentManager:
     @property
     def langfuse(self) -> LangfuseSettingsStore:
         return self._langfuse
+
+    @property
+    def cls_observability(self) -> ClsObservabilitySettingsStore:
+        return self._cls_observability
+
+    def active_observability_backend(self) -> str:
+        """Return which tracing backend is currently active: cls | langfuse | cls_env | none."""
+        if self._cls_observability.load().configured:
+            return "cls"
+        if self._langfuse.load().configured:
+            return "langfuse"
+        if env_cls_enabled():
+            return "cls_env"
+        return "none"
+
+    def effective_cls_settings(self) -> tuple[str, ClsObservabilitySettings]:
+        backend = self.active_observability_backend()
+        if backend == "cls_env":
+            return backend, env_cls_settings()
+        return backend, self._cls_observability.load()
+
+    async def test_effective_cls_connection(self, locale: str) -> dict[str, Any]:
+        backend, cfg = self.effective_cls_settings()
+        if not cfg.can_probe:
+            key = "environment_incomplete" if backend == "cls_env" else "saved_incomplete"
+            from ydsz.i18n import tr
+
+            return {
+                "ok": False,
+                "api_ok": None,
+                "otlp_ok": None,
+                "error": tr(f"cls_cli.{key}", locale),
+            }
+        if backend == "cls_env":
+            return await probe_env_cls_connection(cfg)
+        return await self._cls_observability.test_connection()
+
+    def _resolve_observability_harness_config(self) -> Any | None:
+        cls_cfg = self._cls_observability.harness_config()
+        if cls_cfg is not None:
+            return cls_cfg
+        if self._langfuse.load().configured:
+            return self._langfuse.harness_config()
+        env_cfg = env_cls_harness_config()
+        if env_cfg is not None:
+            return env_cfg
+        return self._langfuse.harness_config()
+
+    def _sync_observability_to_harness(self) -> None:
+        if self._harness_manager is not None:
+            self._harness_manager.set_langfuse(self._resolve_observability_harness_config())
 
     @property
     def decision(self) -> DecisionSettingsStore:
@@ -2551,9 +2619,88 @@ class AgentManager:
             host=host,
             secret_key=secret_key,
         )
-        if self._harness_manager is not None:
-            self._harness_manager.set_langfuse(self._langfuse.harness_config())
+        if enabled and self._cls_observability.load().enabled:
+            self._repos.settings_repo.set("observability_cls_enabled", "false")
+        self._sync_observability_to_harness()
         return view
+
+    async def save_cls(
+        self,
+        *,
+        enabled: bool,
+        region: str = "",
+        topic_id: str = "",
+        application_id: str = "",
+        application_name: str = "ydsz-worker",
+        access_type: str = "Langfuse",
+        use_internal_endpoint: bool = False,
+        endpoint: str | None = None,
+        mask_content: bool = False,
+        auth_mode: str | None = None,
+        api_key: str | None = None,
+        secret_id: str | None = None,
+        secret_key: str | None = None,
+        auto_create_app: bool = False,
+        logset_id: str | None = None,
+        reuse_existing: bool = True,
+    ) -> tuple[ClsObservabilitySettings, ClsAgentApplication | None]:
+        """Persist Tencent Cloud CLS observability settings and hot-update the harness runtime.
+
+        Supports both API Key (``auth_mode="api_key"``) and Cloud API keys
+        (``auth_mode="aksk"``). When ``enabled=True``, ``auto_create_app=True``, and
+        ``topic_id`` is empty under ``aksk`` mode, automatically creates (or reuses) a
+        CLS AgentObs application via ``CreateAgentApplication``.
+        """
+        resolved_topic = topic_id.strip()
+        resolved_app_id = application_id.strip()
+        resolved_app_name = application_name.strip() or "ydsz-worker"
+        resolved_access_type = access_type.strip() or "Langfuse"
+        provisioned_app: ClsAgentApplication | None = None
+        effective_auth_mode = self._cls_observability.resolve_auth_mode(
+            auth_mode=auth_mode,
+            api_key=api_key,
+            secret_id=secret_id,
+            secret_key=secret_key,
+        )
+
+        if enabled and auto_create_app and not resolved_topic:
+            if effective_auth_mode == "api_key":
+                raise YdszError(
+                    ErrorCode.SLASH_BAD_ARGS,
+                    "auto_create_app requires SecretId/SecretKey (auth_mode='aksk'); "
+                    "in API Key mode please provide topic_id directly",
+                )
+            provisioned_app = await self._cls_observability.create_application(
+                region=region,
+                application_name=resolved_app_name,
+                access_type=resolved_access_type,
+                logset_id=logset_id,
+                reuse_existing=reuse_existing,
+                secret_id=secret_id,
+                secret_key=secret_key,
+            )
+            resolved_topic = provisioned_app.topic_id
+            resolved_app_id = provisioned_app.application_id
+            resolved_app_name = provisioned_app.application_name
+            resolved_access_type = provisioned_app.access_type
+
+        view = self._cls_observability.save(
+            enabled=enabled,
+            region=region,
+            topic_id=resolved_topic,
+            application_id=resolved_app_id,
+            application_name=resolved_app_name,
+            access_type=resolved_access_type,
+            use_internal_endpoint=use_internal_endpoint,
+            endpoint=endpoint,
+            mask_content=mask_content,
+            auth_mode=auth_mode,
+            api_key=api_key,
+            secret_id=secret_id,
+            secret_key=secret_key,
+        )
+        self._sync_observability_to_harness()
+        return view, provisioned_app
 
     async def save_decision(
         self,
@@ -3977,6 +4124,10 @@ class AgentManager:
         merged_tools.extend(knowledge_tools)
         merged_tools.extend(mobile_tools)
         merged_tools.extend(plugin_tools)
+        if not team_host:
+            from ydsz.infra.agents.octop_api import build_octop_api_tool  # noqa: PLC0415
+
+            merged_tools.append(build_octop_api_tool(self._repos))
         merged_tools.extend(
             shared_memory_tools(row, self._repos.secret_repo, self._repos.agent_repo.get)
         )
@@ -4153,6 +4304,13 @@ class AgentManager:
         applied = self._merge_agently_write_interrupts(
             applied, self._connector_uid_for(row) if not team_host else None
         )
+        if not team_host:
+            from ydsz.infra.agents.octop_api import write_interrupt_on  # noqa: PLC0415
+
+            applied = replace(
+                applied,
+                interrupt_on={**(applied.interrupt_on or {}), **write_interrupt_on()},
+            )
         interrupt_on = apply_session_bypass(applied.interrupt_on, self._hitl_session_store)
         if interrupt_on is not applied.interrupt_on:
             applied = replace(applied, interrupt_on=interrupt_on)

@@ -100,6 +100,27 @@ def test_build_harness_request_marks_auto_route() -> None:
     )
 
     assert req["configurable"]["ydsz_auto_route"] is True
+    assert "ydsz_api_user" not in req["configurable"]
+
+
+def test_build_harness_request_stamps_confirmed_api_user() -> None:
+    confirmed = build_harness_request(
+        thread_id="t1",
+        user_id=7,
+        source="dashboard/ws",
+        text="hello",
+        api_user_id=42,
+    )
+    im = build_harness_request(
+        thread_id="t1",
+        user_id=7,
+        source="feishu/ch",
+        text="hello",
+    )
+
+    assert confirmed["user"] == "7"
+    assert confirmed["configurable"]["ydsz_api_user"] == 42
+    assert "configurable" not in im or "ydsz_api_user" not in im.get("configurable", {})
 
 
 @pytest.mark.asyncio

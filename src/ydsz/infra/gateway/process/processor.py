@@ -64,6 +64,7 @@ from ydsz.infra.gateway.process.harness_request import (
 from ydsz.infra.gateway.process.message_keys import (
     INBOUND_ATTACHMENTS_KEY,
     chat_type_from_message,
+    conversation_api_user_id,
     resolve_user_id_for_message,
     session_key_from_message,
     session_metadata_from_message,
@@ -1088,6 +1089,7 @@ class GlobalProcessor:
             model=model_ref,
             auto_route=model_route.automatic,
             message_kwargs=message_kwargs or None,
+            api_user_id=conversation_api_user_id(msg),
         )
         self.teams.stamp_host_runtime(request, agent_id)
         self._attach_turn_knowledge_config(
@@ -1338,6 +1340,7 @@ class GlobalProcessor:
             msg,
             agent_owner_id=agent_row.user_id if agent_row is not None else None,
         )
+        api_user_id = conversation_api_user_id(msg)
         session_key = session_key_from_message(msg, agent_id=agent_id)
         channel_type = msg.channel_type or "unknown"
         im_meta = session_metadata_from_message(msg)
@@ -1590,8 +1593,8 @@ class GlobalProcessor:
                 self._agent_manager.stream(agent_id, request),
                 thread_id=thread_id,
                 policies=self._hitl.session_policies,
-                resume=lambda next_decisions: self._agent_manager.resume_hitl(
-                    agent_id, thread_id, next_decisions
+                resume=lambda next_decisions: self._resume_with_api_identity(
+                    agent_id, thread_id, next_decisions, api_user_id or user_id
                 ),
             ):
                 usage_tracker.observe(chunk)
@@ -1700,6 +1703,20 @@ class GlobalProcessor:
             await self._record_turn_history(thread_id, history_tracker)
         yield _maybe_stamp_team_host(self._done_chunk(thread_id), agent_id, team_host)
 
+    async def _resume_with_api_identity(
+        self,
+        agent_id: str,
+        thread_id: str,
+        decisions: list[dict[str, Any]],
+        user_id: int,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Resume while the ``octop_api`` tool keeps the confirmed user identity."""
+        from ydsz.infra.agents.octop_api import octop_api_turn_scope  # noqa: PLC0415
+
+        with octop_api_turn_scope(user_id=user_id, agent_id=agent_id):
+            async for chunk in self._agent_manager.resume_hitl(agent_id, thread_id, decisions):
+                yield chunk
+
     async def iter_hitl_resume_chunks(
         self,
         *,
@@ -1719,15 +1736,16 @@ class GlobalProcessor:
         emitted_tool_error_ids: set[str] = set()
         try:
             async for chunk in iter_with_session_auto_approve(
-                self._agent_manager.resume_hitl(
+                self._resume_with_api_identity(
                     agent_id,
                     thread_id,
                     decisions,
+                    user_id,
                 ),
                 thread_id=thread_id,
                 policies=self._hitl.session_policies,
-                resume=lambda next_decisions: self._agent_manager.resume_hitl(
-                    agent_id, thread_id, next_decisions
+                resume=lambda next_decisions: self._resume_with_api_identity(
+                    agent_id, thread_id, next_decisions, user_id
                 ),
             ):
                 usage_tracker.observe(chunk)
@@ -1884,6 +1902,7 @@ class GlobalProcessor:
             auto_route=model_route.automatic,
             message_kwargs=message_kwargs or None,
             reasoning_overrides=reasoning_overrides,
+            api_user_id=conversation_api_user_id(msg),
         )
         self.teams.stamp_host_runtime(request, agent_id)
         self._attach_turn_knowledge_config(

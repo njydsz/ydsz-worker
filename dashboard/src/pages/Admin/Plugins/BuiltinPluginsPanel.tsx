@@ -12,7 +12,9 @@ export function BuiltinPluginsPanel() {
         description={
           <div className={styles.emptyWithAction}>
             <div>{t("plugins.builtinEmpty")}</div>
-            <div className={styles.emptyHint}>{t("plugins.builtinEmptyHint")}</div>
+            <div className={styles.emptyHint}>
+              {t("plugins.builtinEmptyHint")}
+            </div>
           </div>
         }
       />

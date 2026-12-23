@@ -214,6 +214,15 @@ PERMISSIONS: dict[str, PermissionDef] = {
         page_zh="安全防护",
         page_en="Security",
     ),
+    "app_config": _p(
+        "app_config",
+        "admin",
+        "应用配置",
+        "App config",
+        page="advanced",
+        page_zh="应用设置",
+        page_en="App settings",
+    ),
     "envs": _p(
         "envs",
         "admin",

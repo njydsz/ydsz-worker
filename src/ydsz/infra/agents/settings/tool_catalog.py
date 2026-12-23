@@ -103,6 +103,7 @@ BUILTIN_TOOL_CATALOG: tuple[BuiltinToolEntry, ...] = (
     BuiltinToolEntry("memory_get", "memory"),
     BuiltinToolEntry("memory_save", "memory"),
     BuiltinToolEntry("acp_runner", "misc"),
+    BuiltinToolEntry("octop_api", "misc"),
     # Ydsz Worker host tools
     BuiltinToolEntry("cronjob_list", "cron"),
     BuiltinToolEntry("cronjob_get", "cron"),

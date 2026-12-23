@@ -114,13 +114,13 @@ export const SECURITY_TAB_PERMISSIONS = {
   audit: "admin_console",
 } as const;
 
-/** True when the user may access the module ``key`` (admin bypasses). */
 export const PLUGIN_TAB_PERMISSIONS = {
   installed: "plugins",
   themes: "themes",
   market: "plugin_market",
 } as const;
 
+/** True when the user may access the module ``key`` (admin bypasses). */
 export function userCan(
   user: PermissionHolder | null | undefined,
   key: string,

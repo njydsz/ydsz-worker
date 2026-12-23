@@ -124,6 +124,10 @@ def build_app(server: YdszServer) -> FastAPI:
     configure_openapi(app)
     app.state.ydsz_server = server
     app.state.active_theme = cfg.theme if cfg else DEFAULT_THEME
+    # The octop_api agent tool calls this app in-process as the conversation's user.
+    from ydsz.infra.agents.octop_api import bind_loopback_app
+
+    bind_loopback_app(app)
     _install_exception_handlers(app)
 
     if cfg and cfg.cors_origins:
@@ -172,6 +176,7 @@ def build_app(server: YdszServer) -> FastAPI:
         agent_mcp,
         agent_tools,
         agents,
+        app_config,
         auth,
         auth_device,
         auth_ldap,
@@ -275,6 +280,7 @@ def build_app(server: YdszServer) -> FastAPI:
             _RouterMount(cron.router, "/api", ["cron"]),
             _RouterMount(settings.router, "/api", ["settings"]),
             _RouterMount(decision_router, "/api", ["settings"]),
+            _RouterMount(app_config.router, "/api", ["admin"]),
             _RouterMount(memory_defaults_router, "/api", ["settings"]),
             _RouterMount(envs.router, "/api", ["envs"]),
             _RouterMount(search.router, "/api", ["search"]),

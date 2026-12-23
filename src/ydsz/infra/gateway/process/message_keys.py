@@ -116,6 +116,26 @@ def subject_id_from_message(msg: InboundMessage) -> str:
     return "0"
 
 
+def conversation_api_user_id(msg: InboundMessage) -> int | None:
+    """Ydsz user who may call ``octop_api`` for this message, or ``None``.
+
+    Dashboard, CLI, and MCP put the Ydsz user id in ``subject_id``. External IM
+    subjects are a different identity space, so a numeric id there is not a
+    Ydsz user and must not inherit the agent owner's API permissions.
+    """
+    if msg.channel_type not in (
+        ThreadRegistry.CHANNEL_DASHBOARD,
+        ThreadRegistry.CHANNEL_CLI,
+        ThreadRegistry.CHANNEL_MCP,
+    ):
+        return None
+    try:
+        user_id = int(subject_id_from_message(msg))
+    except (ValueError, TypeError):
+        return None
+    return user_id if user_id > 0 else None
+
+
 def chat_type_from_message(msg: InboundMessage) -> str:
     meta = msg.metadata or {}
     ct = meta.get("chat_type")

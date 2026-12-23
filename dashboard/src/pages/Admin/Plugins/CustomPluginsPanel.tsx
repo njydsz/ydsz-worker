@@ -12,7 +12,9 @@ export function CustomPluginsPanel() {
         description={
           <div className={styles.emptyWithAction}>
             <div>{t("plugins.customEmpty")}</div>
-            <div className={styles.emptyHint}>{t("plugins.customEmptyHint")}</div>
+            <div className={styles.emptyHint}>
+              {t("plugins.customEmptyHint")}
+            </div>
           </div>
         }
       />

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Tabs } from "antd";
-import { Boxes, Puzzle, Store, Wrench } from "lucide-react";
+import { Boxes, Palette, Puzzle, Store, Wrench } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
 import { useSettingsHeader } from "../../../layouts/SettingsWindow/SettingsHeaderContext";
 import TabLabel from "../../../components/TabLabel";
@@ -10,17 +10,28 @@ import { InstalledPluginsPanel } from "./InstalledPluginsPanel";
 import { CustomPluginsPanel } from "./CustomPluginsPanel";
 import { BuiltinPluginsPanel } from "./BuiltinPluginsPanel";
 import { PluginMarketPanel } from "./PluginMarketPanel";
+import ThemesPanel from "./ThemesPanel";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { PLUGIN_TAB_PERMISSIONS, userCan } from "../../../utils/permissions";
 
-type TabKey = "installed" | "custom" | "builtin" | "market";
+type TabKey = "installed" | "custom" | "builtin" | "themes" | "market";
 
 function parseTab(raw: string | null): TabKey {
-  if (raw === "custom" || raw === "builtin" || raw === "market") return raw;
+  if (
+    raw === "custom" ||
+    raw === "builtin" ||
+    raw === "themes" ||
+    raw === "market"
+  ) {
+    return raw;
+  }
   // Legacy ?tab=agent-tools redirects to installed (tools live in plugin detail).
   return "installed";
 }
 
 export default function AdminPluginsPage() {
   const { t } = useTranslation();
+  const user = useCurrentUser();
   const inSettings = useSettingsHeader(
     {
       title: t("pageShell.adminPlugins.title"),
@@ -67,18 +78,25 @@ export default function AdminPluginsPage() {
           },
           {
             key: "custom",
-            label: (
-              <TabLabel icon={Wrench}>{t("plugins.tabCustom")}</TabLabel>
-            ),
+            label: <TabLabel icon={Wrench}>{t("plugins.tabCustom")}</TabLabel>,
             children: <CustomPluginsPanel />,
           },
           {
             key: "builtin",
-            label: (
-              <TabLabel icon={Boxes}>{t("plugins.tabBuiltin")}</TabLabel>
-            ),
+            label: <TabLabel icon={Boxes}>{t("plugins.tabBuiltin")}</TabLabel>,
             children: <BuiltinPluginsPanel />,
           },
+          ...(userCan(user, PLUGIN_TAB_PERMISSIONS.themes)
+            ? [
+                {
+                  key: "themes",
+                  label: (
+                    <TabLabel icon={Palette}>{t("plugins.tabThemes")}</TabLabel>
+                  ),
+                  children: <ThemesPanel />,
+                },
+              ]
+            : []),
           {
             key: "market",
             label: <TabLabel icon={Store}>{t("plugins.tabMarket")}</TabLabel>,

@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Depends, Header, Query, Request
 
-from ydsz.infra.auth.tokens import PURPOSE_ACCESS
+from ydsz.infra.auth.agent_access import agent_request_allowed
+from ydsz.infra.auth.tokens import PURPOSE_ACCESS, PURPOSE_AGENT
 from ydsz.infra.auth.tokens import InvalidToken as InvalidToken
 from ydsz.infra.auth.tokens import TokenExpired as TokenExpired
 from ydsz.infra.auth.tokens import decode_token as decode_token
@@ -72,6 +73,28 @@ _JWT_EXEMPT_EXACT = (
 
 def is_jwt_exempt_path(path: str) -> bool:
     return path in _JWT_EXEMPT_EXACT or any(path.startswith(p) for p in _JWT_EXEMPT_PREFIXES)
+
+
+def enforce_agent_token_boundary(request: Request, server: YdszServer) -> None:
+    """Refuse an ``agent`` token outside its boundary, on every route.
+
+    Runs before the JWT exemptions: sign-in and other public routes ignore the
+    bearer token, so they would otherwise accept a request the agent boundary
+    forbids.
+    """
+    from ydsz.infra.auth.tokens import signed_token_purpose
+
+    raw = extract_raw_token(
+        authorization=request.headers.get("authorization"),
+        access_token=request.query_params.get("access_token"),
+    )
+    if not raw or server.services is None:
+        return
+    secret = server.services.secret_repo.get("jwt")
+    if secret is None or signed_token_purpose(secret, raw) != PURPOSE_AGENT:
+        return
+    if not agent_request_allowed(request.method, request.url.path):
+        raise YdszError(ErrorCode.FORBIDDEN, "not available to agents")
 
 
 def is_jwt_exempt_request(request: Request) -> bool:
@@ -154,12 +177,28 @@ def _decode(server: YdszServer, token: str) -> dict[str, Any]:
         raise YdszError(ErrorCode.AUTH_FAILED, "invalid token") from exc
 
 
-def resolve_user_from_token(server: YdszServer, token: str) -> User:
+def resolve_user_from_token(
+    server: YdszServer,
+    token: str,
+    *,
+    method: str | None = None,
+    path: str | None = None,
+) -> User:
+    """Resolve the user of an access token.
+
+    ``agent`` tokens (minted by the ``octop_api`` tool) are accepted too, but
+    only when the caller passes the request ``method`` and ``path`` and they
+    fall inside :func:`ydsz.infra.auth.agent_access.agent_request_allowed`.
+    """
     payload = _decode(server, token)
     try:
         purpose = token_purpose(payload)
     except InvalidToken as exc:
         raise YdszError(ErrorCode.AUTH_FAILED, "invalid token") from exc
+    if purpose == PURPOSE_AGENT and (
+        method is None or path is None or not agent_request_allowed(method, path)
+    ):
+        raise YdszError(ErrorCode.FORBIDDEN, "not available to agents")
     # Fail closed: only access tokens are accepted on normal API paths.
     # Missing purpose counts as access while the user's mfa_version is still 0.
     assert server.services is not None
@@ -172,7 +211,7 @@ def resolve_user_from_token(server: YdszServer, token: str) -> User:
     if purpose is None:
         if current_version != 0:
             raise YdszError(ErrorCode.AUTH_FAILED, "invalid token")
-    elif purpose != PURPOSE_ACCESS:
+    elif purpose not in (PURPOSE_ACCESS, PURPOSE_AGENT):
         raise YdszError(ErrorCode.AUTH_FAILED, "invalid token")
     try:
         claim_version = token_mfa_version(payload)
@@ -228,7 +267,7 @@ def authenticate_request(request: Request, server: YdszServer) -> User:
     )
     if not raw:
         raise YdszError(ErrorCode.AUTH_FAILED, "missing credentials")
-    return resolve_user_from_token(server, raw)
+    return resolve_user_from_token(server, raw, method=request.method, path=request.url.path)
 
 
 async def current_user(
@@ -243,7 +282,7 @@ async def current_user(
     raw = extract_raw_token(authorization=authorization, access_token=access_token)
     if not raw:
         raise YdszError(ErrorCode.AUTH_FAILED, "missing credentials")
-    return resolve_user_from_token(server, raw)
+    return resolve_user_from_token(server, raw, method=request.method, path=request.url.path)
 
 
 async def optional_user(
@@ -262,7 +301,7 @@ async def optional_user(
     if not raw:
         return None
     try:
-        return resolve_user_from_token(server, raw)
+        return resolve_user_from_token(server, raw, method=request.method, path=request.url.path)
     except Exception:
         return None
 
