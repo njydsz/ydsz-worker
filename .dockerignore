@@ -28,7 +28,7 @@ dashboard/dist
 Thumbs.db
 
 # Docker
-docker/docker-compose*.yml
+deploy/docker/docker-compose*.yml
 .docker
 
 # Docs

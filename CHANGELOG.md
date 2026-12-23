@@ -17,6 +17,7 @@
 ### 变更
 - 容器资产收敛：移除旧 `docker/` 目录，统一到 `deploy/docker/`；数据卷固定 `/data/.ydsz-worker`、宿主机 `~/.ydsz-worker`，镜像与容器名统一 `ydsz-worker`（Compose / Helm / README / `.env.example` / tests 同步）。
 - CLI 文档修正：`README` 中无效的 `ydsz-worker channel install` 替换为 `channel config` / `channel bind qq|wecom|weixin` / `channel feishu-setup`。
+- Windows 服务宿主机状态机修正：区分「线程已启动 / 已退出」事件（原实现仅在服务结束时置位，会把正常运行误报为启动失败），崩溃时由唯一路径向 SCM 报告 `STOP_PENDING→STOPPED`，状态转换加锁去重。
 - 首次启动引导：`ydsz-worker run` 不再被误解为可用 `YDSZ_ADMIN_PASSWORD` 自动建号；未初始化且设置了 `YDSZ_ADMIN_*` 时打印 `init --yes` 提示，`docs/configuration.md` / `user-guide.md` 同步口径。
 - 文档同步：PRD 升版 v0.5.261223；`README` 徽章 / `release-version-matrix.md` / Helm `appVersion` / 官网 Changelog 随代码刷新。
 

@@ -27,6 +27,7 @@ import sys
 import threading
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,8 @@ _START_TYPE_CODE_RE = re.compile(
 
 NO_ERROR = 0
 _STOP_WAIT_SECONDS = 30.0
-_READY_TIMEOUT_SECONDS = 60.0
+# Budget for the serve thread to reach run_foreground before ServiceMain gives up.
+_STARTED_TIMEOUT_SECONDS = 60.0
 
 
 def parse_sc_query_state(stdout: str) -> str | None:
@@ -266,14 +268,22 @@ if sys.platform == "win32":
             self.status = SERVICE_STATUS()
             self.handle: int = 0
             self.thread: threading.Thread | None = None
-            self.ready = threading.Event()
+            # ``started`` = serve thread entered run_foreground; ``exited`` = it returned.
+            # Distinct from each other so a *long-running* server is never mistaken
+            # for a startup failure (the old single ``ready`` flag fired only on
+            # exit, which made ServiceMain time out after 60s and report STOPPED).
+            self.started = threading.Event()
+            self.exited = threading.Event()
             self.stop = threading.Event()
             self.exit_code = 0
+            # Serialises status transitions between ServiceMain / handler / serve thread.
+            self.lock = threading.Lock()
             # Keep ctypes callback objects alive for the lifetime of the service.
             self.handler_ref: object = None
             self.service_main_ref: object = None
 
-    def _report(state: _ServiceState, current_state: int, *, wait_hint: int = 0) -> None:
+    def _report_locked(state: _ServiceState, current_state: int, *, wait_hint: int = 0) -> None:
+        """SetServiceStatus without taking ``state.lock`` (caller must hold it)."""
         state.status.dwCurrentState = current_state
         state.status.dwControlsAccepted = (
             SERVICE_ACCEPT_STOP if current_state == SERVICE_RUNNING else 0
@@ -282,6 +292,19 @@ if sys.platform == "win32":
         state.status.dwCheckPoint = 0 if current_state != SERVICE_STOP_PENDING else 1
         if not _set_service_status(state.handle, ctypes.byref(state.status)):
             logger.warning("SetServiceStatus(%d) failed", current_state)
+
+    def _report(state: _ServiceState, current_state: int, *, wait_hint: int = 0) -> None:
+        with state.lock:
+            _report_locked(state, current_state, wait_hint=wait_hint)
+
+    def _announce_crashed(state: _ServiceState) -> None:
+        """Report a crashed server exactly once, whatever thread noticed it first."""
+        with state.lock:
+            if state.status.dwCurrentState in (SERVICE_STOP_PENDING, SERVICE_STOPPED):
+                return  # the stop path already reported
+            state.status.dwWin32ExitCode = state.exit_code or 1
+            _report_locked(state, SERVICE_STOP_PENDING, wait_hint=int(_STOP_WAIT_SECONDS * 1000))
+            _report_locked(state, SERVICE_STOPPED)
 
     async def _run_with_shutdown(
         host: str | None,
@@ -325,25 +348,31 @@ if sys.platform == "win32":
     ) -> None:
         if home is not None:
             os.environ["YDSZ_HOME"] = str(home)
+        state.started.set()
         try:
             asyncio.run(_run_with_shutdown(host, port, home, thread_stop, state))
         except BaseException:
             logger.exception("ydsz Windows service host crashed")
             state.exit_code = 1
         finally:
-            state.ready.set()
+            state.exited.set()
+            if state.exit_code != 0:
+                # Died while (or after) running: tell the SCM instead of leaving it
+                # looking at a RUNNING service that no longer exists.
+                _announce_crashed(state)
 
-    def run_host(
+    def _build_callbacks(
+        state: _ServiceState,
         *,
-        host: str | None = None,
-        port: int | None = None,
-        home: Path | None = None,
-    ) -> int:
-        """Service process entry point: blocks until the SCM stops the service."""
-        if sys.platform != "win32":
-            raise RuntimeError("the Windows service host only runs on Windows")
-        state = _ServiceState()
-        state.status.dwServiceType = SERVICE_WIN32_OWN_PROCESS
+        host: str | None,
+        port: int | None,
+        home: Path | None,
+    ) -> tuple[Any, Any]:
+        """Create the ServiceMain / control-handler pair for ``state``.
+
+        Extracted from :func:`run_host` so tests can drive the state machine
+        (START_PENDING → RUNNING → STOP_PENDING → STOPPED) without a live SCM.
+        """
 
         def service_main(_argc: int, _argv: object) -> None:
             _report(state, SERVICE_START_PENDING)
@@ -355,14 +384,19 @@ if sys.platform == "win32":
             )
             state.thread = thread
             thread.start()
-            if not state.ready.wait(_READY_TIMEOUT_SECONDS) or (
-                not thread.is_alive() and state.exit_code != 0
-            ):
-                logger.error("ydsz server failed to start; reporting stopped")
-                state.status.dwWin32ExitCode = state.exit_code or 1
-                _report(state, SERVICE_STOPPED)
+            if not state.started.wait(_STARTED_TIMEOUT_SECONDS):
+                logger.error("ydsz server thread never started; reporting stopped")
+                state.exit_code = 1
+                _announce_crashed(state)
                 return
-            _report(state, SERVICE_RUNNING)
+            with state.lock:
+                if state.exit_code != 0:
+                    # Crashed during startup, before we could report RUNNING.
+                    logger.error("ydsz server crashed during startup; reporting stopped")
+                    state.status.dwWin32ExitCode = state.exit_code
+                    _report_locked(state, SERVICE_STOPPED)
+                    return
+                _report_locked(state, SERVICE_RUNNING)
 
         def control_handler(control: int, _event_type: int, _data: object, _ctx: object) -> int:
             if control in (SERVICE_CONTROL_STOP, SERVICE_CONTROL_PRESHUTDOWN):
@@ -381,6 +415,21 @@ if sys.platform == "win32":
                 _report(state, state.status.dwCurrentState)
             return NO_ERROR
 
+        return service_main, control_handler
+
+    def run_host(
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        home: Path | None = None,
+    ) -> int:
+        """Service process entry point: blocks until the SCM stops the service."""
+        if sys.platform != "win32":
+            raise RuntimeError("the Windows service host only runs on Windows")
+        state = _ServiceState()
+        state.status.dwServiceType = SERVICE_WIN32_OWN_PROCESS
+
+        service_main, control_handler = _build_callbacks(state, host=host, port=port, home=home)
         state.handler_ref = _HANDLER_FN(control_handler)
         state.service_main_ref = _SERVICE_MAIN_FN(service_main)
         handle = _register_ctrl_handler(SERVICE_NAME, state.handler_ref, None)

@@ -67,7 +67,7 @@ helm push ydsz-*.tgz oci://ghcr.io/tencentcloud/ydsz/charts
 ## 前置条件
 
 - Kubernetes 1.25 或更新版本、Helm 3。启用自带数据库时需要默认 StorageClass（20Gi ReadWriteOnce）
-- 能拉取 `pgvector/pgvector:pg16` 和 `ghcr.io/tencentcloud/ydsz:<tag>`。等待数据库的 init 容器也用 `postgresql.image`，托管库同样要能拉到这张镜像
+- 能拉取 `pgvector/pgvector:pg16` 和 `ghcr.io/tencentcloud/ydsz-worker:<tag>`。等待数据库的 init 容器也用 `postgresql.image`，托管库同样要能拉到这张镜像
 - `ingress.className` 保持 `nginx` 时使用 Ingress NGINX。别的入口控制器要在 values 里改类名和注解
 - 开启 TLS 时，准备一张 Ingress 域名的证书，Secret 名字是 `ydsz-tls`
 

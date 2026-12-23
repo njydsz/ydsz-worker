@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -296,3 +297,140 @@ def test_windows_real_scm_roundtrip(tmp_path: Path) -> None:
         assert state in {"STOPPED", "START_PENDING", "RUNNING"}
     finally:
         win_service._run_sc(["delete", win_service.SERVICE_NAME])
+
+
+# ---------------------------------------------------------------------------
+# SCM state machine (Windows-only, no Administrator needed)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drives the real ctypes SCM host callbacks")
+def test_scm_state_machine_running_then_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """START_PENDING → RUNNING, then STOP → STOP_PENDING → STOPPED with thread exit."""
+    import asyncio
+    import threading
+
+    import ydsz.launch as launch_mod
+
+    reported: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        win_service,
+        "_set_service_status",
+        lambda handle, status: (
+            reported.append((status._obj.dwCurrentState, status._obj.dwWin32ExitCode)) or True
+        ),
+    )
+
+    entered = threading.Event()
+
+    async def fake_run_foreground(
+        *, shutdown_event: asyncio.Event | None, **kwargs: object
+    ) -> None:
+        assert shutdown_event is not None
+        entered.set()
+        await shutdown_event.wait()
+
+    monkeypatch.setattr(launch_mod, "run_foreground", fake_run_foreground)
+
+    state = win_service._ServiceState()
+    state.handle = 1
+    service_main, handler = win_service._build_callbacks(state, host=None, port=None, home=None)
+
+    service_main(0, None)
+    assert entered.wait(5), "server thread never reached run_foreground"
+    assert [code for code, _ in reported] == [
+        win_service.SERVICE_START_PENDING,
+        win_service.SERVICE_RUNNING,
+    ]
+
+    rc = handler(win_service.SERVICE_CONTROL_STOP, 0, None, None)
+    assert rc == win_service.NO_ERROR
+    assert state.thread is not None
+    state.thread.join(timeout=5)
+    assert not state.thread.is_alive(), "serve thread must unwind after STOP"
+    assert [code for code, _ in reported][-2:] == [
+        win_service.SERVICE_STOP_PENDING,
+        win_service.SERVICE_STOPPED,
+    ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drives the real ctypes SCM host callbacks")
+def test_scm_state_machine_reports_stopped_when_server_crashes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing server must surface as STOPPED with a non-zero Win32 exit code."""
+    import ydsz.launch as launch_mod
+
+    reported: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        win_service,
+        "_set_service_status",
+        lambda handle, status: (
+            reported.append((status._obj.dwCurrentState, status._obj.dwWin32ExitCode)) or True
+        ),
+    )
+
+    async def boom(**_kwargs: object) -> None:
+        raise RuntimeError("uvicorn died")
+
+    monkeypatch.setattr(launch_mod, "run_foreground", boom)
+
+    state = win_service._ServiceState()
+    state.handle = 1
+    service_main, _handler = win_service._build_callbacks(state, host=None, port=None, home=None)
+    service_main(0, None)
+
+    # ServiceMain returns as soon as it reports RUNNING; the crash report lands
+    # a moment later from the serve thread — wait for convergence.
+    assert state.exited.wait(5), "serve thread must exit after a crash"
+    deadline = time.monotonic() + 5.0
+    while reported[-1][0] != win_service.SERVICE_STOPPED and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert reported[-1][0] == win_service.SERVICE_STOPPED, reported
+    assert reported[-1][1] != 0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drives the real ctypes SCM host callbacks")
+def test_scm_control_handler_ignores_duplicate_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """STOP while already stopping/stopped must be a no-op (SCM retries stops)."""
+    import asyncio
+    import threading
+
+    import ydsz.launch as launch_mod
+
+    reported: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        win_service,
+        "_set_service_status",
+        lambda handle, status: (
+            reported.append((status._obj.dwCurrentState, status._obj.dwWin32ExitCode)) or True
+        ),
+    )
+    entered = threading.Event()
+
+    async def fake_run_foreground(
+        *, shutdown_event: asyncio.Event | None, **kwargs: object
+    ) -> None:
+        entered.set()
+        assert shutdown_event is not None
+        await shutdown_event.wait()
+
+    monkeypatch.setattr(launch_mod, "run_foreground", fake_run_foreground)
+
+    state = win_service._ServiceState()
+    state.handle = 1
+    service_main, handler = win_service._build_callbacks(state, host=None, port=None, home=None)
+    service_main(0, None)
+    assert entered.wait(5)
+
+    assert handler(win_service.SERVICE_CONTROL_STOP, 0, None, None) == win_service.NO_ERROR
+    first = len(reported)
+    assert reported[first - 2][0] == win_service.SERVICE_STOP_PENDING
+    assert reported[first - 1][0] == win_service.SERVICE_STOPPED
+    # A duplicate STOP while stopped must be a no-op (SCM retries stops).
+    assert handler(win_service.SERVICE_CONTROL_STOP, 0, None, None) == win_service.NO_ERROR
+    assert len(reported) == first
+    # INTERROGATE re-reports the current status exactly once (per SCM contract).
+    assert handler(win_service.SERVICE_CONTROL_INTERROGATE, 0, None, None) == win_service.NO_ERROR
+    assert len(reported) == first + 1
+    assert reported[-1][0] == win_service.SERVICE_STOPPED
