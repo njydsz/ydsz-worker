@@ -283,8 +283,10 @@ then disables itself, whether the run succeeds or fails. If the
 server is down for more than 24 hours past that time and the job
 never ran, it is marked `missed` and disabled. The row stays in the
 list. `--task-type text` pushes the prompt verbatim; `--task-type
-agent` (default) runs the LLM and pushes the reply. `--prompt` is
-required, must be non-empty and ≤ 2000 characters.
+agent` (default) runs the LLM and pushes the reply; `--task-type
+script` executes a workspace script (`--script-lang python|bash|powershell`
+with `--script-path`). `--allow-all` skips tool approval on agent runs.
+`--prompt` is required, must be non-empty and ≤ 2000 characters.
 
 ## `ydsz-worker provider`
 
@@ -320,6 +322,24 @@ Commands:
   ollama-pull   Pull a model via Ollama (requires a running server).
   ollama-rm     Remove a local Ollama model (requires a running server).
 ```
+
+## `ydsz-worker memory`
+
+Local memory maintenance (offline; reads/writes `~/.ydsz-worker`).
+
+```
+Usage: ydsz-worker memory [OPTIONS] COMMAND [ARGS]...
+
+  Memory maintenance commands.
+
+Commands:
+  list   List agents with memory directories.
+  slim   Back up and slim memory, pausing new turns until completion.
+```
+
+`slim` options: `--agent ID`（缺省用当前 agent 或交互选择）、`--all`
+（依次瘦身所有符合条件的运行中专家）、`--delete-dirs`（列出并删除名称不匹配
+现有专家的目录）。默认保留全部历史，仅去重/压缩。
 
 ## `ydsz-worker skills`
 
@@ -487,6 +507,31 @@ Options:
   --yes                 Skip the confirmation prompt.
   -h, --help            Show this message and exit.
 ```
+
+## `ydsz-worker cls`
+
+腾讯云 CLS 链路追踪管理。除 `config`/`configure` 外均需连接运行中的服务。
+
+```
+Usage: ydsz-worker cls [OPTIONS] COMMAND [ARGS]...
+
+  Manage Tencent Cloud CLS tracing.
+
+Options:
+  --server-url TEXT  Ydsz Worker server URL [env: YDSZ_SERVER_URL]
+                     (default: http://127.0.0.1:8088)
+
+Commands:
+  show            Print the effective CLS configuration.
+  test            Test the CLS connection.
+  config          Configure CLS (alias: configure); 未显式传 --server-url 时离线配置。
+  create-api-key  Create a CLS AgentObs API Key for an application.
+```
+
+`config` 接受 `--new` / `--existing`、`--auth-mode api_key|aksk`、
+`--cls-endpoint`、`--cls-topic-id`、`--cls-api-key`（或环境变量 `CLS_API_KEY`）、
+`--region`、`--app-name`、`--access-type Agent|Langfuse`、`--internal/--public`
+与 `--mask-content/--no-mask-content`。
 
 ## `ydsz-worker config`
 

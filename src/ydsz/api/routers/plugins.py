@@ -103,6 +103,15 @@ def _plugin_manager(server: YdszServer) -> PluginManager:
     return mgr
 
 
+def _plugin_group_access(server: YdszServer) -> Any:
+    from ydsz.infra.users.groups import GroupAccess
+
+    services = server.services
+    if services is None:
+        raise YdszError(ErrorCode.INTERNAL_ERROR, "services unavailable")
+    return GroupAccess(services.repos)
+
+
 @router.get("", summary="List installed plugins")
 async def list_plugins(
     server: YdszServer = Depends(get_server),
@@ -363,6 +372,8 @@ async def patch_plugin(
     """
     mgr = _plugin_manager(server)
     item = mgr.set_enabled(plugin_id, body.enabled)
+    if plugin_id == "tailscale" and server.tailscale_manager is not None:
+        await server.tailscale_manager.on_plugin_enabled_changed(body.enabled)
     if server.app_runtime is not None:
         await server.refresh_plugin_channels()
         await server.app_runtime.agent_registry.reload_all()
@@ -375,7 +386,13 @@ async def uninstall_plugin(
     server: YdszServer = Depends(get_server),
     _user: Any = Depends(require_permission("plugins")),
 ) -> dict[str, str]:
+    from ydsz.infra.users.groups import RESOURCE_PLUGIN
+
+    if plugin_id == "tailscale" and server.tailscale_manager is not None:
+        # Removing the plugin must not leave the node on the tailnet.
+        await server.tailscale_manager.disconnect()
     _plugin_manager(server).uninstall(plugin_id)
+    _plugin_group_access(server).clear(RESOURCE_PLUGIN, plugin_id)
     if server.app_runtime is not None:
         await server.refresh_plugin_channels()
         await server.app_runtime.agent_registry.reload_all()

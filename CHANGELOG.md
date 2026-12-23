@@ -4,6 +4,39 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)；版本号采用 `X.Y.YYMMDD`（发布批次 + 构建日期），与镜像 tag / Git tag 保持一致。
 
+## [0.3.261223] - 2026-12-23
+
+### 新增
+- **MFA / WebAuthn 账号安全**：登录接入 MFA 挑战（TOTP / WebAuthn / 恢复码三因子），支持 Passkey 免密登录、`reauth` 短时令牌与管理员重置；新增账户安全抽屉与 Webauthn 设置页。
+- **设备凭证**：设备注册换取访问令牌，支持吊销与设备列表（`api/routers/auth_device.py`）。
+- **用户组与资源授权**：用户组/成员/群组头像，按专家、知识库、连接器、模型、存储、插件、Bridge、技能包八类资源的可见性授权（`user_group(_member)`、`resource_group_grant`）；统一 `user_may_access_agent` 访问闸门，HTTP 与记忆 MCP 共用。
+- **邀请制增强**：邀请启用开关、次数上限、兑换记录与 IP 限流；邀请可预置默认专家与专家模板（`create_default_expert` / `expert_template_id`）。
+- **会话共享**：只读公开分享链接（创建/轮换/撤销），transcript 脱敏（隐去账号标识与站内文件链接），新增 `/share/:shareId` 公开落地页。
+- **工作区 Git 集成**：新增 `infra/git/`（状态/差异/日志/暂存/丢弃/提交，支持签名），聊天内提供 Git 审阅面板与单轮文件改动卡片。
+- **文件检查点与回合续跑**：每轮文件检查点（汇总/最新/恢复），对话中断后可 `resume_turn` 续跑；轨迹账本补 turn 事件与回合耗时。
+- **主题系统**：主题 ZIP 上传/预览/切换/删除，DB 持久化（`control_files`）与 PostgreSQL 集群间定时同步；活动主题加载失败返回 503 错误页。
+- **插件前端 App**：插件可声明前端应用，侧栏入口与 `/apps/:pluginId/:appId` 沙箱页。
+- **用量分析**：TokenUsage 升级为总览/趋势/日历/台账/会话/上下文健康分视图；后台 LLM 调用计入用量；重建 `usage_log`，删除 agent/用户后仍保留历史（新增 `agent_name`/`username`）。
+- **记忆共享**：外部 MCP 客户端经一次性码换取管理会话，spaces/tokens 发放/轮换/吊销，Codex 模型配置与记忆评审。
+- **受管 ACP 代理**：`kind=managed` 的 ACP runner 专家，固定根工作区与简化 runtime。
+- **ACP Host**：探测/安装主机 ACP CLI（OpenCode / Claude Code / Codex 等）并发送探针提问。
+- **统一文本助手**：表单字段生成/润色（`POST /api/text/assist`），自动选模。
+- **App Config API**：`GET/PUT /api/admin/app-config` 与 `PUT /api/admin/app-config/raw` 读写 `config.json`（权限 `app_config`），主题立即生效、其余重启生效。
+- **可观测新增腾讯云 CLS**：Langfuse / CLS 双后端配置、CLS 应用发现与 API Key 管理、连通性测试；新增 `ydsz-worker cls show|test|config|configure|create-api-key`。
+- **存储后端扩展**：新增腾讯云 TOS、CubeSandbox、E2B 兼容种类与 WebDAV 图标。
+- **连接器扩容**：自 Octop v1.0.3b14 移植 gitea、cnb、eastmoney-mxds、ragflow、wps-knowledgebase 五个适配器（内置目录 47 → 52 种），并支持浏览器登录授权流。
+- **知识图谱基础设施**：实体/关系抽取、图存储（按库 sidecar / PG 表）、分段与重排模块就绪；前端画布已上线，HTTP 端点待补齐（不计入已交付）。
+
+### 修复
+- 轨迹投影修复 surrogate 对与思考块投影；知识库索引任务并发与指标统计更新。
+- SSRF 防护与宿主目录加固；供应商引用校验（references provider）。
+- 连接器内部 token 回填与日志脱敏；kdocs token 归一化。
+
+### 变更
+- DB schema 水位 22 → 32（迁移 023–032）：用户组/资料、MFA、邀请兑换、用量历史保留、连接器凭证租约、邀请专家模板、知识库 `source_url`、Tailscale 租约、回合结果。
+- 新增依赖 `pyotp`、`webauthn`、`tencentcloud-sdk-python`；`skill_packages.shared`、`threads.last_turn_id/last_turn_json`、`usage_log.turn_id/outcome_json` 等表结构演进。
+- 文档全量同步：PRD 升版至 v0.3.261223，`api.md` / `cli.md` / `configuration.md` / `user-guide.md` / `connectors.md` 等随代码刷新。
+
 ## [0.2.261222] - 2026-12-22
 
 ### 新增

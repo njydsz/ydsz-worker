@@ -1,0 +1,69 @@
+# =============================================================================
+# Ydsz Worker — Docker Compose
+#
+# From the repository root:
+#   docker compose -f deploy/docker/docker-compose.yml up -d
+#   YDSZ_PORT=9090 docker compose -f deploy/docker/docker-compose.yml up -d
+#   YDSZ_DEFAULT_PASSWORD=<your-strong-password> docker compose -f deploy/docker/docker-compose.yml up -d
+#
+# Optional deploy/docker/.env (Compose interpolation only), for example:
+#   YDSZ_PORT=9090
+#   YDSZ_DEFAULT_PASSWORD=<your-strong-password>
+#   YDSZ_ADMIN_USERNAME=admin
+#   YDSZ_DATABASE_DRIVER=postgresql
+#   YDSZ_DATABASE_URL=postgresql://ydsz:ydsz@host.docker.internal:5432/ydsz
+#
+# A key in deploy/docker/.env reaches the container only when listed under
+# environment below. The same keys can also live in ~/.ydsz-worker/env on the
+# mounted data directory.
+# The password must be at least 8 characters and contain both letters and
+# digits. If it is unset or rejected, no admin is created and the setup
+# wizard starts (unlock password in /data/.ydsz/ydsz-login.txt).
+# =============================================================================
+
+services:
+  ydsz:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: ydsz:latest
+    container_name: ydsz
+    restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    # Xvnc needs more than Docker's default 64MB /dev/shm after the user enables the desktop.
+    shm_size: "1gb"
+    ports:
+      - "${YDSZ_PORT:-8088}:${YDSZ_PORT:-8088}"
+    volumes:
+      # 默认仍是宿主机 ~/.ydsz-worker，已有数据不用改配置。Compose 不展开字面 ~（HOME
+      # 未设置时会挂到 compose 文件旁的 ~ 目录，升级后是空目录）。用 ${HOME} 得到
+      # 同一路径；HOME 未设置时回退 /root（sudo 的默认家目录）。
+      - ${YDSZ_DATA:-${HOME:-/root}/.ydsz}:/data/.ydsz
+    environment:
+      - HOME=/data
+      - YDSZ_BIND_HOST=0.0.0.0
+      - YDSZ_PORT=${YDSZ_PORT:-8088}
+      - YDSZ_LOG_LEVEL=${YDSZ_LOG_LEVEL:-info}
+      - YDSZ_DEFAULT_PASSWORD=${YDSZ_DEFAULT_PASSWORD:-}
+      - YDSZ_ADMIN_USERNAME=${YDSZ_ADMIN_USERNAME:-admin}
+      - YDSZ_ADMIN_DISPLAY_NAME=${YDSZ_ADMIN_DISPLAY_NAME:-Admin}
+      - YDSZ_DATABASE_URL=${YDSZ_DATABASE_URL:-}
+      - YDSZ_DATABASE_DRIVER=${YDSZ_DATABASE_DRIVER:-}
+      - YDSZ_DATABASE_SQLITE_PATH=${YDSZ_DATABASE_SQLITE_PATH:-}
+      - YDSZ_DATABASE_HOST=${YDSZ_DATABASE_HOST:-}
+      - YDSZ_DATABASE_PORT=${YDSZ_DATABASE_PORT:-}
+      - YDSZ_DATABASE_NAME=${YDSZ_DATABASE_NAME:-}
+      - YDSZ_DATABASE_USER=${YDSZ_DATABASE_USER:-}
+      - YDSZ_DATABASE_PASSWORD=${YDSZ_DATABASE_PASSWORD:-}
+      - YDSZ_SSRF_ALLOWLIST=${YDSZ_SSRF_ALLOWLIST:-}
+      - YDSZ_SSRF_ALLOW_HTTP=${YDSZ_SSRF_ALLOW_HTTP:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
+      - LANGFUSE_TRACING_ENABLED=${LANGFUSE_TRACING_ENABLED:-true}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
+      - LANGFUSE_BASE_URL=${LANGFUSE_BASE_URL:-}
+

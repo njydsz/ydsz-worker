@@ -2043,7 +2043,7 @@ Branch 4: custom_fields:
 | `infra/connectors/oauth/builtin.py` | 内置 OAuth 提供者 | 内置 OAuth |
 | `infra/db/repos/skill_packages.py` | `SkillPackageRepo` | 技能包表 CRUD |
 | `infra/db/repos/published_experts.py` | `PublishedExpertRepo` | 已发布专家表 CRUD |
-| `infra/db/repos/connector_instances.py` | `ConnectorInstanceRepo` | 连接器实例表 CRUD |
+| `infra/db/repos/connectors.py` | `ConnectorInstanceRepo` | 连接器实例表 CRUD |
 
 ### B.2 前端模块
 

@@ -9,12 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ydsz.api.deps import get_server, require_permission
-from ydsz.infra.mobile.adb import device_info, list_devices
-from ydsz.infra.mobile.agent_control import (
+from ydsz.infra.control.mobile.adb import device_info, list_devices
+from ydsz.infra.control.mobile.agent_control import (
     get_mobile_agent_control,
     set_mobile_agent_control,
 )
-from ydsz.infra.mobile.setup import mobile_status
+from ydsz.infra.control.mobile.setup import mobile_status
 from ydsz.infra.users.identity import User
 from ydsz.infra.utils.locale import resolve_request_locale
 

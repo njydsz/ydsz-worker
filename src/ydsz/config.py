@@ -118,6 +118,8 @@ class BackupConfig:
     include_plugins: bool = True
     include_knowledge: bool = True
     include_chats: bool = False
+    remote_enabled: bool = False
+    remote_backend_id: int | None = None
 
 
 _VALID_MOBILE_BACKENDS = frozenset({"physical", "redroid", "emulator", "none"})
@@ -275,6 +277,19 @@ def _parse_backup_section(raw: object) -> BackupConfig:
         raise ValueError("config.backup.retention_count must be an integer") from exc
     if retention < 1:
         raise ValueError("config.backup.retention_count must be >= 1")
+    raw_remote_id = raw.get("remote_backend_id", defaults.remote_backend_id)
+    if raw_remote_id is None or raw_remote_id == "":
+        remote_backend_id = None
+    else:
+        try:
+            remote_backend_id = int(raw_remote_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("config.backup.remote_backend_id must be an integer") from exc
+        if remote_backend_id < 1:
+            raise ValueError("config.backup.remote_backend_id must be >= 1 when set")
+    remote_enabled = bool(raw.get("remote_enabled", defaults.remote_enabled))
+    if remote_enabled and remote_backend_id is None:
+        raise ValueError("config.backup.remote_enabled requires remote_backend_id to be set")
     return BackupConfig(
         auto_enabled=bool(raw.get("auto_enabled", defaults.auto_enabled)),
         schedule=schedule,
@@ -287,6 +302,8 @@ def _parse_backup_section(raw: object) -> BackupConfig:
         include_plugins=bool(raw.get("include_plugins", defaults.include_plugins)),
         include_knowledge=bool(raw.get("include_knowledge", defaults.include_knowledge)),
         include_chats=bool(raw.get("include_chats", defaults.include_chats)),
+        remote_enabled=remote_enabled,
+        remote_backend_id=remote_backend_id,
     )
 
 

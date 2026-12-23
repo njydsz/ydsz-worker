@@ -9,8 +9,9 @@ import { useMemo, useState } from "react";
 import { Puzzle, Share2, Wrench } from "lucide-react";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { canAccessKeys } from "../../../utils/permissions";
+import { canAccessKeys, userCan } from "../../../utils/permissions";
 import { ACPPanel } from "../ACP";
+import ComputerUseCard from "./ComputerUseCard";
 import ToolsPanel from "./ToolsPanel";
 import styles from "./ToolsTabs.module.less";
 
@@ -29,6 +30,8 @@ interface ToolsTabsProps {
 export default function ToolsTabs({ agentId }: ToolsTabsProps) {
   const user = useCurrentUser();
   const canAcp = canAccessKeys(user, "admin");
+  // Computer use drives the host desktop: same gate as the remote desktop.
+  const canComputerUse = userCan(user, "desktop");
   const [activeTab, setActiveTab] = useState<ToolsTab>("builtin");
 
   const tabs = useMemo(
@@ -48,7 +51,10 @@ export default function ToolsTabs({ agentId }: ToolsTabsProps) {
         }`}
       >
         {resolvedTab === "builtin" ? (
-          <ToolsPanel agentId={agentId} source="builtin" />
+          <>
+            {agentId && canComputerUse ? <ComputerUseCard agentId={agentId} /> : null}
+            <ToolsPanel agentId={agentId} source="builtin" />
+          </>
         ) : resolvedTab === "plugin" ? (
           <ToolsPanel agentId={agentId} source="plugin" />
         ) : (

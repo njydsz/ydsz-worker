@@ -14,7 +14,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from ydsz.api.deps import resolve_user_from_token
-from ydsz.infra.mobile.adb import (
+from ydsz.infra.control.mobile.adb import (
     KEYCODE_APP_SWITCH,
     KEYCODE_BACK,
     KEYCODE_HOME,
@@ -32,11 +32,11 @@ from ydsz.infra.mobile.adb import (
     toggle_portrait_landscape,
     wm_size,
 )
-from ydsz.infra.mobile.agent_control import (
+from ydsz.infra.control.mobile.agent_control import (
     clear_mobile_agent_control_if_device,
     set_mobile_agent_control,
 )
-from ydsz.infra.mobile.h264 import (
+from ydsz.infra.control.mobile.h264 import (
     NAL_IDR,
     NAL_PPS,
     NAL_SLICE,
@@ -47,7 +47,7 @@ from ydsz.infra.mobile.h264 import (
     avcc_sample,
     nal_type,
 )
-from ydsz.infra.mobile.setup import mobile_status
+from ydsz.infra.control.mobile.setup import mobile_status
 from ydsz.infra.users.identity import User
 from ydsz.infra.users.permissions import user_has_permission
 from ydsz.infra.utils.locale import resolve_request_locale

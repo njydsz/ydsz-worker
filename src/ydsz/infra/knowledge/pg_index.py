@@ -1,0 +1,297 @@
+"""pgvector chunk index for one knowledge base.
+
+``CREATE EXTENSION vector`` is an operator step (see
+``deploy/docker/postgres/init-vector.sql`` and ADR 002). This module only creates
+``public.knowledge_chunks`` once the ``vector`` type exists.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Collection, Sequence
+from typing import Any
+
+from ydsz.config import DatabaseConfig
+from ydsz.infra.db.file_store import KNOWLEDGE_CHUNKS, adopt_legacy_content_tables
+from ydsz.infra.knowledge.index import Hit, keyword_patterns, keyword_terms, rank_index_rows
+from ydsz.infra.knowledge.segments import GraphPassages, graph_counts, graph_passages
+
+_TABLE = f"public.{KNOWLEDGE_CHUNKS}"
+
+
+def _vector_literal(values: Sequence[float]) -> str:
+    return "[" + ",".join(format(float(value), ".8g") for value in values) + "]"
+
+
+class PgVectorKnowledgeIndex:
+    """Cosine and native text search over one knowledge base."""
+
+    def __init__(self, kb_id: str, database: DatabaseConfig) -> None:
+        self._kb_id = kb_id
+        self._database = database
+        self._conninfo = database.postgresql_conninfo()
+        self._ensure_schema()
+
+    def _connect(self) -> Any:
+        import psycopg
+
+        return psycopg.connect(self._conninfo)
+
+    def _ensure_schema(self) -> None:
+        with self._connect() as conn:
+            present = conn.execute("SELECT 1 FROM pg_type WHERE typname = 'vector'").fetchone()
+            if present is None:
+                raise RuntimeError(
+                    "pgvector is not installed on this PostgreSQL. "
+                    "Run CREATE EXTENSION vector (deploy/docker/postgres/init-vector.sql) "
+                    "before using knowledge search with database.driver=postgresql."
+                )
+            adopt_legacy_content_tables(self._database)
+            conn.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS {_TABLE} (
+                    kb_id TEXT NOT NULL,
+                    chunk_id TEXT NOT NULL,
+                    doc_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    text TEXT NOT NULL,
+                    embedding vector NOT NULL,
+                    meta_json JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+                    PRIMARY KEY (kb_id, chunk_id)
+                )
+                """
+            )
+            conn.execute(
+                f"""
+                CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_doc
+                ON {_TABLE} (kb_id, doc_id)
+                """
+            )
+            conn.commit()
+
+    def replace_doc_chunks(
+        self,
+        doc_id: str,
+        texts: Sequence[str],
+        embeddings: Sequence[Sequence[float]],
+        *,
+        metadata: Sequence[dict[str, object]] | None = None,
+    ) -> None:
+        if len(texts) != len(embeddings):
+            raise ValueError("texts and embeddings must have the same length")
+        if metadata is not None and len(metadata) != len(texts):
+            raise ValueError("metadata and texts must have the same length")
+        from psycopg.types.json import Jsonb
+
+        rows: list[tuple[object, ...]] = []
+        for ordinal, (text, embedding) in enumerate(zip(texts, embeddings, strict=True)):
+            vector = [float(value) for value in embedding]
+            if not vector:
+                raise ValueError("embedding cannot be empty")
+            if not all(math.isfinite(value) for value in vector):
+                raise ValueError("embedding values must be finite")
+            meta = metadata[ordinal] if metadata is not None else {}
+            rows.append(
+                (
+                    self._kb_id,
+                    f"{doc_id}:{ordinal}",
+                    doc_id,
+                    ordinal,
+                    text,
+                    _vector_literal(vector),
+                    Jsonb(meta),
+                )
+            )
+        with self._connect() as conn:
+            conn.execute(
+                f"DELETE FROM {_TABLE} WHERE kb_id = %s AND doc_id = %s",
+                (self._kb_id, doc_id),
+            )
+            if rows:
+                with conn.cursor() as cur:
+                    cur.executemany(
+                        f"""
+                        INSERT INTO {_TABLE}
+                            (kb_id, chunk_id, doc_id, ordinal, text, embedding, meta_json)
+                        VALUES (%s, %s, %s, %s, %s, %s::vector, %s)
+                        """,
+                        rows,
+                    )
+            conn.commit()
+
+    def list_doc_chunks(self, doc_id: str) -> list[tuple[int, str]]:
+        """Return stored slices for one document, in ordinal order."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT ordinal, text FROM {_TABLE}
+                WHERE kb_id = %s AND doc_id = %s
+                ORDER BY ordinal
+                """,
+                (self._kb_id, doc_id),
+            ).fetchall()
+        return [(int(ordinal), str(text)) for ordinal, text in rows]
+
+    def graph_passages(self, doc_id: str) -> GraphPassages:
+        """Load the indexed groups in a single read, without vectors."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT ordinal, text, meta_json FROM {_TABLE} "
+                "WHERE kb_id = %s AND doc_id = %s ORDER BY ordinal",
+                (self._kb_id, doc_id),
+            ).fetchall()
+        return graph_passages(rows)
+
+    def graph_passage_counts(self) -> dict[str, int]:
+        """Graph totals for the dashboard, without loading document text."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT doc_id, meta_json FROM {_TABLE} WHERE kb_id = %s AND ordinal = 0",
+                (self._kb_id,),
+            ).fetchall()
+        return graph_counts(rows)
+
+    def first_chunk_texts(self) -> dict[str, str]:
+        """Return the first stored slice for every document in this knowledge base."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT doc_id, text FROM {_TABLE}
+                WHERE kb_id = %s AND ordinal = 0
+                """,
+                (self._kb_id,),
+            ).fetchall()
+        return {str(doc_id): str(text) for doc_id, text in rows}
+
+    def read_doc_chunks(self, doc_id: str) -> list[tuple[str, list[float], dict[str, object]]]:
+        """Return one document's chunks as ``(text, embedding, metadata)``, in order."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT text, embedding::text, meta_json FROM {_TABLE}
+                WHERE kb_id = %s AND doc_id = %s
+                ORDER BY ordinal
+                """,
+                (self._kb_id, doc_id),
+            ).fetchall()
+        chunks: list[tuple[str, list[float], dict[str, object]]] = []
+        for text, embedding, meta_json in rows:
+            decoded = json.loads(meta_json) if isinstance(meta_json, str) else meta_json
+            chunks.append(
+                (
+                    str(text),
+                    [float(value) for value in json.loads(embedding)],
+                    decoded if isinstance(decoded, dict) else {},
+                )
+            )
+        return chunks
+
+    def delete_doc(self, doc_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                f"DELETE FROM {_TABLE} WHERE kb_id = %s AND doc_id = %s",
+                (self._kb_id, doc_id),
+            )
+            conn.commit()
+
+    def delete_kb(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                f"DELETE FROM {_TABLE} WHERE kb_id = %s",
+                (self._kb_id,),
+            )
+            conn.commit()
+
+    def search_keyword(
+        self, query: str, k: int, *, doc_ids: Collection[str] | None = None
+    ) -> list[Hit]:
+        """Use native simple text search, then ILIKE for unsegmented text."""
+        if k <= 0 or (doc_ids is not None and not doc_ids):
+            return []
+        terms = keyword_terms(query)
+        if not terms:
+            return []
+        doc_filter = "" if doc_ids is None else "AND c.doc_id = ANY(%s)"
+        params: list[object] = [self._kb_id]
+        if doc_ids is not None:
+            params.append(list(doc_ids))
+        params.extend([k, self._kb_id])
+
+        group = "COALESCE(c.meta_json->>'semantic_group', c.ordinal::text)"
+        sql = f"""
+            WITH matches AS (
+                SELECT c.chunk_id, c.doc_id, c.ordinal, {group} AS grp, {{score}} AS score
+                FROM {_TABLE} c {{source}}
+                WHERE c.kb_id = %s {doc_filter} {{group_by}}
+            ), winners AS (
+                SELECT doc_id, grp FROM matches
+                GROUP BY doc_id, grp ORDER BY MAX(score) DESC, doc_id, MIN(ordinal) LIMIT %s
+            )
+            SELECT c.chunk_id, c.doc_id, c.ordinal, c.text, c.meta_json, COALESCE(m.score, 0)
+            FROM winners w JOIN {_TABLE} c ON c.doc_id = w.doc_id AND {group} = w.grp
+            LEFT JOIN matches m ON m.chunk_id = c.chunk_id
+            WHERE c.kb_id = %s
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                sql.format(
+                    score="ts_rank_cd(to_tsvector('simple', c.text), q.query)",
+                    source="JOIN plainto_tsquery('simple', %s) AS q(query) "
+                    "ON to_tsvector('simple', c.text) @@ q.query",
+                    group_by="",
+                ),
+                [query.replace("\x00", " "), *params],
+            ).fetchall()
+            if not rows:
+                rows = conn.execute(
+                    sql.format(
+                        score="COUNT(*)::float / GREATEST(1, length(c.text))",
+                        source="JOIN unnest(%s::text[]) AS t(pattern) "
+                        "ON c.text ILIKE t.pattern ESCAPE '\\'",
+                        group_by="GROUP BY c.kb_id, c.chunk_id",
+                    ),
+                    [keyword_patterns(terms), *params],
+                ).fetchall()
+        return rank_index_rows(rows, k)
+
+    def search(
+        self, query_vec: Sequence[float], k: int, *, doc_ids: Collection[str] | None = None
+    ) -> list[Hit]:
+        if k <= 0 or (doc_ids is not None and not doc_ids):
+            return []
+        query = [float(value) for value in query_vec]
+        if not query:
+            raise ValueError("query vector cannot be empty")
+        if all(value == 0 for value in query):
+            raise ValueError("query vector cannot be zero")
+        literal = _vector_literal(query)
+        doc_filter = "" if doc_ids is None else "AND doc_id = ANY(%s)"
+        params: list[object] = [literal, self._kb_id]
+        if doc_ids is not None:
+            params.append(list(doc_ids))
+        params.extend([k, literal, self._kb_id])
+        # Apply LIMIT to groups, not individual chunks. Read all winning members
+        # in one snapshot and never transfer vectors to the application.
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                WITH nearest AS (
+                    SELECT doc_id, COALESCE(meta_json->>'semantic_group', ordinal::text) AS grp,
+                           MIN(embedding <=> %s::vector) AS distance
+                    FROM {_TABLE}
+                    WHERE kb_id = %s {doc_filter}
+                    GROUP BY doc_id, grp
+                    ORDER BY distance, doc_id, MIN(ordinal)
+                    LIMIT %s
+                )
+                SELECT c.chunk_id, c.doc_id, c.ordinal, c.text, c.meta_json,
+                       1 - (c.embedding <=> %s::vector) AS score
+                FROM {_TABLE} c JOIN nearest n
+                  ON c.doc_id = n.doc_id
+                 AND COALESCE(c.meta_json->>'semantic_group', c.ordinal::text) = n.grp
+                WHERE c.kb_id = %s
+                """,
+                params,
+            ).fetchall()
+        return rank_index_rows(rows, k)

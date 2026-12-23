@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
 from ydsz.api.deps import require_permission
-from ydsz.infra.desktop.setup import uninstall_desktop_stream
+from ydsz.infra.control.desktop.setup import uninstall_desktop_stream
 from ydsz.infra.users.identity import User
 from ydsz.infra.utils.locale import resolve_request_locale
 

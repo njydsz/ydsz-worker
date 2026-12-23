@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
 from ydsz.api.deps import require_permission
-from ydsz.infra.mobile.setup import install_mobile_stream
+from ydsz.infra.control.mobile.setup import install_mobile_stream
 from ydsz.infra.users.identity import User
 from ydsz.infra.utils.locale import resolve_request_locale
 

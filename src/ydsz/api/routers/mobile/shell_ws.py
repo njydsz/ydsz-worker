@@ -17,7 +17,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from ydsz.api.deps import resolve_user_from_token
-from ydsz.infra.mobile.adb import find_adb, list_devices
+from ydsz.infra.control.mobile.adb import find_adb, list_devices
 from ydsz.infra.users.identity import User
 from ydsz.infra.users.permissions import user_has_permission
 from ydsz.infra.utils import posix_compat

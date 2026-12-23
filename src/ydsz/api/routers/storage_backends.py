@@ -131,7 +131,29 @@ async def patch_storage_backend(
     row = server.services.storage_backend_repo.get(backend_id)
     if row is None:
         raise YdszError(ErrorCode.NOT_FOUND, "storage backend not found")
+
+    # Refuse backup-remote mutations before side effects (SDK install, renames).
+    from ydsz.infra.backup.remote.guards import (
+        BackupRemoteGuardAction,
+        raise_if_backup_remote_backend,
+    )
+
     next_kind = (body.kind or row.kind or "").lower()
+    guard_action: BackupRemoteGuardAction | None
+    if body.name is not None and body.name.strip() and body.name.strip() != row.name:
+        guard_action = "rename"
+    elif body.enabled is False:
+        guard_action = "disable"
+    elif body.kind is not None and next_kind != (row.kind or "").lower():
+        guard_action = "change_kind"
+    else:
+        guard_action = None
+    if guard_action is not None:
+        raise_if_backup_remote_backend(
+            config_path=server.paths.config,
+            backend_id=backend_id,
+            action=guard_action,
+        )
     if body.enabled is True:
         _ensure_opensandbox_sdk(next_kind)
 
@@ -191,6 +213,19 @@ async def delete_storage_backend(
     row = server.services.storage_backend_repo.get(backend_id)
     if row is None:
         raise YdszError(ErrorCode.NOT_FOUND, "storage backend not found")
+    from ydsz.infra.backup.remote.guards import (
+        raise_if_backup_remote_backend,
+        unlink_backup_remote_backend,
+    )
+
+    # Occupied as the active backup destination → refuse. Otherwise clear a
+    # dangling link (remote disabled) then delete.
+    raise_if_backup_remote_backend(
+        config_path=server.paths.config,
+        backend_id=backend_id,
+        action="delete",
+    )
+    unlink_backup_remote_backend(server=server, backend_id=backend_id)
     assert server.app_runtime is not None
     refs = server.app_runtime.agent_registry.find_agents_using_storage_backend(row.name)
     if refs:

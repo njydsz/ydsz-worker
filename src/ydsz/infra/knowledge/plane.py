@@ -2,21 +2,36 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
+from ydsz.config import DatabaseConfig
 from ydsz.infra.knowledge.index import KnowledgeIndex
+from ydsz.infra.knowledge.pg_index import PgVectorKnowledgeIndex
 
 
-def postgres_database(source: Any) -> Any:
-    """Return ``None`` until the PostgreSQL control-plane storage port lands.
+def postgres_database(source: Any) -> DatabaseConfig | None:
+    """Return the PostgreSQL config when *source* is a PG control plane.
 
-    Knowledge files and indexes stay in the local data directory for now.
+    *source* may be an ``Ydsz WorkerConfig``, a services object, or a server.
+    SQLite (and missing config) returns ``None`` so callers keep local files.
     """
-    _ = source
-    return None
+    config = getattr(source, "config", None)
+    if config is None:
+        services = getattr(source, "services", None)
+        config = getattr(services, "config", None) if services is not None else None
+    if config is None:
+        config = getattr(source, "_config", None)
+    database = getattr(config, "database", None) if config is not None else None
+    if database is None and getattr(source, "is_postgresql", False):
+        database = source
+    if database is None or not getattr(database, "is_postgresql", False):
+        return None
+    return cast(DatabaseConfig, database)
 
 
-def open_knowledge_index(services: Any, kb_id: str) -> KnowledgeIndex:
-    """Return the per-knowledge-base SQLite sidecar index."""
-    _ = services
-    return KnowledgeIndex(kb_id)
+def open_knowledge_index(services: Any, kb_id: str) -> KnowledgeIndex | PgVectorKnowledgeIndex:
+    """SQLite sidecar index, or pgvector when the control plane is PostgreSQL."""
+    database = postgres_database(services)
+    if database is None:
+        return KnowledgeIndex(kb_id)
+    return PgVectorKnowledgeIndex(kb_id, database)

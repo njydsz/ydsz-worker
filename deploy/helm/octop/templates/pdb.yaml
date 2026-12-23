@@ -1,0 +1,12 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ydsz.fullname" . }}
+  labels:
+    {{- include "ydsz.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "ydsz.selectorLabels" . | nindent 6 }}

@@ -26,6 +26,8 @@ interface CodeEditorProps {
   readOnly?: boolean;
   /** Override the Monaco language derived from the file extension. */
   language?: string;
+  /** Editor height; defaults to 100% of the wrapper. */
+  height?: string;
 }
 
 export default function CodeEditor({
@@ -34,6 +36,7 @@ export default function CodeEditor({
   onChange,
   readOnly = false,
   language,
+  height,
 }: CodeEditorProps) {
   const resolvedLanguage = language ?? getEditorLanguage(path);
   const { isDark } = useTheme();
@@ -84,7 +87,7 @@ export default function CodeEditor({
     <div ref={wrapRef} className={styles.codeEditor}>
       <Suspense fallback={fallback}>
         <MonacoEditor
-          height="100%"
+          height={height ?? "100%"}
           language={resolvedLanguage}
           theme={isDark ? "vs-dark" : "light"}
           value={value}

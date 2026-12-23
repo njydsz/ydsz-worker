@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ydsz.infra.mobile.adb import parse_device_info_payload
+from ydsz.infra.control.mobile.adb import parse_device_info_payload
 
 SAMPLE = """
 model=Pixel 6

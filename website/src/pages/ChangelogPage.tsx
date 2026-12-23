@@ -22,6 +22,61 @@ interface VersionEntry {
 
 const VERSIONS: VersionEntry[] = [
   {
+    version: '0.3.261223',
+    codename: '安全与协同',
+    date: '2026-12-23',
+    summary: 'MFA/Passkey、用户组授权、会话共享、工作区 Git 与检查点、主题与插件 App、用量分析、腾讯云 CLS、5 个新连接器。',
+    groups: [
+      {
+        labelKey: 'cl.new',
+        icon: '✨',
+        color: 'yuanbao',
+        items: [
+          { text: 'MFA / WebAuthn：TOTP、Passkey 免密登录、恢复码与设备凭证' },
+          { text: '用户组与资源级授权；邀请增强（次数上限 / 兑换记录 / 默认专家模板）' },
+          { text: '会话只读分享链接；工作区 Git 集成与每轮文件检查点、断点续跑' },
+          { text: '主题包与插件前端 App；Token 用量分析；记忆共享；ACP Host 与受管代理' },
+          { text: '腾讯云 CLS 可观测与 cls CLI；新增 gitea / cnb / eastmoney-mxds / ragflow / wps-knowledgebase 连接器' },
+        ],
+      },
+      {
+        labelKey: 'cl.change',
+        icon: '🔄',
+        color: 'blue',
+        items: [
+          { text: 'DB schema 水位 22 → 32（迁移 023–032）' },
+          { text: '图标体系与 PWA / 桌面素材刷新' },
+        ],
+      },
+      {
+        labelKey: 'cl.fix',
+        icon: '🐛',
+        color: 'red',
+        items: [
+          { text: '轨迹投影修复；SSRF 与宿主目录加固；供应商引用校验' },
+        ],
+      },
+    ],
+  },
+  {
+    version: '0.2.261222',
+    codename: '通道与审批',
+    date: '2026-12-22',
+    summary: '12 类 IM 通道与原生审批卡片、Slack / WhatsApp、共享资产防护、供应商删除保护。',
+    groups: [
+      {
+        labelKey: 'cl.new',
+        icon: '✨',
+        color: 'yuanbao',
+        items: [
+          { text: '飞书 / 钉钉 / 企微 / QQ / Telegram 原生审批与提问卡片' },
+          { text: 'Slack（Socket Mode / Events API）与 WhatsApp（Cloud API / WAHA / Evolution）通道' },
+          { text: '共享专家资产防护与供应商删除保护' },
+        ],
+      },
+    ],
+  },
+  {
     version: 'Unreleased',
     codename: '开发中',
     date: '—',

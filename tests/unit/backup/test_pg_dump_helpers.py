@@ -5,13 +5,16 @@ from types import SimpleNamespace
 import pytest
 
 from ydsz.infra.backup import pg_dump
-from ydsz.infra.errors import YdszError
+from ydsz.infra.errors import ErrorCode, YdszError
 
 
 def test_require_tool_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg_dump.shutil, "which", lambda _name: None)
-    with pytest.raises(YdszError, match="pg_dump not found"):
+    with pytest.raises(YdszError, match="pg_dump not found") as raised:
         pg_dump._require_tool("pg_dump")
+    assert raised.value.code is ErrorCode.BACKUP_CLIENT_MISSING
+    assert raised.value.details["tool"] == "pg_dump"
+    assert raised.value.status == 503
 
 
 def test_dump_postgres_can_exclude_chat_table_data(

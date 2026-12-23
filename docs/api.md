@@ -106,6 +106,18 @@ does not set these headers itself.
 | `POST`   | `/auth/logout` | user | `204` |
 | `GET`    | `/auth/me` | user | `{id, username, role, display_name, locale, ...}` |
 | `PATCH`  | `/auth/me` | user | body `{display_name?, locale?, ...}` |
+| `GET`    | `/auth/mfa/status` | user | MFA 注册状态（TOTP / Passkey / 恢复码） |
+| `POST`   | `/auth/mfa/reauth` | user | 密码持有证明 → 300s reauth token（MFA 管理用） |
+| `POST`   | `/auth/mfa/verify` | public | 完成登录后的 MFA 挑战（`totp`/`webauthn`/`recovery`） |
+| `POST`   | `/auth/mfa/totp/begin` / `/confirm` | user | TOTP 注册两段式 |
+| `DELETE` | `/auth/mfa/totp` | user | 停用 TOTP |
+| `POST`   | `/auth/mfa/passkey/register/options` / `/verify` | user | Passkey 注册 |
+| `DELETE` | `/auth/mfa/passkey` | user | 删除 Passkey |
+| `POST`   | `/auth/mfa/recovery/regenerate` | user | 重新生成恢复码（需 reauth token） |
+| `GET`/`POST` | `/auth/passkey/login/options` / `/verify` | public | Passkey 免密登录 |
+| `POST`   | `/auth/device/register` | user | 注册本会话设备凭证 |
+| `POST`   | `/auth/device/token` | public | 设备凭证换访问令牌 |
+| `POST`   | `/auth/device/revoke` | user | 吊销本机设备凭证 |
 | `POST`   | `/auth/change-password` | user | body `{old_password, new_password}` → `204`. Accounts without a local password (directory/SSO-provisioned) get `PASSWORD_NOT_SET` |
 | `GET`    | `/health` | public | `{status: "ok", version}` |
 
@@ -120,6 +132,25 @@ does not set these headers itself.
 | `POST`   | `/users/{id}/reset-password` | admin | body `{new_password}` → `204` |
 | `POST`   | `/users/{id}/unlock-login` | admin | `204` (clears the lockout) |
 | `DELETE` | `/users/{id}` | admin | `204` |
+| `GET`/`POST` | `/users/roles` | admin | 角色模板列表 / 新建 |
+| `PATCH`/`DELETE` | `/users/roles/{id}` | admin | 更新 / 删除角色模板（含头像） |
+| `GET`/`POST` | `/users/invites` | admin | 邀请列表 / 创建（角色、额度、次数上限、启停、默认专家模板） |
+| `PATCH` | `/users/invites/{id}` | admin | 更新邀请 |
+| `POST` | `/users/invites/{id}/revoke` | admin | 停用邀请 |
+| `GET` | `/users/invites/{id}/users` | admin | 受邀注册的用户 |
+| `POST` | `/auth/invite/validate` | public | 校验邀请码 |
+| `POST` | `/auth/invite/redeem` | public | 兑换邀请并创建用户 |
+
+## User groups
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET` | `/user-groups` | user | 可见用户组列表（含成员数与访问授权） |
+| `GET` | `/user-groups/audience` | admin | who-can-use 选择器计数 |
+| `POST` | `/user-groups` | admin (`user_groups`) | 建组 |
+| `PATCH`/`DELETE` | `/user-groups/{id}` | admin (`user_groups`) | 改名 / 删组 |
+| `GET`/`PUT` | `/user-groups/{id}/members` | admin (`user_groups`) | 读 / 替换成员 |
+| `POST`/`GET`/`DELETE` | `/user-groups/{id}/avatar` | admin (`user_groups`) | 群组头像 |
 
 ## Agents
 
@@ -133,6 +164,8 @@ does not set these headers itself.
 | `POST`   | `/agents/{id}/start` | owner | `204` |
 | `POST`   | `/agents/{id}/stop` | owner | `204` |
 | `POST`   | `/agents/{id}/reload` | owner | `204` (rebuild harness runtime) |
+| `GET`    | `/managed-agents/template` | owner | 受管 ACP 代理默认工作区文件 |
+| `POST`   | `/managed-agents` | owner | 创建受管 ACP 代理专家 |
 | `POST`   | `/agents/{id}/read` | owner | `204` (mark unread badge cleared) |
 | `GET`    | `/agents/{id}/status` | owner | `{state, last_error?, memory_maintenance?, ...}` |
 | `POST`   | `/agents/from-expert/{expert_id}` | user | body `{name, ...}` → `201` (creates from bundled expert template) |
@@ -213,6 +246,8 @@ approval card. A park older than 30 minutes is discarded (`park_expired`).
 | `PATCH`  | `/agents/{id}/chat/sessions/{thread_id}` | owner | body `{title?, pinned?}` → updated row |
 | `DELETE` | `/agents/{id}/chat/sessions/{thread_id}` | owner | `204` (archives the active row) |
 | `GET`    | `/agents/{id}/chat/sessions/{thread_id}/history` | owner | paginated message history; `turn_active` tells a reconnecting client whether to re-`subscribe` over the chat WebSocket |
+| `GET`/`POST`/`DELETE` | `/agents/{id}/threads/{thread_id}/share` | owner | 只读分享链接：列表 / 创建 / 撤销 |
+| `GET`    | `/shares/{share_id}` | public | 公开分享 transcript（脱敏，最多 400 条消息） |
 
 **Tool result blocks.** `tool_result` blocks in history (and `tool_result`
 frames on the chat WebSocket) carry the tool's return value in `output`. When a
@@ -268,9 +303,11 @@ plugin returns a large `YDSZ_ui` payload, the backend offloads the envelope's
 | `PATCH`  | `/agents/{aid}/cron/{cid}` | owner only | body subset → updated row |
 | `DELETE` | `/agents/{aid}/cron/{cid}` | owner only | `204` |
 | `POST`   | `/agents/{aid}/cron/{cid}/run-now` | owner only | `204` (fire immediately, off-schedule) |
+| `GET`    | `/agents/{aid}/cron/{cid}/runs` | owner only | 运行历史（cron_runs） |
 
-`task_type` is `"text"` (push prompt directly to the session) or
-`"agent"` (run the prompt through the LLM and push the reply).
+`task_type` is `"text"` (push prompt directly to the session),
+`"agent"` (run the prompt through the LLM and push the reply), or
+`"script"` (execute a workspace script under a path policy with a run lease).
 Default: `"agent"`. `trigger` accepts cron expressions
 (`"0 9 * * *"`) plus the `interval:N` / `date:ISO8601` aliases
 documented in `infra/cron/trigger.py`. A `date:` job runs once and
@@ -363,6 +400,19 @@ Bundled experts live in `src/ydsz/infra/agents/experts/library/`
 | `GET`    | `/agents/{aid}/workspace/download` | owner | download a file |
 | `GET`    | `/agents/{aid}/workspace/glob` | owner | glob backend paths |
 | `GET`    | `/agents/{aid}/workspace/grep` | owner | grep backend files |
+| `GET`    | `/agents/{aid}/git/status` | owner | 工作区 Git 状态 |
+| `GET`    | `/agents/{aid}/git/diff` | owner | 未提交差异 |
+| `GET`    | `/agents/{aid}/git/log` | owner | 提交历史 |
+| `GET`    | `/agents/{aid}/git/history` | owner | 单文件历史 |
+| `POST`   | `/agents/{aid}/git/stage` / `/unstage` / `/discard` | owner | 暂存 / 取消 / 丢弃 |
+| `POST`   | `/agents/{aid}/git/commit` | owner | 提交（支持签名） |
+| `POST`   | `/agents/{aid}/git/message` / `/push` | owner | 提交信息建议 / 推送 |
+| `GET`    | `/settings/git` | user | 全局 Git 设置 |
+| `GET`    | `/agents/{aid}/threads/{tid}/files/latest-message` | owner | 最近一条消息的文件改动 |
+| `GET`    | `/agents/{aid}/threads/{tid}/messages/{mid}/files/summary` | owner | 单轮文件改动汇总 |
+| `GET`    | `/agents/{aid}/threads/{tid}/messages/{mid}/files/diff` | owner | 单轮文件差异 |
+| `GET`    | `/agents/{aid}/threads/{tid}/messages/{mid}/files/rewind/preview` | owner | 回滚预览 |
+| `POST`   | `/agents/{aid}/threads/{tid}/messages/{mid}/files/rewind/apply` | owner | 应用回滚 |
 | `GET`    | `/agents/{aid}/workspace/...` | owner | see `api/routers/workspace.py` |
 | `GET`    | `/agents/{aid}/skills` | owner | list installed skills |
 | `GET`    | `/agents/{aid}/skills/{slug}/export` | owner | download one workspace skill as a ZIP (`{slug}/SKILL.md` plus siblings) |
@@ -471,6 +521,9 @@ this gate at production: it creates test namespaces and a temporary failure trig
 | `GET`    | `/agents/{aid}/acp` | owner | global runners + this agent's `tool_enabled` flag |
 | `PUT`    | `/agents/{aid}/acp` | owner | update `tool_enabled` and optionally the global list |
 | `PUT`    | `/agents/{aid}/acp/tool` | owner | toggle the `acp_runner` tool only |
+| `POST`   | `/acp/probe` | user | 探测主机上的 ACP runner |
+| `POST`   | `/acp/ask` | user | 向 runner 发送探针提问 |
+| `POST`   | `/acp/install` | user | 尽力安装 ACP runner |
 
 See [ACP integration](./acp.md) for the runner object schema and the
 Zed setup example.
@@ -585,6 +638,17 @@ instead of `streamable_http`.
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
 | `GET`/`PUT` | `/admin/observability` | admin | Langfuse configuration (host, project, env) |
+| `GET`/`PUT` | `/admin/observability/langfuse` | admin | Langfuse 配置 |
+| `POST`   | `/admin/observability/langfuse/test` | admin | 测试 Langfuse 连通 |
+| `GET`/`PUT` | `/admin/observability/cls` | admin | 腾讯云 CLS 配置 |
+| `GET`    | `/admin/observability/cls/effective` | admin | 生效配置（含部署环境兜底） |
+| `POST`   | `/admin/observability/cls/effective/test` | admin | 测试生效配置 |
+| `POST`   | `/admin/observability/cls/applications/list` | admin | 列举 CLS AgentObs 应用 |
+| `POST`   | `/admin/observability/cls/applications` | admin | 创建 / 复用 CLS 应用 |
+| `POST`   | `/admin/observability/cls/api-keys` | admin | 创建 CLS API Key |
+| `POST`   | `/admin/observability/cls/test` | admin | 测试 CLS 连通 |
+| `GET`    | `/admin/observability/metrics/agents` | admin | 计数 + agent 健康 |
+| `GET`    | `/admin/observability/metrics/prometheus` | admin | Prometheus 抓取端点 |
 | `GET`    | `/admin/security` | admin | global security policy |
 | `PUT`    | `/admin/security` | admin | update global policy |
 | `GET`    | `/admin/security/tool-guard/rules` | admin | active command guard rules |
@@ -635,13 +699,34 @@ endpoint (public, mounted directly in `api/app.py`).
 | `PATCH` | `/plugins/{id}` | admin (`plugins`) | enable/disable plugin (`{ "enabled": bool }`) |
 | `GET` | `/plugins/{id}/ui/{path}` | user | serve prebuilt plugin UI assets (`ui/dist/…`) |
 | `DELETE` | `/plugins/{id}` | admin (`plugins`) | uninstall plugin |
+| `GET` | `/plugins/apps` | user | 插件声明的前端 App 列表 |
+| `POST` | `/plugins/app-session` | user | 建立插件 App 会话 |
+| `GET`/`PUT` | `/admin/app-config` | admin (`app_config`) | 表单读写 `config.json` |
+| `PUT` | `/admin/app-config/raw` | admin (`app_config`) | 原始 JSON 替换 `config.json` |
+| `GET` | `/admin/themes` | admin | 主题列表 |
+| `PUT` | `/admin/themes/active` | admin | 切换活动主题 |
+| `POST` | `/admin/themes/upload` | admin | 上传主题 ZIP |
+| `GET` | `/admin/themes/{id}/preview` | admin | 主题截图 |
+| `DELETE` | `/admin/themes/{id}` | admin | 删除自定义主题 |
+| `POST` | `/text/assist` | user | 统一文本助手（生成 / 润色） |
+| `GET`/`POST`/`DELETE` | `/memory-sharing/session` | user (`memory`) | 当前会话 / 一次性码换取 / 忘记管理会话 |
+| `GET` | `/memory-sharing/spaces` / `/tokens` / `/clients` | user (`memory`) | 空间 / token / 客户端 |
+| `POST` | `/memory-sharing/tokens` / `/{token_id}/rotate` | user (`memory`) | 发放 / 轮换 token |
+| `DELETE` | `/memory-sharing/tokens/{token_id}` | user (`memory`) | 吊销 token |
+| `GET`/`POST` | `/memory-sharing/binding[/{agent_id}]` | user (`memory`) | 专家-空间绑定 |
 
 ## Usage & admin
 
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
 | `GET`    | `/usage/summary` | user | token usage summary for the current user |
+| `GET`    | `/usage/overview` | user | 用量总览 / 分裂趋势 / 52 周日历 |
+| `GET`    | `/usage/ledger` | user | 分页请求台账 |
+| `GET`    | `/usage/sessions` | user | 会话级用量与工具延迟 |
+| `GET`    | `/usage/context` | user | 上下文健康分 |
+| `GET`    | `/usage/export.xlsx` | user | Excel 导出 |
 | `GET`    | `/admin/usage` | admin | global token usage summary |
+| `GET`    | `/admin/usage/*` | admin | 管理域用量（overview/ledger/sessions/context/export） |
 | `GET`    | `/admin/overview` | admin | `{user_count, agent_count, ...}` |
 | `GET`    | `/admin/audit-log` | admin | recent audit rows |
 | `GET`    | `/admin/metrics` | admin | `{messages_total, stream_errors_total, cron_runs_total, cron_errors_total, agent_active, ...}` |

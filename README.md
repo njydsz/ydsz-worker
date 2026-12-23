@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://www.python.org/downloads/"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" /></a>
-  <a href="#"><img alt="Version 0.2.261222" src="https://img.shields.io/badge/version-0.2.261222-7b61ff?style=flat-square" /></a>
+  <a href="#"><img alt="Version 0.3.261223" src="https://img.shields.io/badge/version-0.3.261223-7b61ff?style=flat-square" /></a>
   <a href="https://pypi.org/project/ydsz-worker/"><img src="https://img.shields.io/pypi/v/ydsz-worker" alt="PyPI" /></a>
   <a href="https://github.com/astral-sh/ruff"><img alt="Code Style: Ruff" src="https://img.shields.io/badge/code%20style-ruff-000000?logo=ruff&logoColor=white" /></a>
 </p>
@@ -54,6 +54,8 @@ Talk to agents through the Web Dashboard, Feishu, DingTalk, WeCom, QQ, WeChat, T
 | 🖥️ | **Remote desktop** | Live screen and input from the dashboard on Linux, Windows, and macOS |
 | 🪟 | **Desktop client** | Native Windows / macOS / Linux apps alongside the web dashboard |
 | 🏠 | **Self-hosted** | Dashboard, CLI, IM channels, and cron in one `ydsz-worker run` — all data under `~/.ydsz-worker/` |
+| 🔐 | **Account security** | MFA (TOTP / Passkey / recovery codes), device credentials, and user groups with per-resource visibility |
+| 🧵 | **Workspace version control** | Git panel in chat, per-turn file checkpoints with rewind, and read-only share links |
 
 ## 📌 Overview
 
@@ -144,9 +146,11 @@ Here are our mid-to-long term plans:
 - [x] **Expert sharing** — publish your experts to other users in the same deployment, so good configurations are reused instead of recreated.
 - [x] **PC client** — native desktop apps for Windows / macOS / Linux alongside the web dashboard and IM channels.
 - [x] **IM channel integration** — Feishu, DingTalk, WeCom, QQ, WeChat, Telegram, Discord, Slack, WhatsApp — full platform coverage.
+- [x] **Account security & workspace versioning** — MFA/Passkey/device credentials, user-group authorization, read-only share links, Git-backed workspaces with per-turn checkpoints, theme packages, plugin apps, usage analytics, and Tencent Cloud CLS observability (v0.3.261223).
 
 **In progress**
 - [ ] **AgentTeams** *(Beta)* — let one coordinator autonomously schedule and orchestrate multiple experts to tackle multi-step tasks.
+- [ ] **Knowledge graph closure** — wire the remaining `/knowledge-bases/{id}/graph*`, `graph-options`, and `rerank-options` endpoints.
 - [ ] **Mobile client** *(closed beta)* — native mobile apps currently in internal testing.
 
 **Planned**

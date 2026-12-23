@@ -767,6 +767,9 @@ def validate_create_credentials(
             return {"internal_token": new_internal_token(), "cli_config_key": new_ulid()}
         if entry.kind == "obsidian-cli":
             return _obsidian_cli_credentials(credentials)
+        if entry.kind == "open-computer-use":
+            # Nothing to store. A non-empty blob keeps the instance in the MCP set.
+            return {"internal_token": new_internal_token()}
         if entry.kind == "dingtalk-cli":
             client_id = str(credentials.get("client_id") or "").strip()
             client_secret = str(credentials.get("client_secret") or "").strip()

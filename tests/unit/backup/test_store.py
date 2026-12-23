@@ -178,7 +178,7 @@ def _minimal_manifest_json(**flags: bool) -> bytes:
         "schema_version": 1,
         "created_at": "2026-01-01T00:00:00+00:00",
         "home": "/tmp",
-        "db_file": "db/ydsz.infra.db",
+        "db_file": "db/ydsz.db",
         "agents": [],
         "includes_config": flags.get("includes_config", True),
         "includes_env": False,

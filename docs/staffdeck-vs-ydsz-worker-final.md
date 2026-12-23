@@ -44,7 +44,7 @@
 | 后端 Python 源码 | ~5 万 LOC（含 harness 子进程） | ~11.3 万 LOC（infra/ + harness/） | 2.3x |
 | 前端 TypeScript/TSX | ~3 万 LOC | ~20 万 LOC | 6.7x |
 | Python/TS 文件总数 | ~250 | ~1,250+ | 5x |
-| infra/ 子包 | 8 个 app 子目录 | 12 个 infra 子域 | — |
+| infra/ 子包 | 8 个 app 子目录 | 26 个 infra 子域 | — |
 | 独立 runtime | 1 个 FaskAPI + harness-engine（Node 子进程） | 1 个 FastAPI + 独立 harness + gateway + browser + memory | 2x |
 | 上线时长 | ~3 个月（2026-07 开源） | 运营中（内部已部署数月） | — |
 
@@ -141,7 +141,7 @@ ydsz-worker 当前的向量索引方案（`infra/knowledge/index.py:26`）经本
 | 外部调用 | 员工/账号密钥、scope、幂等 Run、SSE、Webhook、产物 | 认证 Agent MCP、HTTP API、轨迹流 | **StaffDeck 的业务集成契约更系统** |
 | 企业身份 | 本地角色、资源权限、外部权限中心适配点 | 本地用户、角色模板、OIDC、LDAP、企业 OAuth | **YDSZ 身份接入更丰富** |
 | 部署基础 | FastAPI + SQLModel + Node harness-engine；SQLite 为主；单 wheel | 单 wheel、SQLite/PostgreSQL；桌面；容器；TLS；PWA | **YDSZ 部署基础更全面** |
-| 知识库结构 | 概念→分桶→章节→片段→证据；文档结构感知上传 | 文档级 RAG；17 个 Python 模块（parse→OCR→chunk→embed→retrieve） | StaffDeck 结构更优；ydsz-worker 模块更全 |
+| 知识库结构 | 概念→分桶→章节→片段→证据；文档结构感知上传 | 文档级 RAG；28 个 Python 模块（parse→OCR→chunk→embed→retrieve→graph…） | StaffDeck 结构更优；ydsz-worker 模块更全 |
 | 源码行数 | ~8 万（前后端合计） | ~31.3 万（Python 11.3 万 + TS 20 万） | **~4x** |
 
 ---
@@ -256,7 +256,7 @@ ydsz-worker 已有专家、模板、技能包和插件，不是没有资产复�
 
 **ydsz-worker 实际路线**：
 
-- 17 个 Python 知识模块（`infra/knowledge/` 共 ~2,325 行）：parse→OCR→chunk→embed→retrieve
+- 28 个 Python 知识模块（`infra/knowledge/` 共 ~6,871 行）：parse→OCR→chunk→embed→retrieve→graph
 - 每库一个 SQLite sidecar；`KnowledgeIndex` 搜索时读取全部 chunk 到内存，计算余弦后排序
 - 引用（citations.py）已有 66 行，但无文档结构元数据
 - 支持 PDF/DOC/DOCX/PPTX/XLS/XLSX/MD/TXT/HTML/CSV/图片（含 OCR）
@@ -607,7 +607,7 @@ StaffDeck 的员工域把岗位、SOP、知识、工具、任务和记录放在�
 
 ## 十、最终判断与三件套
 
-ydsz-worker 的优势是**"能力丰富、接入广、可扩展"**——这是 31.3 万行代码、生产部署经验、12+ 层中间件、12 个 infra 子域的真实优势。
+ydsz-worker 的优势是**"能力丰富、接入广、可扩展"**——这是 31.3 万行代码、生产部署经验、多层中间件、26 个 infra 子域的真实优势。
 
 StaffDeck 给我们的关键启发是**"让能力形成稳定交付，并把交付结果反哺能力资产"**。
 
@@ -637,11 +637,11 @@ StaffDeck 给我们的关键启发是**"让能力形成稳定交付，并把交�
 | `src/ydsz/infra/gateway/steer/coordinator.py` | 702 | Steer（方向盘）协调 |
 | `src/ydsz/api/routers/chat/trajectory.py` | ~500+ | 轨迹 API |
 | `src/ydsz/api/routers/chat/models.py` | 含 `_DECISION_TYPES` | HITL 决策枚举 |
-| `src/ydsz/infra/memory/slim.py` | 553 | 记忆瘦身 |
+| `src/ydsz/infra/agents/memory/slim.py` | 553 | 记忆瘦身 |
 | `harness/src/ydsz_harness/agent.py` | 1,995 | HarnessAgent facade |
 | `harness/src/ydsz_harness/teams/team_manager.py` | 560 | harness 层团队编排 |
-| `dashboard/src/pages/Chat/chatStore.ts` | 3,840 | 前端聊天 store |
-| `dashboard/src/pages/Chat/useChat.ts` | 1,249 | 前端聊天 hook |
+| `dashboard/src/pages/Chat/hooks/chatStore.ts` | 3,840 | 前端聊天 store |
+| `dashboard/src/pages/Chat/hooks/useChat.ts` | 1,249 | 前端聊天 hook |
 
 ## 附录 B：StaffDeck 实绩（GitHub API 2026-10-28 查询）
 

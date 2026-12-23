@@ -216,11 +216,13 @@ def _canonicalize_model_ref_for_grants(repos: Any, model_ref: str | None) -> str
 
 
 def skills_disabled_set(cfg: dict[str, Any]) -> set[str]:
-    """Return the set of disabled skill slugs from agent config."""
-    raw = cfg.get("skills_disabled")
-    if isinstance(raw, list):
-        return {str(x) for x in raw}
-    return set()
+    """Return the set of disabled skill slugs from agent config.
+
+    Opt-in built-ins count as disabled until the agent's ``skills_enabled`` lists them.
+    """
+    from ydsz.infra.agents.builtin_skills import effective_skills_disabled
+
+    return effective_skills_disabled(cfg)
 
 
 def tools_disabled_set(cfg: dict[str, Any]) -> set[str]:
@@ -1204,6 +1206,11 @@ class AgentManager:
     def get_row(self, agent_id: str) -> AgentRow | None:
         """Look up an agent row by its public agent_id (ULID). Returns None if absent."""
         return self._repos.agent_repo.get(agent_id)
+
+    @property
+    def connector_service(self) -> Any:
+        """The connector service agents load MCP specs from."""
+        return self._connector_svc
 
     def workspace_for_agent(self, agent_id: str) -> Any | None:
         """Return the agent's :class:`BackendWorkspace`.
@@ -2835,10 +2842,12 @@ class AgentManager:
         Unlike :meth:`update_config_json`, this does not schedule a harness reload.
         Skill enable/disable and marketplace install only need the filter set updated.
         """
+        from ydsz.infra.agents.builtin_skills import store_skills_disabled
+
         cfg = self.get_config(agent_id)
-        cfg["skills_disabled"] = sorted(disabled)
+        store_skills_disabled(cfg, disabled)
         self.persist_harness_config(agent_id, cfg)
-        self.sync_skills_disabled(agent_id, disabled)
+        self.sync_skills_disabled(agent_id, skills_disabled_set(cfg))
 
     async def persist_tools_disabled(self, agent_id: str, disabled: set[str]) -> None:
         """Persist builtin ``tools_disabled`` and hot-sync the effective denylist."""
@@ -4004,12 +4013,23 @@ class AgentManager:
 
         mobile_tools: list[Any] = []
         if not team_host and self._config.capabilities.mobile.enabled:
-            from ydsz.infra.mobile.tools import build_mobile_tools  # noqa: PLC0415
+            from contextlib import suppress  # noqa: PLC0415
+
+            from ydsz.infra.control.mobile.tools import build_mobile_tools  # noqa: PLC0415
+
+            def _mobile_workspace_for(agent_id: str) -> Any:
+                # Prefer the running agent's workspace — authoritative for
+                # docker / ephemeral remote sandboxes; ws is the start-time
+                # fallback for the agent being configured here.
+                if self._harness_manager is not None:
+                    with suppress(Exception):
+                        return self._harness_manager.get_agent(agent_id).agent.workspace
+                return ws if agent_id == row.agent_id else None
 
             mobile_tools = build_mobile_tools(
                 self._config,
                 user_repo=self._repos.user_repo,
-                paths=self.paths,
+                workspace_for=_mobile_workspace_for,
             )
 
         from ydsz_harness.plugins import PluginRegistry, build_plugin_tools  # noqa: PLC0415
@@ -4073,6 +4093,18 @@ class AgentManager:
 
         from ydsz.infra.agents.middleware.binary_read_guard import BinaryReadGuardMiddleware
         from ydsz.infra.agents.middleware.browser_profile import BrowserProfileMiddleware
+
+        # FilesystemGuard + ModelSettings live in ydsz-harness (auto-mounted).
+        # BinaryReadGuard stays Ydsz Worker-specific (inbound/attachment product policy).
+        # ThreadArtifacts writes workspace paths onto threads after successful tools.
+        # WorkspaceImageMaterialize expands path-only vision refs at model-call time.
+        # YdszUiOffload stays innermost so every outer middleware observes the
+        # slimmed content consistently; it only touches ydsz_ui plugin envelopes,
+        # disjoint from the file-tool results ThreadArtifacts cares about.
+        # -- middleware chain ---------------------------------------------------
+        from ydsz.infra.agents.middleware.computer_use_activity import (  # noqa: PLC0415
+            ComputerUseActivityMiddleware,
+        )
         from ydsz.infra.agents.middleware.reasoning import ReasoningRequestMiddleware
         from ydsz.infra.agents.middleware.shared_asset_guard import (
             SharedAgentAssetGuardMiddleware,
@@ -4084,17 +4116,19 @@ class AgentManager:
         )
         from ydsz.infra.agents.middleware.ydsz_ui_offload import YdszUiOffloadMiddleware
         from ydsz.infra.knowledge.hint import KnowledgeSearchHintMiddleware
+        from ydsz.infra.utils.locale import resolve_user_locale  # noqa: PLC0415
 
-        # FilesystemGuard + ModelSettings live in ydsz-harness (auto-mounted).
-        # BinaryReadGuard stays Ydsz Worker-specific (inbound/attachment product policy).
-        # ThreadArtifacts writes workspace paths onto threads after successful tools.
-        # WorkspaceImageMaterialize expands path-only vision refs at model-call time.
-        # YdszUiOffload stays innermost so every outer middleware observes the
-        # slimmed content consistently; it only touches ydsz_ui plugin envelopes,
-        # disjoint from the file-tool results ThreadArtifacts cares about.
-        # -- middleware chain ---------------------------------------------------
+        agent_locale = (
+            resolve_user_locale(user_repo=self._repos.user_repo, user_id=row.user_id)
+            if row.user_id is not None
+            else "zh"
+        )
         agent_middleware: list[Any] = [
             *plugin_middleware,
+            ComputerUseActivityMiddleware(
+                agent_name=row.name or row.agent_id,
+                locale=agent_locale,
+            ),
             TokenQuotaMiddleware(
                 policy_repo=self._repos.user_policy_repo,
                 usage_repo=self._repos.usage_repo,

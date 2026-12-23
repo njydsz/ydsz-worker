@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ydsz-worker"
-version = "0.2.261222"
+version = "0.3.261223"
 description = "Smarter self-hosted AI assistant for multiple users and agents, built on ydsz-harness (Ydsz Worker)"
 readme = "README.md"
 license = { text = "MIT" }

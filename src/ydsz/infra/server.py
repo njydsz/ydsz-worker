@@ -23,12 +23,12 @@ from ydsz.infra.agents.experts.catalog import ExpertCatalog, default_library_roo
 from ydsz.infra.agents.manager import AgentManager
 from ydsz.infra.agents.plugins.manager import PluginManager
 from ydsz.infra.agents.subagents.catalog import SubagentCatalog, default_package_root
+from ydsz.infra.control.mobile.config_probe import ensure_mobile_capabilities_probed
 from ydsz.infra.cron.manager import CronManager
 from ydsz.infra.db.factory import open_database, should_defer_control_plane_db
 from ydsz.infra.db.migrate import run_migrations
 from ydsz.infra.db.services import SharedServices, build_shared_services
 from ydsz.infra.gateway.gateway import Gateway
-from ydsz.infra.mobile.config_probe import ensure_mobile_capabilities_probed
 from ydsz.infra.proactive.scheduler import ProactiveCareScheduler
 from ydsz.infra.proactive.service import ProactiveCareService
 from ydsz.infra.setup import password_file as _wizard_pw
@@ -325,6 +325,7 @@ class YdszServer:
         self.expert_catalog: ExpertCatalog | None = None
         self.subagent_catalog: SubagentCatalog | None = None
         self.plugin_manager: PluginManager | None = None
+        self.tailscale_manager: Any | None = None
         self.wizard_tokens = WizardTokenStore(ttl_seconds=300)
         self._started = False
         self._started_at: int | None = None
@@ -432,6 +433,7 @@ class YdszServer:
         self.plugin_manager.seed_bundled()
         self.plugin_manager.load_installed(install_deps=True)
         self._apply_plugin_channels()
+        self._init_tailscale_manager()
 
         import time  # noqa: PLC0415
 
@@ -452,6 +454,7 @@ class YdszServer:
         self._ensure_jwt_secret()
         await self._boot_runtime(config)
         self._started = True
+        await self._resume_tailscale()
         assert self.user_manager is not None
         self._emit_wizard_password(user_count=self.user_manager.count())
 
@@ -483,10 +486,29 @@ class YdszServer:
             config.database.driver,
         )
 
+    def _init_tailscale_manager(self) -> None:
+        """Create the instance Tailscale manager (daemon starts only when opted in)."""
+        from ydsz.infra.tailscale import TailscaleManager  # noqa: PLC0415
+
+        self.tailscale_manager = TailscaleManager(
+            paths=self.paths,
+            settings_repo=self.services.settings_repo if self.services is not None else None,
+            plugin_manager=self.plugin_manager,
+        )
+
+    async def _resume_tailscale(self) -> None:
+        if self.tailscale_manager is None:
+            return
+        # NeedsLogin can wait up to AuthURL timeout; do not block control-plane boot.
+        self.tailscale_manager.schedule_resume()
+
     async def _boot_runtime(self, config: YdszConfig) -> None:
         assert self.services is not None
         assert self.expert_catalog is not None
         assert self.plugin_manager is not None
+        if self.tailscale_manager is not None:
+            self.tailscale_manager.set_settings_repo(self.services.settings_repo)
+            self.tailscale_manager.attach_plugin_manager(self.plugin_manager)
 
         from ydsz.infra.utils.browser_media import (  # noqa: PLC0415
             configure_browser_idle_timeout,
@@ -780,6 +802,12 @@ class YdszServer:
             from ydsz.infra.backend.browse import dispose_all_browse_sessions
 
             dispose_all_browse_sessions()
+            from ydsz.infra.control import computer_use_session  # noqa: PLC0415
+
+            await computer_use_session.close_all()
+            if self.tailscale_manager is not None:
+                with suppress(Exception):
+                    await self.tailscale_manager.shutdown()
 
             # Drain or cancel any lingering background tasks (fire-and-forget).
             await self._shutdown_all_tasks()

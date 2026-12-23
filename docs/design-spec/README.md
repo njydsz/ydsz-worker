@@ -32,5 +32,5 @@
 ## 维护约定
 
 - 改令牌 → 只改 `theme-vars.css` 与 `themePalettes.ts`；改组件规范 → 先改本文档，再改代码。
-- 验证：`cd dashboard && npx tsc -b && npx vitest run`（全量 268 个测试文件基线）。
+- 验证：`cd dashboard && npx tsc -b && npx vitest run`（全量 296 个测试文件基线）。
 - 涉及构建产物时，按仓库既有「dashboard rebuild」流程重生 `src/ydsz/dashboard/`。

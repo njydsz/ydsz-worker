@@ -1,0 +1,58 @@
+# =============================================================================
+# Ydsz Worker — Docker Compose (China image mirror)
+#
+# Does not build locally. Use this when ghcr.io/tencentcloud/ydsz cannot be
+# pulled. The image comes from the NJU GHCR mirror:
+# ghcr.nju.edu.cn/tencentcloud/ydsz:latest
+#
+# From the repository root:
+#   docker compose -f deploy/docker/docker-compose.cn.yml up -d
+#   YDSZ_PORT=9090 docker compose -f deploy/docker/docker-compose.cn.yml up -d
+#   YDSZ_DEFAULT_PASSWORD=<your-strong-password> docker compose -f deploy/docker/docker-compose.cn.yml up -d
+#
+# Environment keys match docker-compose.yml. deploy/docker/.env is Compose
+# interpolation only; a key enters the container only if listed under
+# environment below.
+# =============================================================================
+
+services:
+  ydsz:
+    image: ghcr.nju.edu.cn/tencentcloud/ydsz:latest
+    container_name: ydsz
+    restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    # Xvnc needs more than Docker's default 64MB /dev/shm after the user enables the desktop.
+    shm_size: "1gb"
+    ports:
+      - "${YDSZ_PORT:-8088}:${YDSZ_PORT:-8088}"
+    volumes:
+      # 默认仍是宿主机 ~/.ydsz-worker（${HOME}，未设置时 /root）。不要写字面 ~。
+      - ${YDSZ_DATA:-${HOME:-/root}/.ydsz}:/data/.ydsz
+    environment:
+      - HOME=/data
+      - YDSZ_BIND_HOST=0.0.0.0
+      - YDSZ_PORT=${YDSZ_PORT:-8088}
+      - YDSZ_LOG_LEVEL=${YDSZ_LOG_LEVEL:-info}
+      - YDSZ_DEFAULT_PASSWORD=${YDSZ_DEFAULT_PASSWORD:-}
+      - YDSZ_ADMIN_USERNAME=${YDSZ_ADMIN_USERNAME:-admin}
+      - YDSZ_ADMIN_DISPLAY_NAME=${YDSZ_ADMIN_DISPLAY_NAME:-Admin}
+      - YDSZ_DATABASE_URL=${YDSZ_DATABASE_URL:-}
+      - YDSZ_DATABASE_DRIVER=${YDSZ_DATABASE_DRIVER:-}
+      - YDSZ_DATABASE_SQLITE_PATH=${YDSZ_DATABASE_SQLITE_PATH:-}
+      - YDSZ_DATABASE_HOST=${YDSZ_DATABASE_HOST:-}
+      - YDSZ_DATABASE_PORT=${YDSZ_DATABASE_PORT:-}
+      - YDSZ_DATABASE_NAME=${YDSZ_DATABASE_NAME:-}
+      - YDSZ_DATABASE_USER=${YDSZ_DATABASE_USER:-}
+      - YDSZ_DATABASE_PASSWORD=${YDSZ_DATABASE_PASSWORD:-}
+      - YDSZ_SSRF_ALLOWLIST=${YDSZ_SSRF_ALLOWLIST:-}
+      - YDSZ_SSRF_ALLOW_HTTP=${YDSZ_SSRF_ALLOW_HTTP:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
+      - LANGFUSE_TRACING_ENABLED=${LANGFUSE_TRACING_ENABLED:-true}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
+      - LANGFUSE_BASE_URL=${LANGFUSE_BASE_URL:-}
+

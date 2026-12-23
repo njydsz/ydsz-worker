@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ydsz.infra.mobile.probe import probe_host_capability
+from ydsz.infra.control.mobile.probe import probe_host_capability
 
 
 @pytest.mark.parametrize(
@@ -27,9 +27,9 @@ def test_probe_host_matrix(
     backend: str,
 ) -> None:
     with (
-        patch("ydsz.infra.mobile.probe.platform.system", return_value=system),
-        patch("ydsz.infra.mobile.probe.linux_binder_available", return_value=binder),
-        patch("ydsz.infra.mobile.probe.kvm_available", return_value=kvm),
+        patch("ydsz.infra.control.mobile.probe.platform.system", return_value=system),
+        patch("ydsz.infra.control.mobile.probe.linux_binder_available", return_value=binder),
+        patch("ydsz.infra.control.mobile.probe.kvm_available", return_value=kvm),
     ):
         result = probe_host_capability(probed_at="2026-01-01T00:00:00Z")
     assert result.enabled is enabled

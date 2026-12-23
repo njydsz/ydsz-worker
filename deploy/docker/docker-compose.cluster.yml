@@ -1,0 +1,99 @@
+# =============================================================================
+# Lab: one PostgreSQL and two Ydsz Worker processes with separate data directories.
+#
+# From the repository root:
+#   YDSZ_DEFAULT_PASSWORD='<8+ chars, letters and digits>' \
+#     docker compose -f deploy/docker/docker-compose.cluster.yml up -d
+#
+# Host ports 8088 and 8089 both serve the same database. They are for checking
+# that two processes share one control plane. Production traffic should enter
+# through one sticky proxy (cookie affinity, long WebSocket timeout), not
+# through these two ports directly.
+#
+# Do not mount one volume on both Ydsz Worker services. Local workspace files and
+# the Feishu dedup database are single-writer.
+# =============================================================================
+
+services:
+  ydsz-a:
+    image: ghcr.io/tencentcloud/ydsz:latest
+    restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8088:8088"
+    volumes:
+      - ydsz_a:/data/.ydsz
+    environment:
+      - HOME=/data
+      - YDSZ_HOME=/data/.ydsz
+      - YDSZ_BIND_HOST=0.0.0.0
+      - YDSZ_PORT=8088
+      - YDSZ_DEFAULT_PASSWORD=${YDSZ_DEFAULT_PASSWORD:?set an admin password of at least 8 characters with letters and digits}
+      - YDSZ_ADMIN_USERNAME=${YDSZ_ADMIN_USERNAME:-admin}
+      - YDSZ_DEFAULT_TIMEZONE=${YDSZ_DEFAULT_TIMEZONE:-Asia/Shanghai}
+      - YDSZ_CORS_ORIGINS=${YDSZ_CORS_ORIGINS:-}
+      - YDSZ_DATABASE_DRIVER=postgresql
+      - YDSZ_DATABASE_HOST=postgres
+      - YDSZ_DATABASE_PORT=5432
+      - YDSZ_DATABASE_NAME=${YDSZ_PG_DB:-ydsz}
+      - YDSZ_DATABASE_USER=${YDSZ_PG_USER:-ydsz}
+      - YDSZ_DATABASE_PASSWORD=${YDSZ_PG_PASSWORD:-ydsz}
+      - YDSZ_DATABASE_URL=${YDSZ_DATABASE_URL:-}
+
+  ydsz-b:
+    image: ghcr.io/tencentcloud/ydsz:latest
+    restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8089:8088"
+    volumes:
+      - ydsz_b:/data/.ydsz
+    environment:
+      - HOME=/data
+      - YDSZ_HOME=/data/.ydsz
+      - YDSZ_BIND_HOST=0.0.0.0
+      - YDSZ_PORT=8088
+      - YDSZ_DEFAULT_PASSWORD=${YDSZ_DEFAULT_PASSWORD:?set an admin password of at least 8 characters with letters and digits}
+      - YDSZ_ADMIN_USERNAME=${YDSZ_ADMIN_USERNAME:-admin}
+      - YDSZ_DEFAULT_TIMEZONE=${YDSZ_DEFAULT_TIMEZONE:-Asia/Shanghai}
+      - YDSZ_CORS_ORIGINS=${YDSZ_CORS_ORIGINS:-}
+      - YDSZ_DATABASE_DRIVER=postgresql
+      - YDSZ_DATABASE_HOST=postgres
+      - YDSZ_DATABASE_PORT=5432
+      - YDSZ_DATABASE_NAME=${YDSZ_PG_DB:-ydsz}
+      - YDSZ_DATABASE_USER=${YDSZ_PG_USER:-ydsz}
+      - YDSZ_DATABASE_PASSWORD=${YDSZ_PG_PASSWORD:-ydsz}
+      - YDSZ_DATABASE_URL=${YDSZ_DATABASE_URL:-}
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${YDSZ_PG_USER:-ydsz}
+      POSTGRES_PASSWORD: ${YDSZ_PG_PASSWORD:-ydsz}
+      POSTGRES_DB: ${YDSZ_PG_DB:-ydsz}
+    volumes:
+      - ydsz_pgdata:/var/lib/postgresql/data
+      - ./postgres/init-vector.sql:/docker-entrypoint-initdb.d/01-vector.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  ydsz_a:
+  ydsz_b:
+  ydsz_pgdata:

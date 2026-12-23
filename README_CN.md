@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://www.python.org/downloads/"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" /></a>
-  <a href="#"><img alt="版本 0.2.261222" src="https://img.shields.io/badge/version-0.2.261222-7b61ff?style=flat-square" /></a>
+  <a href="#"><img alt="版本 0.3.261223" src="https://img.shields.io/badge/version-0.3.261223-7b61ff?style=flat-square" /></a>
   <a href="https://pypi.org/project/ydsz-worker/"><img src="https://img.shields.io/pypi/v/ydsz-worker" alt="PyPI" /></a>
   <a href="https://github.com/astral-sh/ruff"><img alt="Code Style: Ruff" src="https://img.shields.io/badge/code%20style-ruff-000000?logo=ruff&logoColor=white" /></a>
 </p>
@@ -54,6 +54,8 @@
 | 🖥️ | **远程桌面** | 控制台内实时看屏与键鼠操控，跨 Linux / Windows / macOS |
 | 🪟 | **桌面客户端** | Windows / macOS / Linux 原生应用 |
 | 🏠 | **完全自托管** | 一条命令运行控制台、CLI、IM 通道与定时任务，所有数据在你手中 |
+| 🔐 | **账号安全** | MFA（TOTP / Passkey / 恢复码）、设备凭证，以及按资源划分的用户组可见性 |
+| 🧵 | **工作区版本控制** | 聊天内 Git 面板、每轮文件检查点与回滚、只读会话分享链接 |
 
 ## 📌 概述
 
@@ -144,9 +146,11 @@
 - [x] **专家共享** — 支持用户将自有专家共享给其他用户使用。
 - [x] **PC 端客户端** — Windows / macOS / Linux 原生桌面应用。
 - [x] **IM 通道集成** — 飞书、钉钉、企业微信、QQ、微信、Telegram、Discord、Slack、WhatsApp 全平台覆盖。
+- [x] **账号安全与工作区版本控制** — MFA/Passkey/设备凭证、用户组授权、只读分享链接、Git 工作区与逐轮检查点、主题包、插件 App、用量分析与腾讯云 CLS 可观测（v0.3.261223）。
 
 **进行中**
 - [ ] **AgentTeams** *（Beta）* — 协调者自主调度多位专家协同完成复杂多步骤任务。
+- [ ] **知识图谱闭环** — 补齐 `/knowledge-bases/{id}/graph*`、`graph-options`、`rerank-options` 端点。
 - [ ] **移动端客户端** *（内测中）* — 原生移动端应用。
 
 **规划中**

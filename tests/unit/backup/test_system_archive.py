@@ -9,7 +9,6 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from tests.support.schema import EXPECTED_SCHEMA_VERSION
 
 from ydsz.config import DatabaseConfig
 from ydsz.infra.backup.manifest import MANIFEST_VERSION, BackupManifest
@@ -34,14 +33,14 @@ def test_manifest_roundtrip_includes_driver_fields() -> None:
         schema_version=1,
         created_at="t",
         home="/tmp",
-        db_file="db/Ydsz.dump",
+        db_file="db/ydsz.dump",
         database_driver="postgresql",
         database_dump_format="pg_custom",
     )
     loaded = BackupManifest.load_text(m.to_json())
     assert loaded.database_driver == "postgresql"
     assert loaded.database_dump_format == "pg_custom"
-    assert loaded.db_file == "db/Ydsz.dump"
+    assert loaded.db_file == "db/ydsz.dump"
 
 
 def test_legacy_manifest_defaults_plugins_omitted() -> None:
@@ -941,7 +940,7 @@ def test_migration_restore_preserves_current_users_and_imported_agents(
 
     After restore the expected state is:
     - agents from the backup (``agent-lc``) are present.
-    - users table contains only the *current instance* users (``YDSZ_ADMIN``).
+    - users table contains only the *current instance* users (``ydsz_admin``).
     - the LightClaw user (``lc_user``) is gone — replaced by the current users.
     - JWT secret from the *current* instance is kept (session continuity).
     """
@@ -957,11 +956,11 @@ def test_migration_restore_preserves_current_users_and_imported_agents(
     tgt_layout.root.mkdir()
     tgt_pool = SqlitePool(tgt_layout.db)
     run_migrations(tgt_pool)
-    local_jwt = b"local-Ydsz-jwt-secret-must-survive-restore!!"
+    local_jwt = b"local-ydsz-jwt-secret-must-survive-restore!!"
     with tgt_pool.connect() as conn:
         conn.execute(
             "INSERT INTO users(username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
-            ("YDSZ_ADMIN", "admin_hash", "admin", 2),
+            ("ydsz_admin", "admin_hash", "admin", 2),
         )
         conn.execute(
             "INSERT INTO secrets(k, v, created_at) VALUES (?, ?, ?)",
@@ -982,9 +981,9 @@ def test_migration_restore_preserves_current_users_and_imported_agents(
     with tgt_pool.connect() as conn:
         # The target instance's admin must survive with original password hash.
         row = conn.execute(
-            "SELECT password_hash FROM users WHERE username = ?", ("YDSZ_ADMIN",)
+            "SELECT password_hash FROM users WHERE username = ?", ("ydsz_admin",)
         ).fetchone()
-        assert row is not None, "YDSZ_ADMIN was deleted — users not preserved"
+        assert row is not None, "ydsz_admin was deleted — users not preserved"
         assert row[0] == "admin_hash"
 
         # JWT secret from the current instance must survive (not the foreign backup's).
@@ -1001,7 +1000,7 @@ def test_migration_restore_preserves_current_users_and_imported_agents(
             "agent-lc was deleted — upsert strategy triggered CASCADE on agents"
         )
         admin_id = conn.execute(
-            "SELECT id FROM users WHERE username = ?", ("YDSZ_ADMIN",)
+            "SELECT id FROM users WHERE username = ?", ("ydsz_admin",)
         ).fetchone()[0]
         assert agent_row[1] == admin_id
 
@@ -1029,7 +1028,7 @@ def test_migration_restore_remaps_ownership_to_admin_user_id_2(tmp_path: Path) -
         conn.execute(
             "INSERT INTO users(id, username, password_hash, role, created_at)"
             " VALUES (2, ?, ?, ?, ?)",
-            ("YDSZ_ADMIN", "admin_hash", "admin", 2),
+            ("ydsz_admin", "admin_hash", "admin", 2),
         )
 
     result = restore_system_backup(
@@ -1046,7 +1045,7 @@ def test_migration_restore_remaps_ownership_to_admin_user_id_2(tmp_path: Path) -
 
     with tgt_pool.connect() as conn:
         users = conn.execute("SELECT id, username FROM users ORDER BY id").fetchall()
-        assert [(r[0], r[1]) for r in users] == [(2, "YDSZ_ADMIN")]
+        assert [(r[0], r[1]) for r in users] == [(2, "ydsz_admin")]
 
         agent = conn.execute(
             "SELECT user_id FROM agents WHERE agent_id = ?", ("agent-lc",)
@@ -1133,8 +1132,8 @@ def test_restore_repairs_old_physical_schema_with_current_watermark(tmp_path: Pa
     with source_pool.connect() as conn:
         conn.executescript(
             (
-                Path(__file__).resolve().parents[3] / "src/Ydsz/infra/db/migrations/001_initial.sql"
-            ).read_text()
+                Path(__file__).resolve().parents[3] / "src/ydsz/infra/db/migrations/001_initial.sql"
+            ).read_text(encoding="utf-8")
         )
         conn.execute("UPDATE _schema_version SET version = 13")
         conn.execute(
@@ -1178,7 +1177,7 @@ def test_restore_repairs_old_physical_schema_with_current_watermark(tmp_path: Pa
             "SELECT instance_id, shared FROM connectors WHERE instance_id = 'instance-1'"
         ).fetchone()
 
-    assert result["schema_version"] == EXPECTED_SCHEMA_VERSION
+    assert result["schema_version"] == 32
     assert "shared" in columns
     assert connector is not None
     assert connector["shared"] == 0
@@ -1232,7 +1231,7 @@ def test_refuse_newer_schema_backup_before_database_replace(
     assert excinfo.value.code == ErrorCode.BACKUP_SCHEMA_INCOMPATIBLE
     assert excinfo.value.details == {
         "archive_schema_version": 999,
-        "runtime_schema_version": EXPECTED_SCHEMA_VERSION,
+        "runtime_schema_version": 32,
     }
     with pool.connect() as conn:
         assert (
@@ -1281,4 +1280,105 @@ def test_refuse_cross_engine_restore(layout: PathLayout, tmp_path: Path) -> None
             db_config=DatabaseConfig(),
         )
     assert excinfo.value.code == ErrorCode.BACKUP_DRIVER_MISMATCH
+    pool.close()
+
+
+def _secret_rows(db_path: Path) -> list[tuple[str, bytes]]:
+    conn = sqlite3.connect(db_path)
+    try:
+        return [(str(key), bytes(value)) for key, value in conn.execute("SELECT k, v FROM secrets")]
+    finally:
+        conn.close()
+
+
+def _archive_sqlite(archive: Path, dest: Path) -> None:
+    with tarfile.open(archive, mode="r:gz") as tf:
+        member = tf.extractfile("db/ydsz.db")
+        assert member is not None
+        dest.write_bytes(member.read())
+
+
+def test_backup_omits_secrets_and_restore_keeps_live_key(
+    layout: PathLayout, tmp_path: Path
+) -> None:
+    """The archive is not a copy of the session signing key, and restore does not apply one."""
+    from ydsz.infra.backup.pg_dump import postgres_dump_data_exclusions, toc_line_has_table_data
+    from ydsz.infra.backup.system_archive import prepare_backup_download
+
+    assert "secrets" in postgres_dump_data_exclusions(
+        include_chats=True,
+        chat_tables=(),
+    )
+    sample = "3220; 0 16587 TABLE DATA public secrets postgres"
+    assert toc_line_has_table_data(sample, "secrets") is True
+    assert (
+        toc_line_has_table_data("317; 1247 17715 TYPE public secrets postgres", "secrets") is False
+    )
+
+    pool = SqlitePool(layout.db)
+    run_migrations(pool)
+    live = b"live-signing-key-live-signing-key"
+    with pool.connect() as conn:
+        conn.execute(
+            "INSERT INTO secrets(k, v, created_at) VALUES (?, ?, ?)",
+            ("jwt", live, 1),
+        )
+        conn.execute(
+            "INSERT INTO users(username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
+            ("alice", "hash", "admin", 1),
+        )
+    archive = tmp_path / "clean.tar.gz"
+    create_system_backup(
+        paths=layout,
+        agent_rows=[],
+        pool=pool,
+        db_config=DatabaseConfig(),
+        dest=archive,
+    )
+    copied = tmp_path / "copied.db"
+    _archive_sqlite(archive, copied)
+    assert _secret_rows(copied) == []
+
+    foreign = b"foreign-signing-key-foreign-signing"
+    conn = sqlite3.connect(copied)
+    conn.execute(
+        "INSERT INTO secrets(k, v, created_at) VALUES (?, ?, ?)",
+        ("jwt", foreign, 1),
+    )
+    conn.commit()
+    conn.close()
+    tainted = tmp_path / "tainted.tar.gz"
+    with tarfile.open(archive, mode="r:gz") as src, tarfile.open(tainted, mode="w:gz") as dst:
+        for member in src.getmembers():
+            if member.name == "db/ydsz.db":
+                info = tarfile.TarInfo(name=member.name)
+                blob = copied.read_bytes()
+                info.size = len(blob)
+                dst.addfile(info, BytesIO(blob))
+                continue
+            handle = src.extractfile(member) if member.isreg() else None
+            dst.addfile(member, handle)
+
+    result = restore_system_backup(
+        tainted,
+        paths=layout,
+        pool=pool,
+        db_config=DatabaseConfig(),
+        restore_config=False,
+    )
+    assert result["jwt_preserved"] is True
+    with pool.connect() as conn:
+        row = conn.execute("SELECT v FROM secrets WHERE k = ?", ("jwt",)).fetchone()
+    assert row is not None
+    assert bytes(row["v"]) == live
+
+    served, ephemeral = prepare_backup_download(tainted, allow_embedded_signing_key=False)
+    assert ephemeral is True
+    try:
+        redacted = tmp_path / "redacted.db"
+        _archive_sqlite(served, redacted)
+        assert _secret_rows(redacted) == []
+    finally:
+        if ephemeral:
+            served.unlink(missing_ok=True)
     pool.close()

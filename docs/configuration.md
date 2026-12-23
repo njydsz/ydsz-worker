@@ -107,6 +107,7 @@ on each start. Schema (`YdszConfig` in `ydsz/config.py`):
   "enable_api_docs": false,
   "require_setup_password": true,
   "max_upload_mb": 100,
+  "theme": "default",
   "database": {
     "driver": "sqlite",
     "sqlite_path": "ydsz.db",
@@ -159,6 +160,11 @@ Notes:
   Plugins). Bundled plugins are copied into `~/.ydsz-worker/plugins/` on init and
   server start with `enabled: false`. `bundled_plugins_seeded` lists ids
   already offered so uninstall does not come back on the next start.
+- `theme` selects the active frontend theme package id (`default` ships with
+  the build; custom themes are uploaded as ZIPs under Dashboard Admin →
+  Plugins → Themes). The id must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`;
+  `YDSZ_THEME` overrides the file value. With PostgreSQL, the active theme is
+  reconciled across replicas approximately every 15 seconds.
 
 ## Environment overrides
 
@@ -188,6 +194,7 @@ Each variable, when set, takes precedence over the matching key in
 | `YDSZ_ENABLE_DASHBOARD` | bool | `true` | Serve the built React SPA at `/` |
 | `YDSZ_ENABLE_API_DOCS` | bool | `false` | Expose Scalar API docs at `/api/docs` |
 | `YDSZ_REQUIRE_SETUP_PASSWORD` | bool | `true` | Require wizard password during initial setup |
+| `YDSZ_THEME` | string | `default` | Active frontend theme id (overrides `config.json`) |
 | `YDSZ_MAX_UPLOAD_MB` | int | `100` | Max upload size in MiB for chat attachments, IM inbound, and knowledge documents (1–1024) |
 | `YDSZ_DATABASE_URL` | string | empty | Full DSN — overrides the `YDSZ_DATABASE_*` fields below |
 | `YDSZ_DATABASE_DRIVER` | `sqlite` \| `postgresql` | `sqlite` | Storage backend |

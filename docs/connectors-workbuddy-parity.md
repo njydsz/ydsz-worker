@@ -85,7 +85,7 @@
 `obsidian-cli`、`weknora`、`yuque-mcp`、`tencent-ardot`、`notion-deep`、
 `google-workspace`、`microsoft-365`、`google-calendar`、`google-sheets`、
 `slack`、`jira`、`figma`、`zapier`、`rss-feed`、`linear` 等 —— ydsz 目录
-（47 条，本次后）覆盖面不弱于 WorkBuddy 市场，缺口集中在金融数据垂类。
+（52 条，本次后）覆盖面不弱于 WorkBuddy 市场，缺口集中在金融数据垂类。
 
 ## 4. 本次变更明细
 
@@ -122,7 +122,7 @@ uv run pytest tests -k "connector or catalog or builder" -q
 → 464 passed, 16 skipped   （修复前 4 failed, 460 passed）
 ```
 
-外加冒烟：`list_catalog()` 47 条、kind 无重复；`_build_remote_spec` 对
+外加冒烟：`list_catalog()` 52 条、kind 无重复；`_build_remote_spec` 对
 `tyc-mcp`/`kdocs` 输出 url + 认证头符合预期。
 
 ## 5. 后续（P1 起点）

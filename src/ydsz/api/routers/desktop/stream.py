@@ -14,8 +14,9 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from ydsz.api.deps import resolve_user_from_token
-from ydsz.infra.desktop.input import canvas_to_screen, run_desktop_action
-from ydsz.infra.desktop.session import (
+from ydsz.infra.control.computer_use import picked_remote_display
+from ydsz.infra.control.desktop.input import canvas_to_screen, run_desktop_action
+from ydsz.infra.control.desktop.session import (
     DesktopSession,
     DesktopSessionLimitError,
     acquire_session,
@@ -25,7 +26,7 @@ from ydsz.infra.desktop.session import (
     release_session,
     supersede_user_stream,
 )
-from ydsz.infra.desktop.setup import desktop_status
+from ydsz.infra.control.desktop.setup import desktop_status
 from ydsz.infra.errors import ErrorCode, YdszError
 from ydsz.infra.users.identity import User
 from ydsz.infra.users.permissions import user_has_permission
@@ -52,11 +53,24 @@ def _clamp_stream_params(quality: int, max_fps: float) -> tuple[int, float]:
 
 
 async def _send_json(ws: WebSocket, payload: dict[str, Any]) -> None:
-    if ws.application_state == WebSocketState.CONNECTED:
-        await ws.send_text(json.dumps(payload))
+    if ws.application_state != WebSocketState.CONNECTED:
+        return
+    # JPEG frames are large. Dumping them on the loop stalls dashboard page loads.
+    if payload.get("type") == "frame":
+        text = await asyncio.to_thread(json.dumps, payload)
+    else:
+        text = json.dumps(payload)
+    if ws.application_state != WebSocketState.CONNECTED:
+        return
+    await ws.send_text(text)
 
 
 def _resolve_display() -> str | None:
+    # Computer use was pointed at the virtual remote desktop: show that one, so
+    # the user watches the desktop the expert operates.
+    picked = picked_remote_display()
+    if picked:
+        return picked
     status = desktop_status()
     if status.display:
         return status.display

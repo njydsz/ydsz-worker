@@ -5,8 +5,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 
 from ydsz.api.deps import require_permission
-from ydsz.infra.desktop.session import active_session_count, session_limit
-from ydsz.infra.desktop.setup import desktop_status
+from ydsz.infra.control.desktop.session import active_session_count, session_limit
+from ydsz.infra.control.desktop.setup import desktop_status
 from ydsz.infra.users.identity import User
 from ydsz.infra.utils.locale import resolve_request_locale
 

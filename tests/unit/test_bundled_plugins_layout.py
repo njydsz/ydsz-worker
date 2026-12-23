@@ -28,11 +28,16 @@ def test_bundled_plugin_dirs_have_manifest_and_ui() -> None:
     for name in found:
         child = root / name
         assert (child / "main.py").is_file(), child
+        if name == "tailscale":
+            # Built-in infra plugin ships an admin iframe instead of a JS bundle.
+            assert (child / "ui" / "admin" / "index.html").is_file(), child
+            continue
         assert (child / "ui" / "index.js").is_file(), child
         assert (child / "ui" / "manifest.json").is_file(), child
 
 
-def test_seed_does_not_auto_install_real_catalog(tmp_path: Path) -> None:
+def test_seed_installs_only_builtin_infra_plugins(tmp_path: Path) -> None:
+    """Only allow-listed infra plugins auto-seed; product plugins stay in the market."""
     plugins_dir = tmp_path / "plugins"
     config_path = tmp_path / "config.json"
     copied = seed_bundled_plugins(
@@ -40,8 +45,9 @@ def test_seed_does_not_auto_install_real_catalog(tmp_path: Path) -> None:
         plugins_dir=plugins_dir,
         config_path=config_path,
     )
-    assert copied == []
-    assert list(plugins_dir.iterdir()) == [] if plugins_dir.exists() else True
+    assert copied == ["tailscale"]
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    assert raw["plugins"]["tailscale"]["enabled"] is False
 
 
 def test_market_install_copies_from_catalog(tmp_path: Path) -> None:

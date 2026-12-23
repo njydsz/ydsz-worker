@@ -42,5 +42,7 @@ def set_skill_enabled(agent_id: str, name: str, *, enabled: bool) -> None:
             disabled.discard(name)
         else:
             disabled.add(name)
-        cfg["skills_disabled"] = sorted(disabled)
+        from ydsz.infra.agents.builtin_skills import store_skills_disabled
+
+        store_skills_disabled(cfg, disabled)
         svc.agent_repo.update_config(agent_id, config_json=json.dumps(cfg))

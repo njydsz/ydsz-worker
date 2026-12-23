@@ -3,7 +3,10 @@
   "connectors": [
     {
       "kind": "tencent-docs",
-      "name": { "en": "Tencent Docs", "zh": "腾讯文档" },
+      "name": {
+        "en": "Tencent Docs",
+        "zh": "腾讯文档"
+      },
       "description": {
         "en": "Read and write Tencent Docs, Smart Sheets, and workspace files",
         "zh": "读写腾讯文档、智能表格与空间文件"
@@ -37,7 +40,10 @@
     },
     {
       "kind": "tencent-ima",
-      "name": { "en": "Tencent IMA", "zh": "腾讯 IMA" },
+      "name": {
+        "en": "Tencent IMA",
+        "zh": "腾讯 IMA"
+      },
       "description": {
         "en": "Read, write, search, and manage notes and knowledge bases",
         "zh": "笔记与知识库读写、检索与管理"
@@ -58,7 +64,10 @@
     },
     {
       "kind": "tencent-meeting",
-      "name": { "en": "Tencent Meeting", "zh": "腾讯会议" },
+      "name": {
+        "en": "Tencent Meeting",
+        "zh": "腾讯会议"
+      },
       "description": {
         "en": "Manage meetings, recordings, and AI summaries",
         "zh": "会议管理、查询、录制与智能纪要"
@@ -80,7 +89,10 @@
     },
     {
       "kind": "tencent-news",
-      "name": { "en": "Tencent News", "zh": "腾讯新闻" },
+      "name": {
+        "en": "Tencent News",
+        "zh": "腾讯新闻"
+      },
       "description": {
         "en": "Search news and follow trending topics",
         "zh": "新闻搜索与热点订阅"
@@ -102,7 +114,10 @@
     },
     {
       "kind": "wechat-reading",
-      "name": { "en": "Weixin Reading", "zh": "微信读书" },
+      "name": {
+        "en": "Weixin Reading",
+        "zh": "微信读书"
+      },
       "description": {
         "en": "Sync your bookshelf and reading notes",
         "zh": "书架同步与读书笔记"
@@ -122,7 +137,10 @@
     },
     {
       "kind": "tencent-lexiang",
-      "name": { "en": "Tencent Lexiang", "zh": "腾讯乐享" },
+      "name": {
+        "en": "Tencent Lexiang",
+        "zh": "腾讯乐享"
+      },
       "description": {
         "en": "Search, read, create, and manage knowledge-base documents",
         "zh": "知识库检索、阅读、创建与文档管理"
@@ -144,7 +162,10 @@
     },
     {
       "kind": "tencent-weiyun",
-      "name": { "en": "Tencent Weiyun", "zh": "腾讯微云" },
+      "name": {
+        "en": "Tencent Weiyun",
+        "zh": "腾讯微云"
+      },
       "description": {
         "en": "Official MCP: list, upload, download, share, and manage cloud files",
         "zh": "官方 MCP：网盘列表、上传、下载、分享与文件管理"
@@ -180,7 +201,10 @@
     },
     {
       "kind": "qq-mail",
-      "name": { "en": "Personal Mail", "zh": "个人邮箱" },
+      "name": {
+        "en": "Personal Mail",
+        "zh": "个人邮箱"
+      },
       "description": {
         "en": "Connect QQ Mail, NetEase Mail, Gmail, and others over IMAP/SMTP",
         "zh": "通过 IMAP/SMTP 连接 QQ 邮箱、网易邮箱、Gmail 等"
@@ -200,7 +224,10 @@
     },
     {
       "kind": "qq-music",
-      "name": { "en": "QQ Music", "zh": "QQ 音乐" },
+      "name": {
+        "en": "QQ Music",
+        "zh": "QQ 音乐"
+      },
       "description": {
         "en": "Search songs, charts, playlists, and listening reports",
         "zh": "搜歌、排行榜、歌单与听歌报告"
@@ -221,7 +248,10 @@
     },
     {
       "kind": "fliggy",
-      "name": { "en": "Fliggy", "zh": "飞猪" },
+      "name": {
+        "en": "Fliggy",
+        "zh": "飞猪"
+      },
       "description": {
         "en": "Smart search for flights, hotels, attractions, and itineraries",
         "zh": "机票、酒店、景点与行程智能搜索"
@@ -243,7 +273,10 @@
     },
     {
       "kind": "baidu-map",
-      "name": { "en": "Baidu Maps", "zh": "百度地图" },
+      "name": {
+        "en": "Baidu Maps",
+        "zh": "百度地图"
+      },
       "description": {
         "en": "Place search, route planning, and weather",
         "zh": "地点检索、路线规划与天气查询"
@@ -265,7 +298,10 @@
     },
     {
       "kind": "ctrip-wendao",
-      "name": { "en": "Trip.com Wendao", "zh": "携程问道" },
+      "name": {
+        "en": "Trip.com Wendao",
+        "zh": "携程问道"
+      },
       "description": {
         "en": "Q&A and recommendations for hotels, flights, and trips",
         "zh": "酒店、机票与行程问答推荐"
@@ -287,7 +323,10 @@
     },
     {
       "kind": "meituan-travel",
-      "name": { "en": "Meituan Travel", "zh": "美团旅游助手" },
+      "name": {
+        "en": "Meituan Travel",
+        "zh": "美团旅游助手"
+      },
       "description": {
         "en": "Q&A for hotels, flights, trains, attractions, and itineraries",
         "zh": "酒店、机票、火车票、景点与行程问答"
@@ -309,7 +348,10 @@
     },
     {
       "kind": "didi",
-      "name": { "en": "DiDi", "zh": "滴滴" },
+      "name": {
+        "en": "DiDi",
+        "zh": "滴滴"
+      },
       "description": {
         "en": "Ride estimates and booking, place search, and trip routing",
         "zh": "网约车预估/叫车、地点检索与出行路线规划"
@@ -332,7 +374,10 @@
     },
     {
       "kind": "yuandian",
-      "name": { "en": "Yuandian", "zh": "元典" },
+      "name": {
+        "en": "Yuandian",
+        "zh": "元典"
+      },
       "description": {
         "en": "Laws, case documents, company data, and legal hallucination checks",
         "zh": "法律法规、案例文书、企业信息与法律幻觉检测"
@@ -354,7 +399,10 @@
     },
     {
       "kind": "qcc",
-      "name": { "en": "Qichacha", "zh": "企查查" },
+      "name": {
+        "en": "Qichacha",
+        "zh": "企查查"
+      },
       "description": {
         "en": "One-click OAuth or paste an API Key to query companies, risk, IP, operations, and executives",
         "zh": "一键 OAuth 或粘贴 API Key，接入企业、风险、知识产权、经营及董监高五类数据"
@@ -381,7 +429,10 @@
     },
     {
       "kind": "tencent-ardot",
-      "name": { "en": "Tencent Ardot", "zh": "腾讯设计 Ardot" },
+      "name": {
+        "en": "Tencent Ardot",
+        "zh": "腾讯设计 Ardot"
+      },
       "description": {
         "en": "Official Tencent design-platform MCP: read/write drafts, design systems, and export",
         "zh": "腾讯设计平台官方 MCP：设计稿读写、设计系统与导出"
@@ -404,7 +455,10 @@
     },
     {
       "kind": "youdao-note",
-      "name": { "en": "Youdao Note", "zh": "有道云笔记" },
+      "name": {
+        "en": "Youdao Note",
+        "zh": "有道云笔记"
+      },
       "description": {
         "en": "Official MCP: create, search, organize, and manage notes",
         "zh": "官方 MCP：笔记创建、搜索、整理与管理"
@@ -426,7 +480,10 @@
     },
     {
       "kind": "notion",
-      "name": { "en": "Notion", "zh": "Notion" },
+      "name": {
+        "en": "Notion",
+        "zh": "Notion"
+      },
       "description": {
         "en": "Official MCP: search and read/write pages and databases",
         "zh": "官方 MCP：搜索、读写页面与数据库"
@@ -449,7 +506,10 @@
     },
     {
       "kind": "openalex",
-      "name": { "en": "OpenAlex", "zh": "OpenAlex" },
+      "name": {
+        "en": "OpenAlex",
+        "zh": "OpenAlex"
+      },
       "description": {
         "en": "Official MCP: search scholarly works, citations, research entities, and statistics",
         "zh": "官方 MCP：检索学术文献、引文、研究实体与统计分析"
@@ -474,7 +534,10 @@
     },
     {
       "kind": "dida365",
-      "name": { "en": "TickTick", "zh": "滴答清单" },
+      "name": {
+        "en": "TickTick",
+        "zh": "滴答清单"
+      },
       "description": {
         "en": "Official MCP: tasks, lists, habits, and focus records",
         "zh": "官方 MCP：任务、清单、习惯与专注记录"
@@ -499,7 +562,10 @@
     },
     {
       "kind": "feishu-cli",
-      "name": { "en": "Feishu CLI", "zh": "飞书 CLI" },
+      "name": {
+        "en": "Feishu CLI",
+        "zh": "飞书 CLI"
+      },
       "description": {
         "en": "Use the official lark-cli for docs, Bitable, calendar, and messages (host CLI required)",
         "zh": "通过官方 lark-cli 操作文档、多维表格、日历与消息（需主机安装 CLI）"
@@ -520,7 +586,10 @@
     },
     {
       "kind": "wecom-cli",
-      "name": { "en": "WeCom CLI", "zh": "企业微信 CLI" },
+      "name": {
+        "en": "WeCom CLI",
+        "zh": "企业微信 CLI"
+      },
       "description": {
         "en": "Use the official wecom-cli for docs, calendar, and messages (host CLI required)",
         "zh": "通过官方 wecom-cli 操作文档、日程与消息（需主机安装 CLI）"
@@ -541,7 +610,10 @@
     },
     {
       "kind": "dingtalk-cli",
-      "name": { "en": "DingTalk CLI", "zh": "钉钉 CLI" },
+      "name": {
+        "en": "DingTalk CLI",
+        "zh": "钉钉 CLI"
+      },
       "description": {
         "en": "Use the official DingTalk Workspace CLI (dws) for contacts, chat, calendar, docs and more (host CLI required)",
         "zh": "通过官方钉钉 Workspace CLI（dws）操作通讯录、聊天、日程、文档等（需主机安装 CLI）"
@@ -562,7 +634,10 @@
       "credential_fields": [
         {
           "key": "client_id",
-          "label": { "en": "AppKey (Client ID)", "zh": "AppKey（Client ID）" },
+          "label": {
+            "en": "AppKey (Client ID)",
+            "zh": "AppKey（Client ID）"
+          },
           "required": false,
           "help": {
             "en": "Only for a custom DingTalk app; fill both or leave both empty",
@@ -571,7 +646,10 @@
         },
         {
           "key": "client_secret",
-          "label": { "en": "AppSecret (Client Secret)", "zh": "AppSecret（Client Secret）" },
+          "label": {
+            "en": "AppSecret (Client Secret)",
+            "zh": "AppSecret（Client Secret）"
+          },
           "field_type": "password",
           "required": false,
           "secret": true
@@ -580,7 +658,10 @@
     },
     {
       "kind": "agently-cli",
-      "name": { "en": "Agent Mail", "zh": "Agent Mail" },
+      "name": {
+        "en": "Agent Mail",
+        "zh": "Agent Mail"
+      },
       "description": {
         "en": "Use an independent Agent mailbox through the official CLI, with mail, attachments, device authorization and two-phase confirmation.",
         "zh": "通过官方 CLI 使用独立的 Agent 邮箱，支持邮件与附件、设备码授权和两阶段确认。"
@@ -601,7 +682,10 @@
     },
     {
       "kind": "obsidian-cli",
-      "name": { "en": "Obsidian", "zh": "Obsidian" },
+      "name": {
+        "en": "Obsidian",
+        "zh": "Obsidian"
+      },
       "description": {
         "en": "Search, read, and write notes in a vault via the official Obsidian CLI (Obsidian must be running on this host)",
         "zh": "通过官方 Obsidian CLI 搜索、阅读和写入指定库中的笔记（需本机运行 Obsidian）"
@@ -622,8 +706,14 @@
       "credential_fields": [
         {
           "key": "vault",
-          "label": { "en": "Vault name", "zh": "库名" },
-          "placeholder": { "en": "e.g. Notes", "zh": "例如 Notes" },
+          "label": {
+            "en": "Vault name",
+            "zh": "库名"
+          },
+          "placeholder": {
+            "en": "e.g. Notes",
+            "zh": "例如 Notes"
+          },
           "help": {
             "en": "The vault name in the Obsidian sidebar, not a folder path",
             "zh": "Obsidian 侧边栏显示的库名，不是文件夹路径"
@@ -631,7 +721,10 @@
         },
         {
           "key": "binary_path",
-          "label": { "en": "CLI path", "zh": "CLI 路径" },
+          "label": {
+            "en": "CLI path",
+            "zh": "CLI 路径"
+          },
           "required": false,
           "placeholder": "/usr/local/bin/obsidian",
           "help": {
@@ -643,7 +736,10 @@
     },
     {
       "kind": "yuque-mcp",
-      "name": { "en": "Yuque (official MCP)", "zh": "语雀（官方 MCP）" },
+      "name": {
+        "en": "Yuque (official MCP)",
+        "zh": "语雀（官方 MCP）"
+      },
       "description": {
         "en": "Search, read, and write Yuque books and docs via the official Yuque MCP server (stdio)",
         "zh": "通过官方语雀 MCP（本地进程 stdio）检索、读写知识库与文档"
@@ -664,7 +760,10 @@
     },
     {
       "kind": "google-workspace",
-      "name": { "en": "Google Workspace", "zh": "Google 工作台" },
+      "name": {
+        "en": "Google Workspace",
+        "zh": "Google 工作台"
+      },
       "description": {
         "en": "Gmail, Calendar, Drive, Sheets, Docs — unified Google account OAuth for email scheduling file ops",
         "zh": "Gmail 邮件、日历、Drive 网盘、Sheets 表格、Docs 文档 — Google 账号统一 OAuth"
@@ -684,7 +783,10 @@
     },
     {
       "kind": "microsoft-365",
-      "name": { "en": "Microsoft 365", "zh": "Microsoft 365" },
+      "name": {
+        "en": "Microsoft 365",
+        "zh": "Microsoft 365"
+      },
       "description": {
         "en": "Outlook mail + Calendar + OneDrive + Teams — enterprise Microsoft account integration",
         "zh": "Outlook 邮件 + 日历 + OneDrive 网盘 + Teams — 企业级 Microsoft 账号集成"
@@ -704,7 +806,10 @@
     },
     {
       "kind": "github",
-      "name": { "en": "GitHub", "zh": "GitHub" },
+      "name": {
+        "en": "GitHub",
+        "zh": "GitHub"
+      },
       "description": {
         "en": "Pull requests, issues, CI runs, code review — full GitHub API via Personal Access Token",
         "zh": "PR / Issue / CI 运行 / Code Review — 通过 PAT 完整接入 GitHub API"
@@ -723,7 +828,10 @@
     },
     {
       "kind": "slack",
-      "name": { "en": "Slack", "zh": "Slack" },
+      "name": {
+        "en": "Slack",
+        "zh": "Slack"
+      },
       "description": {
         "en": "Channels, messages, users, files — team collaboration via Bot Token OAuth",
         "zh": "频道、消息、用户、文件 — Bot Token 接入团队沟通"
@@ -743,7 +851,10 @@
     },
     {
       "kind": "jira",
-      "name": { "en": "Jira Cloud", "zh": "Jira Cloud" },
+      "name": {
+        "en": "Jira Cloud",
+        "zh": "Jira Cloud"
+      },
       "description": {
         "en": "Issues, sprints, boards, time tracking — project management via API Token (Atlassian account)",
         "zh": "任务、Sprint 面板、工时统计 — 通过 API Token 接入 Atlassian 账号的项目管理"
@@ -762,7 +873,10 @@
     },
     {
       "kind": "google-calendar",
-      "name": { "en": "Google Calendar", "zh": "Google 日历" },
+      "name": {
+        "en": "Google Calendar",
+        "zh": "Google 日历"
+      },
       "description": {
         "en": "Read, create, update calendar events — dedicated calendar OAuth with busy-free queries",
         "zh": "读取/创建/更新日历事件 — 独立日历 OAuth，支持忙闲状态查询"
@@ -782,7 +896,10 @@
     },
     {
       "kind": "notion-deep",
-      "name": { "en": "Notion (Deep)", "zh": "Notion (深度版)" },
+      "name": {
+        "en": "Notion (Deep)",
+        "zh": "Notion (深度版)"
+      },
       "description": {
         "en": "Full Notion API — databases, pages, comments, relations, rollups with structured query support",
         "zh": "完整 Notion API — 数据库、页面、评论、关联、汇总字段，支持结构化查询"
@@ -801,7 +918,10 @@
     },
     {
       "kind": "figma",
-      "name": { "en": "Figma", "zh": "Figma" },
+      "name": {
+        "en": "Figma",
+        "zh": "Figma"
+      },
       "description": {
         "en": "Design files, components, styles, comments — read-only design handoff via OAuth",
         "zh": "设计文件、组件、样式、评论 — 通过 OAuth 只读接入设计交付"
@@ -821,7 +941,10 @@
     },
     {
       "kind": "google-sheets",
-      "name": { "en": "Google Sheets", "zh": "Google Sheets" },
+      "name": {
+        "en": "Google Sheets",
+        "zh": "Google Sheets"
+      },
       "description": {
         "en": "Read/write spreadsheet data, charts, formulas — dedicated Sheets OAuth integration",
         "zh": "读写表格数据、图表、公式 — 独立 Sheets OAuth 深度集成"
@@ -841,7 +964,10 @@
     },
     {
       "kind": "zapier",
-      "name": { "en": "Zapier / Make", "zh": "Zapier / Make" },
+      "name": {
+        "en": "Zapier / Make",
+        "zh": "Zapier / Make"
+      },
       "description": {
         "en": "Connect 6000+ apps via Zapier webhooks or Make (Integromat) API — trigger actions across your SaaS stack",
         "zh": "通过 Zapier Webhook 或 Make (Integromat) API 连接 6000+ 应用 — 跨 SaaS 栈触发动作"
@@ -860,7 +986,10 @@
     },
     {
       "kind": "rss-feed",
-      "name": { "en": "RSS / Atom Feed", "zh": "RSS / Atom 订阅" },
+      "name": {
+        "en": "RSS / Atom Feed",
+        "zh": "RSS / Atom 订阅"
+      },
       "description": {
         "en": "Subscribe to RSS/Atom feeds and extract headlines, summaries, publish dates — generic feed reader",
         "zh": "订阅 RSS/Atom 源，自动提取标题、摘要、发布时间 — 通用 Feed 阅读器"
@@ -879,7 +1008,10 @@
     },
     {
       "kind": "linear",
-      "name": { "en": "Linear", "zh": "Linear" },
+      "name": {
+        "en": "Linear",
+        "zh": "Linear"
+      },
       "description": {
         "en": "Issues, cycles (sprints), roadmaps — developer-focused project management via GraphQL API",
         "zh": "任务、循环 (Sprint)、路线图 — 面向开发者的项目管理，GraphQL API"
@@ -898,7 +1030,10 @@
     },
     {
       "kind": "tyc-mcp",
-      "name": { "en": "Tianyancha", "zh": "天眼查" },
+      "name": {
+        "en": "Tianyancha",
+        "zh": "天眼查"
+      },
       "description": {
         "en": "Tianyancha official MCP: enterprise registration, equity structure, risk & litigation, IP and bidding data for due diligence and KYB checks",
         "zh": "天眼查官方 MCP：工商信息、股权结构、风险诉讼、知识产权、招投标等企业数据，支撑尽调与企业核验"
@@ -974,7 +1109,10 @@
     },
     {
       "kind": "tapd",
-      "name": { "en": "TAPD", "zh": "TAPD" },
+      "name": {
+        "en": "TAPD",
+        "zh": "TAPD"
+      },
       "description": {
         "en": "Tencent agile project management: stories, bugs, tasks, iterations and worklogs over the TAPD open API",
         "zh": "腾讯敏捷项目管理：需求、缺陷、任务、迭代与工时，对接 TAPD 开放 API"
@@ -990,7 +1128,10 @@
     },
     {
       "kind": "tencent-survey",
-      "name": { "en": "Tencent Survey", "zh": "腾讯问卷" },
+      "name": {
+        "en": "Tencent Survey",
+        "zh": "腾讯问卷"
+      },
       "description": {
         "en": "Create, manage and analyze Tencent questionnaires — form design, response collection and statistics",
         "zh": "创建、管理和分析腾讯问卷——问卷设计、回收数据与统计分析"
@@ -1005,7 +1146,10 @@
     },
     {
       "kind": "pkulaw",
-      "name": { "en": "PKULaw", "zh": "北大法宝" },
+      "name": {
+        "en": "PKULaw",
+        "zh": "北大法宝"
+      },
       "description": {
         "en": "Legal research over statutes, articles and judicial cases, with citation verification against the PKULaw database",
         "zh": "法律法规、法条与司法案例检索，并对文本中的法条引用做库内比对核验"
@@ -1020,7 +1164,10 @@
     },
     {
       "kind": "tushare",
-      "name": { "en": "Tushare", "zh": "Tushare" },
+      "name": {
+        "en": "Tushare",
+        "zh": "Tushare"
+      },
       "description": {
         "en": "Financial research data: A-shares, indices, funds, financials, valuation, money flow, announcements and macro series",
         "zh": "金融研究数据：A股、指数、基金、财务、估值、资金流、公告新闻与宏观数据"
@@ -1035,7 +1182,10 @@
     },
     {
       "kind": "weknora",
-      "name": { "en": "WeKnora", "zh": "WeKnora" },
+      "name": {
+        "en": "WeKnora",
+        "zh": "WeKnora"
+      },
       "description": {
         "en": "Connect a private WeKnora knowledge base for read-only search and document reading",
         "zh": "连接 WeKnora 私有知识库，提供只读检索与文档阅读"
@@ -1055,7 +1205,10 @@
       "credential_fields": [
         {
           "key": "base_url",
-          "label": { "en": "Service URL", "zh": "服务地址" },
+          "label": {
+            "en": "Service URL",
+            "zh": "服务地址"
+          },
           "field_type": "url",
           "placeholder": {
             "en": "http://127.0.0.1:8080 or https://weknora.example.com",
@@ -1068,7 +1221,10 @@
         },
         {
           "key": "api_key",
-          "label": { "en": "API Key", "zh": "API Key" },
+          "label": {
+            "en": "API Key",
+            "zh": "API Key"
+          },
           "field_type": "password",
           "required": false,
           "placeholder": {
@@ -1079,7 +1235,10 @@
         },
         {
           "key": "tenant_id",
-          "label": { "en": "Tenant ID", "zh": "Tenant ID" },
+          "label": {
+            "en": "Tenant ID",
+            "zh": "Tenant ID"
+          },
           "required": false,
           "help": {
             "en": "Required when a platform-level API Key must target a workspace",
@@ -1088,7 +1247,10 @@
         },
         {
           "key": "knowledge_base_ids",
-          "label": { "en": "Default knowledge-base IDs", "zh": "默认知识库 ID" },
+          "label": {
+            "en": "Default knowledge-base IDs",
+            "zh": "默认知识库 ID"
+          },
           "field_type": "tags",
           "required": false,
           "placeholder": "kb-123, kb-456",
@@ -1101,7 +1263,10 @@
     },
     {
       "kind": "dify",
-      "name": { "en": "Dify", "zh": "Dify" },
+      "name": {
+        "en": "Dify",
+        "zh": "Dify"
+      },
       "description": {
         "en": "Connect the MCP endpoint of a published Dify app or workflow",
         "zh": "连接 Dify 已发布应用或工作流的 MCP 服务"
@@ -1120,7 +1285,10 @@
       "credential_fields": [
         {
           "key": "mcp_url",
-          "label": { "en": "MCP Server URL", "zh": "MCP Server URL" },
+          "label": {
+            "en": "MCP Server URL",
+            "zh": "MCP Server URL"
+          },
           "field_type": "url",
           "placeholder": "https://dify.example.com/mcp/server/<server_code>/mcp",
           "help": {
@@ -1131,6 +1299,28 @@
         }
       ],
       "remote_transport": "streamable_http"
+    },
+    {
+      "kind": "open-computer-use",
+      "name": {
+        "en": "Ydsz Worker Computer use",
+        "zh": "Ydsz Worker 电脑操控"
+      },
+      "description": {
+        "en": "See and operate desktop apps on the computer running Ydsz Worker: read the UI, take screenshots, click, type and scroll (macOS 14+, Windows, Linux desktop)",
+        "zh": "查看并操作运行 Ydsz Worker 的这台电脑上的桌面应用：读取界面、截图、点击、输入和滚动（macOS 14+、Windows、Linux 桌面）"
+      },
+      "auth_kind": "custom_fields",
+      "doc_url": "https://github.com/TencentCloud/Octop/blob/main/docs/computer-use.md",
+      "icon": "open-computer-use",
+      "color": "#2563eb",
+      "phase": "available",
+      "mcp_mode": "internal",
+      "category": "productivity",
+      "auth_hint": {
+        "en": "No credentials needed. It controls the logged-in desktop of the computer running Ydsz Worker. The Ydsz Worker desktop app bundles the runtime; elsewhere install it with npm install -g open-computer-use.",
+        "zh": "无需凭证。它会操控运行 Ydsz Worker 的这台电脑当前登录的桌面。Ydsz Worker 桌面客户端已内置运行时；其他环境请先执行 npm install -g open-computer-use。"
+      }
     },
     {
       "kind": "ragflow",

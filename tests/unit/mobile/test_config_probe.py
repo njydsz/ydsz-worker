@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 
 from ydsz.config import load_config
-from ydsz.infra.mobile.config_probe import persist_mobile_probe
-from ydsz.infra.mobile.probe import MobileProbeResult
+from ydsz.infra.control.mobile.config_probe import persist_mobile_probe
+from ydsz.infra.control.mobile.probe import MobileProbeResult
 
 
 def test_persist_mobile_probe_merges(tmp_path: Path) -> None:
