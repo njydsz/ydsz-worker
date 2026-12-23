@@ -5,25 +5,47 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ydsz_harness.backends.e2b_compat_sandbox import (
+    e2b_compat_spec_lifecycle,
+    e2b_compat_spec_scope,
+)
+
 from ydsz.infra.db.repos.backends import BackendRow
 
-_OBJECT_KINDS = frozenset({"cos", "s3", "oss", "obs", "custom"})
+_OBJECT_KINDS = frozenset({"cos", "s3", "oss", "obs", "tos", "custom"})
 _AGENT_RESOLVABLE_KINDS = frozenset(
     {
         "cos",
         "s3",
         "oss",
         "obs",
+        "tos",
         "custom",
         "filesystem",
         "shell",
         "postgres",
         "docker",
         "opensandbox",
+        "cubesandbox",
+        "e2b_compat",
     }
 )
 _OPENSANDBOX_PROTOCOLS = frozenset({"http", "https"})
 _DEFAULT_OPENSANDBOX_IMAGE = "python:3.12"
+
+
+def _cube_scope(cfg: dict[str, Any]) -> str | None:
+    """Cube only accepts agent or user. ``fixed`` is a Docker scope."""
+    for key in ("sandbox_scope", "ydsz_scope"):
+        scope = str(cfg.get(key) or "").strip().lower()
+        if scope in {"agent", "user"}:
+            return scope
+    return None
+
+
+def cube_spec_scope(spec: dict[str, Any]) -> str:
+    """Effective CubeSandbox scope of a spec: ``agent`` unless ``user`` is set."""
+    return _cube_scope(spec) or "agent"
 
 
 def storage_backend_kind_agent_resolvable(kind: str) -> bool:
@@ -92,7 +114,25 @@ def row_to_backend_spec(row: BackendRow) -> dict[str, Any] | None:
         spec.update({k: v for k, v in cfg.items() if k not in spec})
         return spec
 
-    if kind in _OBJECT_KINDS - {"cos", "oss", "obs"}:
+    if kind == "tos":
+        if not all((row.access_key, row.secret_key, row.bucket, row.region, row.endpoint)):
+            return None
+        spec = {
+            "type": "tos",
+            "bucket": row.bucket,
+            "region": row.region,
+            "endpoint": row.endpoint,
+            "access_key_id": row.access_key,
+            "secret_access_key": row.secret_key,
+        }
+        if cfg.get("prefix"):
+            spec["prefix"] = cfg["prefix"]
+        token = cfg.get("security_token")
+        if token:
+            spec["security_token"] = token
+        return spec
+
+    if kind in _OBJECT_KINDS - {"cos", "oss", "obs", "tos"}:
         # Generic S3-compatible (AWS S3, MinIO, custom, …)
         if not all((row.access_key, row.secret_key, row.bucket)):
             return None
@@ -152,6 +192,47 @@ def row_to_backend_spec(row: BackendRow) -> dict[str, Any] | None:
                 spec[key] = cfg[key]
         return spec
 
+    if kind == "cubesandbox":
+        template = str(cfg.get("template") or row.bucket or "").strip()
+        if not template:
+            return None
+        cube_spec: dict[str, Any] = {
+            "type": "cubesandbox",
+            "template": template,
+        }
+        for key in ("timeout", "command_timeout"):
+            raw = cfg.get(key)
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+                cube_spec[key] = raw
+        scope = _cube_scope(cfg)
+        if scope:
+            cube_spec["ydsz_scope"] = scope
+        return cube_spec
+
+    if kind == "e2b_compat":
+        template = str(cfg.get("template") or row.bucket or "").strip()
+        lifecycle = e2b_compat_spec_lifecycle(cfg)
+        e2b_spec: dict[str, Any] = {
+            "type": "e2b_compat",
+            "lifecycle": lifecycle,
+        }
+        if row.name:
+            e2b_spec["ydsz_backend"] = row.name
+        if template:
+            e2b_spec["template"] = template
+        for key in ("timeout", "command_timeout"):
+            raw = cfg.get(key)
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+                e2b_spec[key] = raw
+        workspace_dir = str(cfg.get("workspace_dir") or "").strip()
+        if workspace_dir:
+            e2b_spec["workspace_dir"] = workspace_dir
+        if isinstance(cfg.get("auto_pause"), bool):
+            e2b_spec["auto_pause"] = cfg["auto_pause"]
+        if lifecycle == "persistent":
+            e2b_spec["ydsz_scope"] = e2b_compat_spec_scope(cfg)
+        return e2b_spec
+
     return None
 
 
@@ -163,7 +244,10 @@ def storage_spec_previewable(spec: Any) -> bool:
     """
     if not isinstance(spec, dict):
         return True
-    if str(spec.get("type") or "").lower() == "opensandbox":
+    kind = str(spec.get("type") or "").lower()
+    if kind in {"cubesandbox", "e2b_compat"}:
+        return False
+    if kind == "opensandbox":
         if "previewable" in spec:
             return bool(spec["previewable"])
         return False

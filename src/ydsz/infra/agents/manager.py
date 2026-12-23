@@ -53,7 +53,6 @@ from ydsz.infra.agents.security.hitl_session import (
     thread_id_from_request,
 )
 from ydsz.infra.agents.settings.acp import ACPSettingsStore
-from ydsz.infra.agents.settings.decision import DecisionSettings, DecisionSettingsStore
 from ydsz.infra.agents.settings.cls_observability import (
     ClsAgentApplication,
     ClsObservabilitySettings,
@@ -63,6 +62,7 @@ from ydsz.infra.agents.settings.cls_observability import (
     env_cls_settings,
     probe_env_cls_connection,
 )
+from ydsz.infra.agents.settings.decision import DecisionSettings, DecisionSettingsStore
 from ydsz.infra.agents.settings.langfuse import LangfuseSettings, LangfuseSettingsStore
 from ydsz.infra.agents.settings.media_generation import (
     MediaGenerationSettings,

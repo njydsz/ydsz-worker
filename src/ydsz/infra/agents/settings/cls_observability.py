@@ -915,12 +915,12 @@ def register_cls_langfuse_client(
     matches the registered client so ``LangfuseTracer`` reuses the CLS ``OTLPSpanExporter``.
     """
     from langfuse import Langfuse  # noqa: PLC0415
-    from ydsz_harness.observability.langfuse import LangfuseConfig  # noqa: PLC0415
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import (  # noqa: PLC0415
         OTLPSpanExporter,
     )
     from opentelemetry.sdk.resources import Resource  # noqa: PLC0415
     from opentelemetry.sdk.trace import TracerProvider  # noqa: PLC0415
+    from ydsz_harness.observability.langfuse import LangfuseConfig  # noqa: PLC0415
 
     validated_access = validate_access_type(access_type)
     cleaned_topic = topic_id.strip()

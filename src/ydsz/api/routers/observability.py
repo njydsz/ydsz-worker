@@ -405,45 +405,6 @@ def _to_cls_app_item(app: Any) -> ClsApplicationItem:
     )
 
 
-@router.get("/langfuse", summary="Get Langfuse observability config")
-async def get_langfuse_config(
-    _: Any = Depends(require_permission("observability")),
-    server: Any = Depends(get_server),
-) -> LangfuseConfigResponse:
-    return _to_response(server.app_runtime.agent_registry.langfuse.load())
-
-
-@router.put("/langfuse", summary="Update Langfuse observability config")
-async def put_langfuse_config(
-    body: LangfuseConfigBody,
-    _: Any = Depends(require_permission("observability")),
-    server: Any = Depends(get_server),
-) -> LangfuseConfigResponse:
-    cfg = server.app_runtime.agent_registry.save_langfuse(
-        enabled=body.enabled,
-        public_key=body.public_key,
-        host=body.host,
-        secret_key=body.secret_key,
-    )
-    return _to_response(cfg)
-
-
-@router.post("/langfuse/test", summary="Test Langfuse connection")
-async def test_langfuse_connection(
-    body: LangfuseTestBody,
-    _: Any = Depends(require_permission("observability")),
-    server: Any = Depends(get_server),
-) -> dict[str, Any]:
-    return cast(
-        dict[str, Any],
-        await server.app_runtime.agent_registry.langfuse.test_connection(
-            public_key=body.public_key,
-            host=body.host,
-            secret_key=body.secret_key,
-        ),
-    )
-
-
 @router.get("/cls", summary="Get Tencent Cloud CLS observability config")
 async def get_cls_config(
     _: Any = Depends(require_permission("observability")),

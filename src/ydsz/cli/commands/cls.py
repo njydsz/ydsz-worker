@@ -16,7 +16,7 @@ import httpx
 from ydsz.cli.support.ctx import json_output_enabled
 from ydsz.i18n import lookup, normalize_locale, tr
 from ydsz.infra.agents.settings.cls_observability import parse_cls_endpoint
-from ydsz.infra.errors import Ydsz WorkerError
+from ydsz.infra.errors import YdszError
 
 if TYPE_CHECKING:
     from ydsz.infra.agents.manager import AgentManager
@@ -42,7 +42,7 @@ class _ClsGroup(click.Group):
 @click.group("cls", cls=_ClsGroup)
 @click.option(
     "--server-url",
-    envvar="OCTOP_SERVER_URL",
+    envvar="YDSZ_SERVER_URL",
     default="http://127.0.0.1:8088",
     show_default=True,
     help="Ydsz Worker server URL. Pass this option explicitly to configure a running server.",
@@ -64,7 +64,7 @@ def _request(
     client: httpx.Client, method: str, suffix: str = "", body: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     if "Authorization" not in client.headers:
-        token = os.environ.get("OCTOP_ACCESS_TOKEN", "").strip()
+        token = os.environ.get("YDSZ_ACCESS_TOKEN", "").strip()
         if not token:
             if not sys.stdin.isatty():
                 raise click.ClickException(_msg("token_required"))
@@ -214,7 +214,7 @@ def _credentials(
 def _run_cls_action[T](action: Coroutine[Any, Any, T]) -> T:
     try:
         return asyncio.run(action)
-    except Ydsz WorkerError as exc:
+    except YdszError as exc:
         raise click.ClickException(exc.message) from exc
 
 
@@ -326,7 +326,7 @@ def configure(
     if cleaned_endpoint and (endpoint_from_flag or not region_from_flag):
         try:
             parsed_ep = parse_cls_endpoint(cleaned_endpoint)
-        except Ydsz WorkerError as exc:
+        except YdszError as exc:
             raise click.UsageError(str(exc)) from exc
         if (
             parsed_ep.region

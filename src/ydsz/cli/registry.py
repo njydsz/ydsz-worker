@@ -34,5 +34,6 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
     "backup": (".commands.backup", "backup", "Export and restore Ydsz Worker backups."),
     "bridge": (".commands.bridge", "bridge", "Manage remote Ydsz Worker bridge peers."),
     "acp": (".commands.acp", "acp_cmd", "Run Ydsz Worker agent as ACP server (stdio)."),
+    "cls": (".commands.cls", "cls_group", "Configure and test Tencent Cloud CLS tracing."),
     "plugin": (".commands.plugin", "plugin", "Install and manage plugins."),
 }

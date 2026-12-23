@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ydsz.infra.db.pool import DatabasePool
+from ydsz.infra.db.repos.secrets import put_secret
 
 
 class SettingsRepo:
@@ -23,6 +24,19 @@ class SettingsRepo:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
+
+    def set_many(
+        self, values: dict[str, str], *, sealed_secrets: dict[str, bytes] | None = None
+    ) -> None:
+        with self._db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO settings(key, value) VALUES(?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                list(values.items()),
+            )
+            if sealed_secrets:
+                for key, value in sealed_secrets.items():
+                    put_secret(conn, key, value)
 
     def delete(self, key: str) -> None:
         with self._db.transaction() as conn:
