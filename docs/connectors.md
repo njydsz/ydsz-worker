@@ -83,6 +83,7 @@ are updating `catalog.json` in the same change.
 | `tushare` | Tushare | Tushare | professional | api_token | remote |
 | `weknora` | WeKnora | WeKnora | knowledge | custom_fields | gateway |
 | `dify` | Dify | Dify | self_hosted | custom_fields | remote |
+| `open-computer-use` | Ydsz Worker Computer use | Ydsz Worker 电脑操控 | productivity | custom_fields | internal |
 | `ragflow` | ragflow | ragflow | knowledge | custom_fields | gateway |
 | `gitea` | Gitea | Gitea | professional | custom_fields | gateway |
 | `eastmoney-mxds` | Eastmoney Miaoxiang | 东方财富妙想 | professional | api_key | gateway |

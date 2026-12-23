@@ -48,7 +48,16 @@ async def test_sync_seeds_manager_and_retires_old_installer(tmp_path: Path) -> N
 
     synced = await sync_ydsz_builtin_skills(agent.workspace)
 
-    assert synced == ["skill-manager"]
+    assert synced == ["office-documents", "open-computer-use", "skill-manager"]
+    office = await agent.workspace.aread_text("_builtin_skills/office-documents/SKILL.md")
+    assert office is not None and "{{OCTOP_BUILTIN_SKILLS}}" not in office
+    assert await agent.workspace.aexists("_builtin_skills/office-documents/scripts/render.py")
+    computer_use = await agent.workspace.aread_text("_builtin_skills/open-computer-use/SKILL.md")
+    assert computer_use is not None and "name: open-computer-use" in computer_use
+    assert await agent.workspace.aexists(
+        "_builtin_skills/open-computer-use/references/troubleshooting.md"
+    )
+    assert await agent.workspace.aexists("_builtin_skills/open-computer-use/LICENSE")
     assert await agent.workspace.aexists("skills")
     assert await agent.workspace.aread_text("_builtin_skills/install-skill/SKILL.md") is None
     manager = await agent.workspace.aread_text("_builtin_skills/skill-manager/SKILL.md")
@@ -58,7 +67,7 @@ async def test_sync_seeds_manager_and_retires_old_installer(tmp_path: Path) -> N
     assert manager is not None and "name: skill-manager" in manager
     # Rendered workspace path uses forward slashes regardless of platform.
     assert tmp_path.as_posix() in manager.replace("\\", "/")
-    assert "{{YDSZ_WORKSPACE}}" not in manager
+    assert "{{OCTOP_WORKSPACE}}" not in manager
     assert script is not None and "def main()" in script
 
     deployed = tmp_path / "_builtin_skills/skill-manager/scripts/manage_skills.py"
@@ -82,10 +91,10 @@ async def test_sync_uses_system_files_path(tmp_path: Path) -> None:
 
     synced = await sync_ydsz_builtin_skills(agent.workspace)
 
-    assert synced == ["skill-manager"]
+    assert synced == ["office-documents", "open-computer-use", "skill-manager"]
     manager = await agent.workspace.aread_text("_builtin_skills/skill-manager/SKILL.md")
     assert manager is not None
-    assert "{{YDSZ_SKILLS}}" not in manager
+    assert "{{OCTOP_SKILLS}}" not in manager
     assert str(tmp_path / ".ydsz" / "skills") in manager.replace("\\", "/") or (
         tmp_path / ".ydsz" / "skills"
     ).as_posix() in manager.replace("\\", "/")
@@ -256,3 +265,58 @@ print(json.dumps({"installed": slug}))
     args = json.loads(log_path.read_text(encoding="utf-8"))
     assert args[args.index("install") + 1] == "dev-expert"
     assert args[args.index("--namespace") + 1] == "user_741dc82b"
+
+
+def test_office_documents_is_opt_in() -> None:
+    from ydsz.infra.agents.builtin_skills import (
+        effective_skills_disabled,
+        store_skills_disabled,
+    )
+
+    cfg: dict[str, object] = {"skills_disabled": ["weather"]}
+    assert effective_skills_disabled(cfg) == {"weather", "office-documents", "open-computer-use"}
+
+    # Enabling it (the API removes it from the effective set) records the opt-in.
+    store_skills_disabled(cfg, {"weather", "open-computer-use"})
+    assert cfg == {"skills_disabled": ["weather"], "skills_enabled": ["office-documents"]}
+    assert effective_skills_disabled(cfg) == {"weather", "open-computer-use"}
+
+    # Disabling it again clears the opt-in instead of growing skills_disabled.
+    store_skills_disabled(cfg, {"weather", "office-documents", "open-computer-use"})
+    assert cfg == {"skills_disabled": ["weather"]}
+    assert "office-documents" in effective_skills_disabled(cfg)
+
+
+def test_open_computer_use_is_opt_in() -> None:
+    from ydsz.infra.agents.builtin_skills import (
+        effective_skills_disabled,
+        store_skills_disabled,
+    )
+
+    # It drives the real desktop, so a fresh expert never has it on.
+    assert "open-computer-use" in effective_skills_disabled({})
+
+    cfg: dict[str, object] = {}
+    store_skills_disabled(cfg, {"office-documents"})
+    assert cfg == {"skills_disabled": [], "skills_enabled": ["open-computer-use"]}
+    assert "open-computer-use" not in effective_skills_disabled(cfg)
+
+
+def test_render_check_reports_missing_renderer(monkeypatch) -> None:
+    import importlib.util
+
+    from ydsz.infra.agents.builtin_skills import _PACKAGE
+
+    spec = importlib.util.find_spec(_PACKAGE)
+    assert spec is not None and spec.submodule_search_locations
+    script = (
+        Path(next(iter(spec.submodule_search_locations))) / "office-documents/scripts/render.py"
+    )
+    module_spec = importlib.util.spec_from_file_location("office_render", script)
+    assert module_spec is not None and module_spec.loader is not None
+    render = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(render)
+
+    monkeypatch.setattr(render.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(render.sys, "platform", "linux")
+    assert render.check() == 1
