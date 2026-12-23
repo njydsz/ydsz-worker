@@ -282,10 +282,14 @@ step; password verification works without a pool. The modern flow uses
 plus `database_bound` / `database_driver`. `setup_lockdown` middleware
 blocks non-setup routes until the wizard completes.
 
-For unattended installs, use `ydsz-worker init --yes` with
+`ydsz-worker run` never creates the admin account on its own; a fresh
+install must be initialized once. For unattended installs, use
+`ydsz-worker init --yes` with
 `YDSZ_ADMIN_USERNAME` / `YDSZ_ADMIN_PASSWORD` (and
 `YDSZ_REQUIRE_SETUP_PASSWORD=false` if the env-var path is used). This
 runs the same migrations + admin creation without the HTTP wizard.
+Without it, the first boot lands on the setup page (or prints an
+`init --yes` hint when the admin env vars are set).
 
 ## Secrets
 

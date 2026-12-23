@@ -74,6 +74,7 @@ from ydsz.infra.connectors.wps_auth import (
 )
 from ydsz.infra.db.repos.connectors import ConnectorRepo
 from ydsz.infra.errors import ErrorCode, YdszError
+from ydsz.infra.users.groups import RESOURCE_CONNECTOR, GroupAccess
 from ydsz.infra.utils.locale import resolve_request_locale
 from ydsz.infra.utils.ulid import new_ulid
 
@@ -714,7 +715,7 @@ async def get_instance(
         raise YdszError(ErrorCode.CONNECTOR_NOT_FOUND, f"instance {instance_id!r} not found")
     _assert_can_manage_connector(inst, user)
 
-    data = _instance_to_dict(inst)
+    data = _instance_to_dict(inst, access=GroupAccess(server.services.repos))
     config: dict[str, Any] = {}
     if inst.config_json:
         try:
@@ -783,13 +784,21 @@ async def create_instance(
         ) from exc
 
     instance_id = new_ulid()
+    access = GroupAccess(server.services.repos)
+    if body.visibility is not None:
+        access.validate_visibility(body.visibility, body.group_ids)
+    shared = body.shared
+    if body.visibility == "owner":
+        shared = False
+    elif body.visibility in {"all", "groups"}:
+        shared = True
     repo.create(
         instance_id=instance_id,
         user_id=user.id,
         kind=body.kind,
         display_name=display_name,
         mcp_server_name=mcp_server_name(body.kind, instance_id),
-        shared=body.shared,
+        shared=shared,
         config_json=build_instance_config_json(
             kind=body.kind,
             default_open=bool(body.default_open),
@@ -812,7 +821,9 @@ async def create_instance(
         all_users=body.shared,
         mail_instance_id=instance_id if body.kind == "agently-cli" else None,
     )
-    return _instance_to_dict(inst)
+    if body.visibility is not None:
+        access.set_visibility(RESOURCE_CONNECTOR, instance_id, body.visibility, body.group_ids)
+    return _instance_to_dict(inst, access=access)
 
 
 @router.patch("/connector-instances/{instance_id}", summary="Update connector instance")
@@ -878,6 +889,7 @@ async def patch_instance(
         and body.description is None
         and body.credentials is None
         and body.shared is None
+        and body.visibility is None
     ):
         raise YdszError(
             ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
@@ -893,8 +905,9 @@ async def patch_instance(
         ) or _custom_name_exists(svc, inst.user_id, display_name):
             _raise_name_taken(display_name)
         repo.update_metadata(instance_id, display_name=display_name)
-    if body.shared is not None:
-        repo.update_metadata(instance_id, shared=body.shared)
+    if body.shared is not None or body.visibility is not None:
+        shared_val = body.shared if body.shared is not None else (body.visibility != "owner")
+        repo.update_metadata(instance_id, shared=bool(shared_val))
     if body.credentials is not None:
         svc = _connector_service(server)
         merged = _merge_credentials(svc.decrypt(instance_id), body.credentials, kind=inst.kind)
@@ -934,13 +947,21 @@ async def patch_instance(
         )
     inst = repo.get(instance_id)
     assert inst is not None
+    if body.visibility is not None:
+        access = GroupAccess(server.services.repos)
+        access.set_visibility(RESOURCE_CONNECTOR, instance_id, body.visibility, body.group_ids)
+        inst = repo.get(instance_id)
+        assert inst is not None
     _schedule_connector_reload(
         server,
         inst.user_id,
-        all_users=inst.shared or body.shared is True or body.shared is False,
+        all_users=inst.shared
+        or body.shared is True
+        or body.shared is False
+        or body.visibility is not None,
         mail_instance_id=instance_id if inst.kind == "agently-cli" else None,
     )
-    return _instance_to_dict(inst)
+    return _instance_to_dict(inst, access=GroupAccess(server.services.repos))
 
 
 @router.delete("/connector-instances/{instance_id}", status_code=204, summary="Delete connector")
@@ -1007,6 +1028,7 @@ async def delete_instance(
             raise YdszError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, str(exc)) from exc
     elif inst.kind not in ("agently-cli", "dingtalk-cli"):
         repo.delete(instance_id)
+        GroupAccess(server.services.repos).clear(RESOURCE_CONNECTOR, instance_id)
     if cli_creds is not None:
         cleanup_creds_cli_dirs(inst.kind, cli_creds)
     _schedule_connector_reload(

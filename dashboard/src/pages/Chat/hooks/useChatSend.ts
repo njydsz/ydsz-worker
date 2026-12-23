@@ -32,6 +32,7 @@ interface UseChatSendParams {
   reasoningMode: "auto" | "enabled" | "disabled";
   reasoningEffort: string | null;
   conversationMode?: "ask" | "plan" | "craft";
+  sessionMode?: string;
   hitlPolicy?: HitlSessionPolicy;
   defaultModel?: string | null;
   sendMessage: (
@@ -49,6 +50,7 @@ interface UseChatSendParams {
     reasoningEffort?: string | null,
     conversationMode?: "ask" | "plan" | "craft" | null,
     hitlPolicy?: HitlSessionPolicy | null,
+    sessionMode?: string | null,
   ) => void;
   createSession: () => { session: Session; resolvedId: Promise<string> };
   renameSession: (id: string, name: string) => void;
@@ -74,6 +76,7 @@ export type ChatSendOverrides = {
   /** Send as this agent instead of the active one (queued flush). */
   agentId?: string | null;
   conversationMode?: "ask" | "plan" | "craft";
+  sessionMode?: string;
   hitlPolicy?: HitlSessionPolicy;
 };
 
@@ -89,6 +92,7 @@ export function useChatSend({
   reasoningMode,
   reasoningEffort,
   conversationMode = "craft",
+  sessionMode,
   hitlPolicy,
   defaultModel,
   sendMessage,
@@ -174,6 +178,7 @@ export function useChatSend({
           composerContext?.reasoningEffort ?? reasoningEffort,
           mode,
           policy,
+          overrides?.sessionMode ?? sessionMode,
         );
       };
 
@@ -236,6 +241,7 @@ export function useChatSend({
           composerContext?.reasoningEffort ?? reasoningEffort,
           mode,
           policy,
+          overrides?.sessionMode ?? sessionMode,
         );
         navigate(`/chat/${agent}/${tid}`, { replace: true });
       });
@@ -257,6 +263,7 @@ export function useChatSend({
       reasoningMode,
       reasoningEffort,
       conversationMode,
+      sessionMode,
       hitlPolicy,
       defaultModel,
       t,

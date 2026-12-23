@@ -12,6 +12,8 @@ import type { ResolvedModel } from "../../../api/types";
 import { CONNECTORS_CHANGED_EVENT } from "../../Agent/Connectors/customMcpUtils";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useAgent } from "../../../context/AgentContext";
+import { useAcpSessionModes } from "../../../hooks/useAcpSessionModes";
+import { isUnattendedSessionMode } from "../../../api/modules/acp";
 import { activeModelToRef } from "./useChatContextWindow";
 import {
   hasSavedConnectors,
@@ -31,6 +33,7 @@ import {
   isPendingThread,
   syncSessionConversationMode,
   syncSessionHitlPolicy,
+  syncSessionMode,
 } from "./useSessions";
 import { isTeamAgent } from "../../../utils/teamAgent";
 import * as chatStore from "./chatStore";
@@ -53,6 +56,7 @@ export function useChatComposerResources(
   stickyReasoningEffort?: string | null,
   stickyConversationMode?: ConversationMode | null,
   stickyHitlPolicy?: HitlSessionPolicy | null,
+  stickySessionMode?: string | null,
 ) {
   const user = useCurrentUser();
   const currentUserId = user?.id ?? null;
@@ -112,6 +116,39 @@ export function useChatComposerResources(
   const [hitlPolicy, setHitlPolicy] = useState<HitlSessionPolicy>(
     DEFAULT_HITL_SESSION_POLICY,
   );
+  const [sessionMode, setSessionMode] = useState("");
+  const managedRunner =
+    expert?.kind === "managed" &&
+    typeof expert.config?.managed_runner === "string"
+      ? expert.config.managed_runner
+      : "";
+  const sessionModes = useAcpSessionModes(managedRunner);
+  const pinnedSessionMode =
+    typeof expert?.config?.managed_session_mode === "string"
+      ? expert.config.managed_session_mode.trim()
+      : "";
+  const expertYolo =
+    expert?.kind === "managed" &&
+    expert.config?.managed_permission_mode === "yolo";
+  const expertSessionMode =
+    pinnedSessionMode ||
+    (expertYolo
+      ? sessionModes.find((mode) => isUnattendedSessionMode(mode.id))?.id ?? ""
+      : "") ||
+    sessionModes[0]?.id ||
+    "";
+
+  useEffect(() => {
+    if (expert?.kind !== "managed") {
+      setSessionMode("");
+      return;
+    }
+    if (isNewSession) {
+      setSessionMode(expertSessionMode);
+      return;
+    }
+    setSessionMode(stickySessionMode?.trim() || expertSessionMode);
+  }, [expert?.kind, isNewSession, stickySessionMode, activeThreadId, expertSessionMode]);
   const [conversationOverrides, setConversationOverrides] = useState<
     Record<
       string,
@@ -565,6 +602,21 @@ export function useChatComposerResources(
     [activeThreadId, resolvedAgentId],
   );
 
+  const handleSessionModeChange = useCallback(
+    (modeId: string) => {
+      setSessionMode(modeId);
+      if (activeThreadId) {
+        syncSessionMode(activeThreadId, modeId);
+      }
+      if (resolvedAgentId && activeThreadId && !isPendingThread(activeThreadId)) {
+        void ydszThreadsApi.patch(resolvedAgentId, activeThreadId, {
+          session_mode: modeId,
+        });
+      }
+    },
+    [activeThreadId, resolvedAgentId],
+  );
+
   return {
     selectedModel,
     setSelectedModel: handleModelChange,
@@ -575,6 +627,9 @@ export function useChatComposerResources(
     handleConversationModeChange,
     hitlPolicy,
     handleHitlPolicyChange,
+    sessionModes,
+    sessionMode,
+    handleSessionModeChange,
     selectedConnectors,
     selectedKnowledgeBaseIds,
     chatConnectors,

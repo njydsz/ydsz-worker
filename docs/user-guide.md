@@ -157,6 +157,14 @@ docker run -d \
 ydsz-worker run       # 前台启动 API + Web 控制台
 ```
 
+> `run` **不会**仅凭环境变量创建管理员：`YDSZ_ADMIN_USERNAME` / `YDSZ_ADMIN_PASSWORD` 只对 `ydsz-worker init` 生效。全新安装的无人值守初始化请先执行一次：
+>
+> ```bash
+> ydsz-worker init --yes    # 读取 YDSZ_ADMIN_USERNAME / YDSZ_ADMIN_PASSWORD
+> ```
+>
+> 未初始化时直接 `run` 会进入 Web 设置向导；如果同时设置了上述变量，CLI 会在启动日志里提示改用 `init --yes`。
+
 若希望服务在后台常驻，可注册为系统服务：
 
 ```bash

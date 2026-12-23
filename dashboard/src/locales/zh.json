@@ -1838,6 +1838,7 @@
     "reasoningDisabled": "关闭",
     "reasoningEffort": "思考强度",
     "reasoningAlways": "始终推理",
+    "sessionModePicker": "会话模式",
     "conversationMode": {
       "ask": "Ask模式",
       "plan": "Plan模式",

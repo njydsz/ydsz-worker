@@ -7,11 +7,12 @@ import base64
 from dataclasses import asdict
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from ydsz.api.common.content_disposition import content_disposition
+from ydsz.api.common.workspace import coerce_read_content
 from ydsz.api.deps import get_server, require_permission
 from ydsz.infra.agents.experts.skillhub_market import (
     SkillHubMarketError,
@@ -30,6 +31,7 @@ from ydsz.infra.skills.skill_package_store import (
 )
 from ydsz.infra.skills.skill_packages import SkillPackageError, read_skill_directory
 from ydsz.infra.skills.skillhub_market import SkillHubMarketError as SkillHubDownloadError
+from ydsz.infra.users.groups import RESOURCE_SKILL_PACKAGE, GroupAccess
 from ydsz.infra.users.identity import User
 from ydsz.infra.utils.frontmatter import parse_frontmatter
 from ydsz.infra.utils.locale import Locale, resolve_request_locale
@@ -53,6 +55,11 @@ class CreateSkillPackageBody(BaseModel):
     description: str = ""
     icon_name: str = ""
     icon_url: str = ""
+    shared: bool = False
+    visibility: Literal["all", "groups", "owner"] | None = None
+    group_ids: list[str] | None = None
+    copy_policy: Literal["snapshot", "lock", "deny"] = "snapshot"
+    allow_download: bool = True
 
 
 class UpdateSkillPackageBody(BaseModel):
@@ -60,6 +67,9 @@ class UpdateSkillPackageBody(BaseModel):
     description: str | None = None
     icon_name: str | None = None
     icon_url: str | None = None
+    shared: bool | None = None
+    visibility: Literal["all", "groups", "owner"] | None = None
+    group_ids: list[str] | None = None
     copy_policy: Literal["snapshot", "lock", "deny"] | None = Field(
         default=None,
         description="Who may copy this package's skills into a workspace (#770).",
@@ -138,6 +148,63 @@ class HubInstallPackageSkillBody(BaseModel):
     label: LocalizedSkillCopy | None = None
     summary: LocalizedSkillCopy | None = None
     overwrite: bool = False
+
+
+def _package_access(server: YdszServer) -> GroupAccess:
+    assert server.services is not None
+    return GroupAccess(server.services.repos)
+
+
+def _package_owner(user: User, row: SkillPackageRow) -> bool:
+    return str(user.id) == str(row.created_by)
+
+
+def _visible_packages(store: SkillPackageStore, user: User) -> list[SkillPackageRow]:
+    if user.is_admin:
+        return store.repo.list_all()
+    return store.repo.list_visible(user.id)
+
+
+def _assert_group_visible(
+    server: YdszServer,
+    user: User,
+    row: SkillPackageRow,
+    *,
+    locale: str,
+) -> None:
+    """User groups only narrow packages the shared flag already exposes."""
+    if _package_access(server).allows(
+        user_id=user.id,
+        is_admin=user.is_admin,
+        resource_type=RESOURCE_SKILL_PACKAGE,
+        resource_key=row.id,
+        is_owner=_package_owner(user, row),
+    ):
+        return
+    raise YdszError.localized(ErrorCode.SKILL_PACKAGE_NOT_FOUND, locale)
+
+
+def _package_avatars(server: YdszServer) -> Any:
+    assert server.services is not None
+    return server.services.avatars("skill_package")
+
+
+def _package_avatar_api_path(package_id: str) -> str:
+    return f"/api/skill-packages/{package_id}/avatar"
+
+
+def _package_visible_or_404(
+    store: SkillPackageStore,
+    package_id: str,
+    user: User,
+    server: YdszServer,
+    *,
+    locale: str,
+) -> SkillPackageRow:
+    row = _package_or_404(store, package_id, locale=locale)
+    store.assert_can_view(row, user)
+    _assert_group_visible(server, user, row, locale=locale)
+    return row
 
 
 def _store(server: YdszServer) -> SkillPackageStore:
@@ -268,15 +335,25 @@ async def list_skill_packages(
     user: User = Depends(require_permission("skill_packages")),
 ) -> list[dict[str, Any]]:
     store = _store(server)
+    access = _package_access(server)
+    rows = access.filter_rows(
+        _visible_packages(store, user),
+        user_id=user.id,
+        is_admin=user.is_admin,
+        resource_type=RESOURCE_SKILL_PACKAGE,
+        key_of=lambda row: row.id,
+        is_owner=lambda row: _package_owner(user, row),
+    )
     return [
         {
             **_row_public_dict(row),
             **_creator_fields(server, row.created_by),
+            **access.visibility(RESOURCE_SKILL_PACKAGE, row.id, shared=bool(row.shared)),
             "can_write": store.can_mutate(row, user),
             "can_copy": store.can_copy(row, user),
             "can_download": store.can_download(row, user),
         }
-        for row in store.repo.list_all()
+        for row in rows
         if not writable_only or store.can_mutate(row, user)
     ]
 
@@ -330,6 +407,14 @@ async def create_skill_package(
     user: User = Depends(require_permission("skill_packages")),
 ) -> dict[str, Any]:
     store = _store(server)
+    access = _package_access(server)
+    if body.visibility is not None:
+        access.validate_visibility(body.visibility, body.group_ids)
+    shared = body.shared
+    if body.visibility == "owner":
+        shared = False
+    elif body.visibility in {"all", "groups"}:
+        shared = True
     name = _required(body.name, "name")
     try:
         row = store.create(
@@ -338,12 +423,20 @@ async def create_skill_package(
             created_by=str(user.id),
             icon_name=body.icon_name.strip(),
             icon_url=_icon_url(body.icon_url),
+            shared=shared,
+            copy_policy=body.copy_policy,
+            allow_download=body.allow_download,
         )
     except Exception as exc:
         if is_skill_package_name_conflict(exc):
             raise_skill_package_name_taken(name)
         raise
-    return _package_payload_with_creator(server, store, row)
+    if body.visibility is not None:
+        access.set_visibility(RESOURCE_SKILL_PACKAGE, row.id, body.visibility, body.group_ids)
+    return {
+        **_package_payload_with_creator(server, store, row),
+        **access.visibility(RESOURCE_SKILL_PACKAGE, row.id, shared=bool(row.shared)),
+    }
 
 
 @router.post(
@@ -385,6 +478,8 @@ async def get_skill_package(
 ) -> dict[str, Any]:
     store = _store(server)
     row = _package_or_404(store, package_id, locale=resolve_request_locale(request))
+    store.assert_can_view(row, user)
+    _assert_group_visible(server, user, row, locale=resolve_request_locale(request))
     return {
         **_package_payload_with_creator(
             server,
@@ -409,6 +504,14 @@ async def update_skill_package(
     store = _store(server)
     row = _package_or_404(store, package_id, locale=resolve_request_locale(request))
     store.assert_can_mutate(row, user)
+    access = _package_access(server)
+    if body.visibility is not None:
+        access.validate_visibility(body.visibility, body.group_ids)
+    shared = body.shared
+    if body.visibility == "owner":
+        shared = False
+    elif body.visibility in {"all", "groups"}:
+        shared = True
     name = _required(body.name, "name") if body.name is not None else None
     description = body.description.strip() if body.description is not None else None
     icon_name = body.icon_name.strip() if body.icon_name is not None else None
@@ -422,18 +525,24 @@ async def update_skill_package(
             icon_url=icon_url,
             copy_policy=body.copy_policy,
             allow_download=None if body.allow_download is None else int(body.allow_download),
+            shared=shared,
         )
     except Exception as exc:
         if name is not None and is_skill_package_name_conflict(exc):
             raise_skill_package_name_taken(name)
         raise
+    if body.visibility is not None:
+        access.set_visibility(RESOURCE_SKILL_PACKAGE, package_id, body.visibility, body.group_ids)
     updated = _package_or_404(store, package_id, locale=resolve_request_locale(request))
-    return _package_payload_with_creator(
-        server,
-        store,
-        updated,
-        locale=resolve_request_locale(request),
-    )
+    return {
+        **_package_payload_with_creator(
+            server,
+            store,
+            updated,
+            locale=resolve_request_locale(request),
+        ),
+        **access.visibility(RESOURCE_SKILL_PACKAGE, package_id, shared=bool(updated.shared)),
+    }
 
 
 @router.delete(
@@ -449,6 +558,10 @@ async def delete_skill_package(
     row = _package_or_404(store, package_id, locale=resolve_request_locale(request))
     store.assert_can_mutate(row, user)
     store.delete_package(package_id)
+    _package_access(server).clear(RESOURCE_SKILL_PACKAGE, package_id)
+    from ydsz.infra.users.profile_avatar import delete_profile_avatar  # noqa: PLC0415
+
+    delete_profile_avatar(_package_avatars(server), package_id)
     if server.app_runtime is not None:
         await server.app_runtime.agent_registry.strip_skill_package_id(package_id)
 
@@ -461,7 +574,9 @@ async def list_package_skills(
     _user: User = Depends(require_permission("skill_packages")),
 ) -> list[dict[str, Any]]:
     store = _store(server)
-    _package_or_404(store, package_id, locale=resolve_request_locale(request))
+    row = _package_or_404(store, package_id, locale=resolve_request_locale(request))
+    store.assert_can_view(row, _user)
+    _assert_group_visible(server, _user, row, locale=resolve_request_locale(request))
     return store.list_skill_summaries(
         package_id,
         locale=resolve_request_locale(request),
@@ -477,7 +592,9 @@ async def get_package_skill(
     _user: User = Depends(require_permission("skill_packages")),
 ) -> dict[str, Any]:
     store = _store(server)
-    _package_or_404(store, package_id, locale=resolve_request_locale(request))
+    row = _package_or_404(store, package_id, locale=resolve_request_locale(request))
+    store.assert_can_view(row, _user)
+    _assert_group_visible(server, _user, row, locale=resolve_request_locale(request))
     skill = _package_skill_or_404(
         store,
         package_id,
@@ -522,6 +639,8 @@ async def export_skill_package(
 ) -> Response:
     store = _store(server)
     row = _package_or_404(store, package_id, locale=resolve_request_locale(request))
+    store.assert_can_view(row, _user)
+    _assert_group_visible(server, _user, row, locale=resolve_request_locale(request))
     store.assert_can_download(row, _user)
     try:
         packed = await asyncio.to_thread(_read_package_skill_files, store, package_id)
@@ -573,15 +692,27 @@ async def update_package_skill(
     server: YdszServer = Depends(get_server),
     user: User = Depends(require_permission("skill_packages")),
 ) -> dict[str, Any]:
+    """Update a package skill.
+
+    A ``content``-only body (dashboard SKILL.md editor) rewrites just the
+    manifest in place so sibling files and directories are preserved. A
+    ``files`` payload replaces the whole skill directory.
+    """
     store = _store(server)
     row = _package_or_404(store, package_id, locale=resolve_request_locale(request))
     store.assert_can_mutate(row, user)
     _package_skill_or_404(store, package_id, slug)
-    store.write_skill(
-        package_id,
-        slug,
-        _files_from_package_skill_body(content=body.content, files=body.files),
-    )
+    # Truthiness mirrors ``_files_from_package_skill_body`` / workspace skills.
+    if body.files:
+        store.write_skill(
+            package_id,
+            slug,
+            _files_from_package_skill_body(content=body.content, files=body.files),
+        )
+    else:
+        if not body.content:
+            raise YdszError(ErrorCode.SLASH_BAD_ARGS, "content or files is required")
+        store.write_skill_manifest(package_id, slug, body.content)
     if server.app_runtime is not None:
         await server.app_runtime.agent_registry.refresh_agents_for_package(package_id)
     return _package_skill_or_404(store, package_id, slug)
@@ -836,3 +967,137 @@ async def hub_install_package_skill(
         "transport": transport,
         "skill": _package_skill_or_404(store, package_id, skill_name, locale=locale),
     }
+
+
+@router.post(
+    "/{package_id}/avatar",
+    status_code=201,
+    summary="Upload a skill-package portrait",
+)
+async def upload_skill_package_avatar(
+    package_id: str,
+    request: Request,
+    file: UploadFile = File(...),  # noqa: B008
+    server: YdszServer = Depends(get_server),
+    user: User = Depends(require_permission("skill_packages")),
+) -> dict[str, str]:
+    from ydsz.infra.users.profile_avatar import (  # noqa: PLC0415
+        profile_avatar_url,
+        write_profile_avatar,
+    )
+
+    store = _store(server)
+    locale = resolve_request_locale(request)
+    row = _package_or_404(store, package_id, locale=locale)
+    store.assert_can_mutate(row, user)
+    write_profile_avatar(
+        _package_avatars(server),
+        package_id,
+        await file.read(),
+    )
+    icon_url = _package_avatar_api_path(package_id)
+    store.repo.update(package_id, icon_url=icon_url)
+    display = profile_avatar_url(_package_avatars(server), package_id, icon_url) or icon_url
+    return {"icon_url": display}
+
+
+@router.get("/{package_id}/avatar", summary="Read a skill-package portrait")
+async def get_skill_package_avatar(
+    package_id: str,
+    request: Request,
+    server: YdszServer = Depends(get_server),
+    user: User = Depends(require_permission("skill_packages")),
+) -> Response:
+    from ydsz.infra.users.profile_avatar import avatar_response  # noqa: PLC0415
+
+    store = _store(server)
+    locale = resolve_request_locale(request)
+    _package_visible_or_404(store, package_id, user, server, locale=locale)
+    return avatar_response(_package_avatars(server), package_id)
+
+
+@router.delete(
+    "/{package_id}/avatar",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a skill-package portrait",
+)
+async def delete_skill_package_avatar(
+    package_id: str,
+    request: Request,
+    server: YdszServer = Depends(get_server),
+    user: User = Depends(require_permission("skill_packages")),
+) -> None:
+    from ydsz.infra.users.profile_avatar import delete_profile_avatar  # noqa: PLC0415
+
+    store = _store(server)
+    locale = resolve_request_locale(request)
+    row = _package_or_404(store, package_id, locale=locale)
+    store.assert_can_mutate(row, user)
+    delete_profile_avatar(_package_avatars(server), package_id)
+    store.repo.update(package_id, icon_url="")
+
+
+@router.get(
+    "/{package_id}/skills/{slug}/tree",
+    summary="List files under a global package skill path",
+)
+async def list_package_skill_tree(
+    package_id: str,
+    slug: str,
+    request: Request,
+    path: str = Query(default="", description="Path relative to the skill root"),
+    server: YdszServer = Depends(get_server),
+    user: User = Depends(require_permission("skill_packages")),
+) -> list[dict[str, Any]]:
+    store = _store(server)
+    locale = resolve_request_locale(request)
+    _package_visible_or_404(store, package_id, user, server, locale=locale)
+    _package_skill_or_404(store, package_id, slug, locale=locale)
+    return await asyncio.to_thread(store.list_skill_tree, package_id, slug, path)
+
+
+@router.get(
+    "/{package_id}/skills/{slug}/file",
+    summary="Read a UTF-8 text file from a global package skill",
+)
+async def read_package_skill_file(
+    package_id: str,
+    slug: str,
+    path: str,
+    request: Request,
+    server: YdszServer = Depends(get_server),
+    user: User = Depends(require_permission("skill_packages")),
+) -> dict[str, Any]:
+    store = _store(server)
+    locale = resolve_request_locale(request)
+    _package_visible_or_404(store, package_id, user, server, locale=locale)
+    _package_skill_or_404(store, package_id, slug, locale=locale)
+    content = await asyncio.to_thread(store.read_skill_file_text, package_id, slug, path)
+    return {"path": path, "content": coerce_read_content(content)}
+
+
+@router.get(
+    "/{package_id}/skills/{slug}/download",
+    summary="Download a file from a global package skill",
+    response_class=Response,
+    responses={200: {"content": {"application/octet-stream": {}}}},
+)
+async def download_package_skill_file(
+    package_id: str,
+    slug: str,
+    path: str,
+    request: Request,
+    server: YdszServer = Depends(get_server),
+    user: User = Depends(require_permission("skill_packages")),
+) -> Response:
+    store = _store(server)
+    locale = resolve_request_locale(request)
+    _package_visible_or_404(store, package_id, user, server, locale=locale)
+    _package_skill_or_404(store, package_id, slug, locale=locale)
+    payload = await asyncio.to_thread(store.read_skill_file_bytes, package_id, slug, path)
+    fname = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or "download.bin"
+    return Response(
+        content=payload,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": content_disposition(fname)},
+    )

@@ -230,6 +230,60 @@ def test_run_merges_with_existing_config(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert data == {"theme": "dark", "bind_host": "0.0.0.0", "port": 80}
 
 
+def test_run_warns_when_admin_env_set_on_fresh_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Admin env vars feed `init`, not `run`; say so instead of failing silently.
+
+    Without the hint a greenfield install started with YDSZ_ADMIN_PASSWORD
+    looks initialized but has no admin, and nothing on the console explains why.
+    """
+    _patch_home(monkeypatch, tmp_path)
+    monkeypatch.setenv("YDSZ_ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("YDSZ_ADMIN_PASSWORD", "AdminPass1")
+
+    captured: dict[str, object] = {}
+
+    def _fake(**kw: object) -> None:
+        captured.update(kw)
+
+    import ydsz.cli.commands.run as run_cmd
+
+    monkeypatch.setattr(run_cmd, "_run_uvicorn", _fake)
+
+    runner = CliRunner()
+    r = runner.invoke(cli, ["run"])
+    assert r.exit_code == 0, _all_output(r)
+    out = _all_output(r)
+    assert "does not create the admin account" in out
+    assert "ydsz-worker init --yes" in out
+    # The warning must not block booting.
+    assert captured != {}
+
+
+def test_run_stays_quiet_when_admin_env_set_after_init(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The hint is for greenfield installs only; restarts must stay quiet."""
+    _patch_home(monkeypatch, tmp_path)
+    (tmp_path / "ydsz.db").write_bytes(b"SQLite format 3\x00")
+    monkeypatch.setenv("YDSZ_ADMIN_PASSWORD", "AdminPass1")
+
+    captured: dict[str, object] = {}
+
+    def _fake(**kw: object) -> None:
+        captured.update(kw)
+
+    import ydsz.cli.commands.run as run_cmd
+
+    monkeypatch.setattr(run_cmd, "_run_uvicorn", _fake)
+
+    runner = CliRunner()
+    r = runner.invoke(cli, ["run"])
+    assert r.exit_code == 0, _all_output(r)
+    assert "init --yes" not in _all_output(r)
+
+
 def _all_output(result: Any) -> str:
     """stdout + stderr across click versions (8.2+ can separate the streams)."""
     text = result.output or ""

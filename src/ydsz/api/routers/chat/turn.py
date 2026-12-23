@@ -272,6 +272,11 @@ async def prepare_dashboard_turn(
             ErrorCode.SLASH_BAD_ARGS,
             "default_model must reference an enabled model",
         )
+    if model_ref is not None and not server.app_runtime.agent_registry.model_ref_allowed_for_user(
+        user.id,
+        model_ref,
+    ):
+        raise YdszError(ErrorCode.RESOURCE_NOT_ALLOWED, "resource is not visible to this user")
     composer_updates: dict[str, Any] = {}
     if model_ref is not None:
         composer_updates["model_ref"] = model_ref
@@ -334,6 +339,8 @@ def build_dashboard_inbound(
         metadata["reasoning_effort"] = turn.reasoning_effort
     if turn.conversation_mode:
         metadata["conversation_mode"] = turn.conversation_mode
+    if turn.session_mode:
+        metadata["session_mode"] = turn.session_mode
     if turn.hitl_policy is not None:
         metadata["hitl_policy"] = turn.hitl_policy.model_dump()
     if prepared.composer_context:

@@ -73,6 +73,7 @@ export interface YdszThread {
   reasoning_mode?: "auto" | "enabled" | "disabled" | null;
   reasoning_effort?: string | null;
   conversation_mode?: "ask" | "plan" | "craft" | null;
+  session_mode?: string | null;
   pending_plan_path?: string | null;
   hitl_policy?: HitlSessionPolicy | null;
   /** Legacy path list (compat). Prefer ``artifact_refs`` when present. */
@@ -106,6 +107,7 @@ export interface YdszThreadHistory {
   reasoning_mode?: "auto" | "enabled" | "disabled" | null;
   reasoning_effort?: string | null;
   conversation_mode?: "ask" | "plan" | "craft" | null;
+  session_mode?: string | null;
   pending_plan_path?: string | null;
   hitl_policy?: HitlSessionPolicy | null;
   has_more?: boolean;
@@ -141,6 +143,7 @@ export interface YdszThreadPatch {
   reasoning_mode?: "auto" | "enabled" | "disabled" | null;
   reasoning_effort?: string | null;
   conversation_mode?: "ask" | "plan" | "craft" | null;
+  session_mode?: string | null;
   hitl_policy?: HitlSessionPolicy | null;
 }
 
@@ -303,6 +306,7 @@ export const ydszThreadsApi = {
       reasoning_mode?: "auto" | "enabled" | "disabled" | null;
       reasoning_effort?: string | null;
       conversation_mode?: "ask" | "plan" | "craft" | null;
+  session_mode?: string | null;
       pending_plan_path?: string | null;
       hitl_policy?: HitlSessionPolicy | null;
     }>(

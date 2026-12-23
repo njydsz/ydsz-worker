@@ -660,6 +660,25 @@ class AgentManager:
             )
             if spec.persona_mbti:
                 config["persona"] = spec.persona_mbti.upper()
+            kind = spec.kind if spec.kind in {"expert", "team", "managed"} else "expert"
+            if kind == "managed":
+                from ydsz.infra.agents.managed import (  # noqa: PLC0415
+                    apply_managed_backend,
+                    managed_default_workspace,
+                    pin_managed_runtime,
+                    require_managed_fields,
+                )
+
+                apply_managed_backend(config)
+                pin_managed_runtime(config)
+                raw_workspace = config.get("workspace_dir")
+                if spec.user_id is None and (
+                    not isinstance(raw_workspace, str) or not raw_workspace.strip()
+                ):
+                    config["workspace_dir"] = managed_default_workspace(agent_id)
+                runner_raw = config.get("managed_runner")
+                if not isinstance(runner_raw, str) or not runner_raw.strip():
+                    require_managed_fields(config)
             from ydsz.infra.agents.workspace.dir import (  # noqa: PLC0415
                 DEFAULT_SYSTEM_FILES_PATH,
                 seed_workspace_dir_on_create,
@@ -676,7 +695,6 @@ class AgentManager:
                 return getattr(backend_row, "kind", None) if backend_row is not None else None
 
             if spec.user_id is not None:
-                kind = spec.kind if spec.kind in {"expert", "team", "managed"} else "expert"
                 if kind == "expert":
                     assert_agent_quota_available(
                         self._repos.user_policy_repo,
@@ -689,20 +707,32 @@ class AgentManager:
                     spec.user_id,
                     config.get("backend"),
                 )
+                self._assert_named_storage_backends(spec.user_id, config.get("backend"))
                 raise_if_backend_types_disallowed(
                     self._repos.user_policy_repo,
                     spec.user_id,
                     config.get("backend"),
                     named_kind=_named_kind,
                 )
+                self._assert_model_ref(spec.user_id, spec.default_model)
 
             # Create-time: user-assigned workspace_dir wins; otherwise default+encode.
             # After insert, resolve_workspace_dir reads the DB value as source of truth.
             seed_workspace_dir_on_create(config, paths=self._paths, agent_id=agent_id)
+            if kind == "managed":
+                from ydsz.infra.agents.managed import require_managed_fields  # noqa: PLC0415
+
+                require_managed_fields(config)
             # ``system_files_path`` is an internal layout control and must not
             # be user-configurable. New agents always use the default prefix.
             config.pop("system_files_path", None)
             config["system_files_path"] = DEFAULT_SYSTEM_FILES_PATH
+            if kind == "managed":
+                from ydsz.infra.agents.managed import managed_project_root  # noqa: PLC0415
+
+                runner = config.get("managed_runner")
+                if isinstance(runner, str) and runner.strip():
+                    config["system_files_path"] = managed_project_root(runner)
             if spec.is_shared and spec.kind == "team":
                 raise YdszError(
                     ErrorCode.TEAM_NOT_SHAREABLE,
@@ -737,6 +767,12 @@ class AgentManager:
             )
 
             default_icon_url = _pick_default_avatar_url(agent_id)
+            if spec.user_id is not None and package_ids_json:
+                raw_pkg_ids = json.loads(package_ids_json)
+                if isinstance(raw_pkg_ids, list):
+                    self._assert_skill_packages_visible(
+                        spec.user_id, [str(x) for x in raw_pkg_ids]
+                    )
             self._repos.agent_repo.create(
                 agent_id=agent_id,
                 user_id=spec.user_id,
@@ -760,7 +796,7 @@ class AgentManager:
                 ),
                 knowledge_base_ids=knowledge_ids_json,
                 mcp_servers=mcp_servers_json,
-                kind=spec.kind if spec.kind in {"expert", "team", "managed"} else "expert",
+                kind=kind,
             )
             row = self._repos.agent_repo.get(agent_id)
             assert row is not None
@@ -928,6 +964,11 @@ class AgentManager:
                 agent_id, parsed_profile_cfg, pin_workspace_dir=True
             )
             owner_row = self._repos.agent_repo.get(agent_id)
+            if owner_row is not None and getattr(owner_row, "kind", None) == "managed":
+                from ydsz.infra.agents.managed import preserve_managed_config  # noqa: PLC0415
+
+                previous_cfg = parse_config_json(owner_row.config_json) if owner_row is not None else {}
+                preserve_managed_config(parsed_profile_cfg, previous_cfg)
             if owner_row is not None and owner_row.user_id is not None:
                 from ydsz.infra.users.resource_policy import raise_if_backend_outside_user_root
 
@@ -936,10 +977,17 @@ class AgentManager:
                     owner_row.user_id,
                     parsed_profile_cfg.get("backend"),
                 )
+                self._assert_named_storage_backends(
+                    owner_row.user_id, parsed_profile_cfg.get("backend")
+                )
             lifted = extract_profile_from_config(parsed_profile_cfg)
             kwargs["config_json"] = dumps_config(parsed_profile_cfg)
             for key, value in lifted.items():
                 kwargs.setdefault(key, value)
+        if "default_model" in kwargs:
+            model_owner = self._repos.agent_repo.get(agent_id)
+            if model_owner is not None and model_owner.user_id is not None:
+                self._assert_model_ref(model_owner.user_id, kwargs.get("default_model"))
         new_name = kwargs.get("name")
         if isinstance(new_name, str):
             row = self._repos.agent_repo.get(agent_id)
@@ -1051,6 +1099,9 @@ class AgentManager:
         except OSError:
             logger.exception("rmtree failed for %s; agent removed from DB anyway", workspace_dir)
         self._repos.agent_repo.delete(agent_id)
+        from ydsz.infra.users.groups import RESOURCE_EXPERT, GroupAccess  # noqa: PLC0415
+
+        GroupAccess(self._repos).clear(RESOURCE_EXPERT, agent_id)
         if self._proactive_scheduler is not None:
             self._proactive_scheduler.cancel(agent_id)
         self._repos.audit_repo.write(actor=ACTOR_SYSTEM, action="agent.delete", target=agent_id)
@@ -1878,7 +1929,11 @@ class AgentManager:
             )
         protocol = getattr(agent, "protocol", None)
         manual = state.pop("resume_checkpoint", None)
-        if getattr(protocol, "supports_model_resume", False) is not True:
+        from ydsz.infra.agents.managed import is_managed_agent  # noqa: PLC0415
+
+        if getattr(protocol, "supports_model_resume", False) is not True or is_managed_agent(
+            self.get_row(agent_id)
+        ):
             if manual:
                 raise ValueError("This agent does not support model recovery")
             return {}
@@ -2043,6 +2098,83 @@ class AgentManager:
     def _user_is_admin(self, user_id: int) -> bool:
         row = self._repos.user_repo.get(user_id)
         return row is not None and str(getattr(row, "role", "")) == "admin"
+
+    def _assert_model_ref(self, user_id: int, model_ref: str | None) -> None:
+        from ydsz.infra.users.groups import RESOURCE_MODEL, GroupAccess  # noqa: PLC0415
+
+        ref = (_canonicalize_model_ref_for_grants(self._repos, model_ref) or "").strip()
+        if not ref or ref.lower() == "auto" or "/" not in ref:
+            return
+        if user_id <= 0:
+            raise YdszError(
+                ErrorCode.RESOURCE_NOT_ALLOWED,
+                "resource is not visible to this user",
+            )
+        GroupAccess(self._repos).assert_allowed(
+            user_id=user_id,
+            is_admin=self._user_is_admin(user_id),
+            resource_type=RESOURCE_MODEL,
+            resource_key=ref,
+            is_owner=False,
+        )
+
+    def _assert_named_storage_backends(self, user_id: int, backend: Any) -> None:
+        from ydsz.infra.backend.resolver import collect_named_storage_backend_refs  # noqa: PLC0415
+        from ydsz.infra.users.groups import RESOURCE_STORAGE_BACKEND, GroupAccess  # noqa: PLC0415
+
+        refs = collect_named_storage_backend_refs(backend)
+        if not refs:
+            return
+        access = GroupAccess(self._repos)
+        is_admin = self._user_is_admin(user_id)
+        for name in refs:
+            access.assert_allowed(
+                user_id=user_id,
+                is_admin=is_admin,
+                resource_type=RESOURCE_STORAGE_BACKEND,
+                resource_key=str(name),
+                is_owner=False,
+            )
+
+    def _skill_package_shared_with(self, user_id: int, package: Any) -> bool:
+        """Private packages stay with the owner. Groups cannot open them."""
+        if self._user_is_admin(user_id):
+            return True
+        if str(user_id) == str(getattr(package, "created_by", "")):
+            return True
+        return bool(getattr(package, "shared", False))
+
+    def _skill_package_visible(self, user_id: int, package: Any) -> bool:
+        from ydsz.infra.users.groups import RESOURCE_SKILL_PACKAGE, GroupAccess  # noqa: PLC0415
+
+        if not self._skill_package_shared_with(user_id, package):
+            return False
+        return GroupAccess(self._repos).allows(
+            user_id=user_id,
+            is_admin=self._user_is_admin(user_id),
+            resource_type=RESOURCE_SKILL_PACKAGE,
+            resource_key=str(package.id),
+            is_owner=str(user_id) == str(package.created_by),
+        )
+
+    def _assert_skill_packages_visible(self, user_id: int, package_ids: list[str]) -> None:
+        from ydsz.infra.users.groups import RESOURCE_SKILL_PACKAGE, GroupAccess  # noqa: PLC0415
+
+        access = GroupAccess(self._repos)
+        is_admin = self._user_is_admin(user_id)
+        for package_id in package_ids:
+            package = self._repos.skill_package_repo.get(package_id)
+            if package is None:
+                continue
+            if not self._skill_package_shared_with(user_id, package):
+                raise YdszError(ErrorCode.SKILL_PACKAGE_NOT_FOUND, "skill package not found")
+            access.assert_allowed(
+                user_id=user_id,
+                is_admin=is_admin,
+                resource_type=RESOURCE_SKILL_PACKAGE,
+                resource_key=str(package.id),
+                is_owner=str(user_id) == str(package.created_by),
+            )
 
     def model_ref_allowed_for_user(self, user_id: int, ref: str) -> bool:
         """Whether *user_id* may use *ref* under the group model-grant layer."""
@@ -2965,9 +3097,14 @@ class AgentManager:
             repo=self._repos.skill_package_repo,
             root=self._paths.skill_packages_dir,
         )
+        row = self._repos.agent_repo.get(agent_id)
+        owner_id = row.user_id if row is not None else None
         roots: list[str] = []
         for package_id in skill_package_ids_list(self.get_config(agent_id)):
-            if self._repos.skill_package_repo.get(package_id) is None:
+            package = self._repos.skill_package_repo.get(package_id)
+            if package is None:
+                continue
+            if owner_id is not None and not self._skill_package_visible(owner_id, package):
                 continue
             roots.append(str(store.package_skills_dir(package_id).resolve()))
         return roots
@@ -3056,6 +3193,8 @@ class AgentManager:
         if row is None:
             raise YdszError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
         normalized_ids = self.validate_skill_package_ids(package_ids)
+        if row.user_id is not None:
+            self._assert_skill_packages_visible(row.user_id, normalized_ids)
         workspace_dir = self.resolve_workspace_dir(agent_id)
         if normalized_ids and not self._backend_supports_host_skill_packages(
             self._backend_spec_for_row(row),
@@ -3072,6 +3211,10 @@ class AgentManager:
             skill_package_ids=dump_id_list(normalized_ids),
             config_json=dumps_config(cfg),
         )
+        if getattr(row, "kind", None) == "managed":
+            fresh = self._repos.agent_repo.get(agent_id)
+            if fresh is not None:
+                self._link_managed_skill_packages(fresh)
         self.sync_skill_package_dirs(agent_id)
 
     def sync_skill_package_dirs(self, agent_id: str) -> None:
@@ -3092,7 +3235,18 @@ class AgentManager:
         )
         configured = self._normalize_skills_dir_config(cfg.get("skills"))
         package_dirs = self._resolve_skill_package_dirs(agent_id) if supports_packages else []
-        skill_dirs = configured + package_dirs
+        if getattr(row, "kind", None) == "managed":
+            from ydsz.infra.agents.managed import managed_skill_dir  # noqa: PLC0415
+
+            runner = cfg.get("managed_runner")
+            runner_dir = (
+                managed_skill_dir(runner.strip())
+                if isinstance(runner, str) and runner.strip()
+                else ""
+            )
+            skill_dirs = [runner_dir, *package_dirs] if runner_dir else list(package_dirs)
+        else:
+            skill_dirs = configured + package_dirs
         config = getattr(agent, "config", None)
         if config is None:
             config = getattr(agent, "_config", None)
@@ -3105,6 +3259,100 @@ class AgentManager:
             init_graph = getattr(agent, "_init_graph", None)
             if callable(init_graph):
                 init_graph()
+
+    def _link_managed_skill_packages(self, row: AgentRow) -> None:
+        """Point the runner's skills directory at the selected packages."""
+        cfg = self.get_config(row.agent_id)
+        runner = cfg.get("managed_runner")
+        if not isinstance(runner, str) or not runner.strip():
+            return
+        from ydsz.infra.agents.managed import link_managed_skill_packages  # noqa: PLC0415
+
+        link_managed_skill_packages(
+            self.resolve_workspace_dir(row.agent_id),
+            runner.strip(),
+            [Path(item) for item in self._resolve_skill_package_dirs(row.agent_id)],
+        )
+
+    def _managed_harness_config(
+        self,
+        row: AgentRow,
+        *,
+        cfg: dict[str, Any],
+        harness_workspace: Path,
+        backend: Any,
+    ) -> HarnessAgentConfig:
+        """Harness config for an ACP-backed agent.
+
+        Chat, workspace files, skills, and subagents still go through the
+        same surfaces as an expert. Bootstrap and the model tool stack stay
+        off: the connected runner executes the turn. Memory follows this
+        expert's stored config and stays off unless that config enables it.
+        """
+        from ydsz.infra.agents.managed import (  # noqa: PLC0415
+            managed_skill_dir,
+            managed_subagent_dir,
+        )
+        from ydsz.infra.agents.workspace.dir import (  # noqa: PLC0415
+            system_files_path_from_config,
+        )
+
+        acp_user_id = row.user_id
+        if acp_user_id is None:
+            acp_user_id = self._connector_user_override.get(row.agent_id)
+        runners = self._acp_settings.load_runners(acp_user_id) if acp_user_id is not None else {}
+        from ydsz.infra.agents.settings.acp import runtime_acp_config  # noqa: PLC0415
+        from ydsz.infra.utils.locale import resolve_user_locale  # noqa: PLC0415
+
+        acp_config = runtime_acp_config(runners)
+        runner = cfg.get("managed_runner")
+        runner_id = runner.strip() if isinstance(runner, str) else ""
+        memory_settings = _memory_extract_settings(
+            cfg,
+            is_ref_usable=self._providers.is_model_ref_usable,
+            reasoning_for_ref=self._providers.get_model_reasoning_capability,
+            global_defaults=self.get_global_memory_defaults(),
+        )
+        if memory_settings.get("memory_enabled") is not True:
+            memory_settings = {
+                key: False
+                for key in (
+                    "memory_enabled",
+                    "memory_capture_enabled",
+                    "memory_recall_inject_enabled",
+                    "memory_extract_on_session_end",
+                )
+                if key in _HARNESS_AGENT_CONFIG_FIELDS
+            }
+        built = HarnessAgentConfig(
+            name=_memory_namespace(row.agent_id),
+            workspace_dir=harness_workspace,
+            system_files_path=system_files_path_from_config(cfg),
+            language=resolve_user_locale(
+                user_repo=self._repos.user_repo,
+                user_id=row.user_id or 0,
+            ),
+            backend=backend,
+            bootstrap_enabled=False,
+            acp_runners=acp_config.runners,
+            acp_delegate_enabled=False,
+            default_timezone=self._config.default_timezone,
+            **memory_settings,
+        )
+        if runner_id and "managed_runner" in _HARNESS_AGENT_CONFIG_FIELDS:
+            built.managed_runner = runner_id
+            from ydsz.infra.agents.managed import link_managed_skill_packages  # noqa: PLC0415
+
+            package_dirs = self._resolve_skill_package_dirs(row.agent_id)
+            link_managed_skill_packages(
+                harness_workspace,
+                runner_id,
+                [Path(item) for item in package_dirs],
+            )
+            built.skills_dir = [managed_skill_dir(runner_id), *package_dirs]
+            if "subagents_path" in _HARNESS_AGENT_CONFIG_FIELDS:
+                built.subagents_path = managed_subagent_dir(runner_id)
+        return built
 
     def validate_skill_package_ids(self, package_ids: list[str]) -> list[str]:
         """Normalize package ids and ensure each package still exists."""
@@ -3515,7 +3763,11 @@ class AgentManager:
                 cfg, metadata, tags, user_display = self._agent_runtime_bundle(row)
                 # Team hosts already have AGENTS/SOUL/MEMORY from seed_team_template.
                 # Never let harness copy builtin skills just to strip them later.
-                seed_workspace = init_workspace and not is_team_agent(row)
+                seed_workspace = (
+                    init_workspace
+                    and not is_team_agent(row)
+                    and getattr(row, "kind", None) != "managed"
+                )
                 entry = await self._harness_manager.acreate_agent(
                     cfg,
                     agent_id=row.agent_id,
@@ -3581,7 +3833,7 @@ class AgentManager:
             len(tool_set),
             sorted(tool_set)[:8],
         )
-        if not team_host:
+        if not team_host and getattr(row, "kind", None) != "managed":
             ws = agent.workspace
             try:
                 from ydsz.infra.agents.builtin_skills import (  # noqa: PLC0415
@@ -4233,6 +4485,15 @@ class AgentManager:
         backend = self._prepare_e2b_compat_backend(
             self._prepare_cube_backend(raw_backend, row), row
         )
+        if getattr(row, "kind", None) == "managed":
+            # The ACP runner is the agent. Reuse the workspace and runner
+            # binding; do not assemble the expert tool or bootstrap stack.
+            return self._managed_harness_config(
+                row,
+                cfg=cfg,
+                harness_workspace=harness_workspace,
+                backend=backend,
+            )
         ws = self._backend_workspace_for_row(
             row,
             cfg=cfg,

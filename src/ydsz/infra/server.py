@@ -701,7 +701,6 @@ class YdszServer:
 
         if not is_cluster_theme_sync_enabled(self) or self.services is None:
             return
-        services = self.services
 
         async def _loop() -> None:
             while self.services is not None:

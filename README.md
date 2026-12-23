@@ -328,7 +328,9 @@ ydsz-worker provider list
 
 # IM channels
 ydsz-worker channel list
-ydsz-worker channel install
+ydsz-worker channel config       # interactive create / credentials (feishu, dingtalk, telegram, ...)
+ydsz-worker channel bind wecom   # QR bind: qq | wecom | weixin
+ydsz-worker channel feishu-setup # Feishu scan-to-create bot
 
 # Skills (per agent)
 ydsz-worker skills list --agent main

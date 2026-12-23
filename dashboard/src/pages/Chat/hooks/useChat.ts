@@ -759,6 +759,7 @@ async function loadThreadHistory(
     syncSessionArtifacts,
     syncSessionConversationMode,
     syncSessionHitlPolicy,
+    syncSessionMode,
   } = await import("./useSessions");
   const limit = params.limit ?? CHAT_HISTORY_PAGE_SIZE;
   const offset = params.offset ?? 0;
@@ -780,6 +781,7 @@ async function loadThreadHistory(
       history.pending_plan_path,
     );
     syncSessionHitlPolicy(threadId, history.hitl_policy);
+    syncSessionMode(threadId, history.session_mode);
     chatStore.setPendingPlanPath(threadId, history.pending_plan_path);
   }
   const messages = injectPendingHitlMessage(
@@ -903,6 +905,7 @@ export function useChat(
       reasoningEffort?: string | null,
       conversationMode?: "ask" | "plan" | "craft" | null,
       hitlPolicy?: HitlSessionPolicy | null,
+      sessionMode?: string | null,
     ) => {
       const key = storeKey || stableSessionId;
 
@@ -937,6 +940,8 @@ export function useChat(
         reasoningEffort,
         conversationMode,
         hitlPolicy,
+        undefined,
+        sessionMode,
       );
     },
     [stableSessionId],

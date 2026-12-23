@@ -110,6 +110,9 @@ interface ChatInputProps {
     effort: string | null,
   ) => void;
   conversationMode?: "ask" | "plan" | "craft";
+  sessionModes?: import("../../../api/modules/acp").AcpSessionMode[];
+  sessionMode?: string;
+  onSessionModeChange?: (modeId: string) => void;
   onConversationModeChange?: (mode: "ask" | "plan" | "craft") => void;
   hitlPolicy?: HitlSessionPolicy;
   onHitlPolicyChange?: (policy: HitlSessionPolicy) => void;
@@ -172,6 +175,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       reasoningEffort = null,
       onReasoningChange,
       conversationMode = "craft",
+      sessionModes,
+      sessionMode,
+      onSessionModeChange,
       onConversationModeChange,
       hitlPolicy,
       onHitlPolicyChange,
@@ -1016,6 +1022,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onReasoningChange={onReasoningChange}
             conversationMode={conversationMode}
             onConversationModeChange={onConversationModeChange}
+            sessionModes={sessionModes}
+            sessionMode={sessionMode}
+            onSessionModeChange={onSessionModeChange}
             hitlPolicy={hitlPolicy}
             onHitlPolicyChange={onHitlPolicyChange}
             defaultModel={defaultModel}

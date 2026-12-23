@@ -617,6 +617,18 @@ async def copy_skill_package_to_workspace(
             ErrorCode.SKILL_PACKAGE_NOT_FOUND,
             resolve_request_locale(request),
         )
+    from ydsz.infra.users.groups import RESOURCE_SKILL_PACKAGE, GroupAccess  # noqa: PLC0415
+
+    if not GroupAccess(server.services.repos).allows(
+        user_id=user.id,
+        is_admin=bool(getattr(user, "is_admin", False)),
+        resource_type=RESOURCE_SKILL_PACKAGE,
+        resource_key=package_row.id,
+        is_owner=str(user.id) == str(package_row.created_by),
+    ):
+        raise YdszError.localized(
+            ErrorCode.SKILL_PACKAGE_NOT_FOUND, resolve_request_locale(request)
+        )
     store.assert_can_copy(package_row, user)
     try:
         requested_slugs = list(

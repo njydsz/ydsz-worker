@@ -1838,6 +1838,7 @@
     "reasoningDisabled": "Off",
     "reasoningEffort": "Thinking effort",
     "reasoningAlways": "Always reasoning",
+    "sessionModePicker": "Session mode",
     "conversationMode": {
       "ask": "Ask mode",
       "plan": "Plan mode",

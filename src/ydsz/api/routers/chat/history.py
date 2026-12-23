@@ -41,6 +41,24 @@ def _agent_is_busy(server: Any, agent_id: str) -> bool:
     return callable(checker) and checker(agent_id) is True
 
 
+def _session_mode_payload(server: Any, agent_id: str, row: Any) -> str | None:
+    from ydsz.infra.agents.acp.session_modes import resolve_managed_session_mode  # noqa: PLC0415
+
+    registry = getattr(server.app_runtime, "agent_registry", None)
+    getter = getattr(registry, "get_config", None)
+    try:
+        config = getter(agent_id) if callable(getter) else {}
+    except Exception:
+        config = {}
+    if not isinstance(config, dict) or config.get("kind") != "managed":
+        return None
+    mode = resolve_managed_session_mode(
+        stored=getattr(row, "conversation_mode", None),
+        config=config,
+    )
+    return mode or None
+
+
 def _hitl_policy_payload(row: Any) -> dict[str, Any]:
     return parse_hitl_session_policy(getattr(row, "hitl_policy", None)).to_dict()
 
@@ -206,6 +224,7 @@ async def list_threads(
             "reasoning_mode": r.reasoning_mode,
             "reasoning_effort": r.reasoning_effort,
             "conversation_mode": r.conversation_mode or "craft",
+            "session_mode": _session_mode_payload(server, agent_id, r),
             "pending_plan_path": r.pending_plan_path,
             "hitl_policy": _hitl_policy_payload(r),
             "last_turn": r.last_turn,
@@ -475,6 +494,7 @@ async def get_thread_history(
             default_agent_id=agent_id,
         ),
         "conversation_mode": row.conversation_mode or "craft",
+        "session_mode": _session_mode_payload(server, agent_id, row),
         "pending_plan_path": row.pending_plan_path,
         "hitl_policy": _hitl_policy_payload(row),
         "last_turn": row.last_turn,
@@ -606,6 +626,7 @@ async def patch_thread(
         "reasoning_mode",
         "reasoning_effort",
         "conversation_mode",
+        "session_mode",
         "hitl_policy",
     }
     if (
@@ -621,6 +642,7 @@ async def patch_thread(
             "reasoning_mode": row.reasoning_mode,
             "reasoning_effort": row.reasoning_effort,
             "conversation_mode": row.conversation_mode or "craft",
+            "session_mode": _session_mode_payload(server, agent_id, row),
             "pending_plan_path": row.pending_plan_path,
             "hitl_policy": _hitl_policy_payload(row),
         }
@@ -648,7 +670,13 @@ async def patch_thread(
         reasoning_mode = body.reasoning_mode
     if "reasoning_effort" in body.model_fields_set:
         reasoning_effort = (body.reasoning_effort or "").strip().lower() or None
-    if "conversation_mode" in body.model_fields_set:
+    if "session_mode" in body.model_fields_set:
+        from ydsz.infra.agents.acp.session_modes import (  # noqa: PLC0415
+            resolve_managed_session_mode,
+        )
+
+        conversation_mode = resolve_managed_session_mode(explicit=body.session_mode) or None
+    elif "conversation_mode" in body.model_fields_set:
         conversation_mode = body.conversation_mode or "craft"
     if "hitl_policy" in body.model_fields_set:
         policy = parse_hitl_session_policy(
@@ -676,6 +704,7 @@ async def patch_thread(
         "reasoning_mode": updated.reasoning_mode,
         "reasoning_effort": updated.reasoning_effort,
         "conversation_mode": updated.conversation_mode or "craft",
+        "session_mode": _session_mode_payload(server, agent_id, updated),
         "pending_plan_path": updated.pending_plan_path,
         "hitl_policy": _hitl_policy_payload(updated),
     }

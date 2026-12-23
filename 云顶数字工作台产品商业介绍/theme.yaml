@@ -1,0 +1,69 @@
+version: 1
+canvas:
+  width: 1280
+  height: 720
+color:
+  canvas: '#FFFFFF'
+  paper: '#FDF7F4'
+  ink: '#1F2430'
+  muted: '#5B6474'
+  primary: '#E2472E'
+  accent: '#0F6E56'
+font:
+  heading: 'Microsoft YaHei'
+  body: 'Microsoft YaHei'
+  mono: 'Cascadia Mono'
+size:
+  title: 34
+  h2: 24
+  body: 24
+  caption: 16
+  min: 14
+spacing:
+  safe: 64
+  gap: 24
+  grid: 16
+radius:
+  card: 12
+  control: 8
+  pill: 999
+chart:
+  palette: ['#E2472E', '#0F6E56', '#5B6474', '#1F2430']
+  axisLabel: '#5B6474'
+  gridLine: '#E9E0DA'
+textStyles:
+  heading:
+    fontSize: 34
+    fontFamily: '$font.heading'
+    color: '$color.ink'
+    fontWeight: bold
+  eyebrow:
+    fontSize: 20
+    fontFamily: '$font.body'
+    color: '$color.primary'
+    fontWeight: 500
+  cardtitle:
+    fontSize: 24
+    fontFamily: '$font.body'
+    color: '$color.ink'
+    fontWeight: 600
+  body:
+    fontSize: 24
+    fontFamily: '$font.body'
+    color: '$color.ink'
+    lineHeight: 1.6
+  caption:
+    fontSize: 16
+    fontFamily: '$font.body'
+    color: '$color.muted'
+    lineHeight: 1.5
+  metric:
+    fontSize: 44
+    fontFamily: '$font.body'
+    color: '$color.primary'
+    fontWeight: 700
+  sectionnum:
+    fontSize: 120
+    fontFamily: '$font.heading'
+    color: '$color.primary'
+    fontWeight: 700

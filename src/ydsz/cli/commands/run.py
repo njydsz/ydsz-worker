@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import click
 
 from ydsz.cli.support.errors import fail_ydsz
@@ -106,6 +108,36 @@ def resolve_bind(host: str | None, port: int | None) -> tuple[str | None, int | 
     return resolved_host, resolved_port
 
 
+def _warn_admin_env_without_init() -> None:
+    """Tell users that ``run`` alone never creates the first admin.
+
+    ``YDSZ_ADMIN_USERNAME`` / ``YDSZ_ADMIN_PASSWORD`` only feed
+    ``ydsz-worker init``.  Setting them before a fresh install and then
+    running ``run`` leaves a greenfield instance with no admin and no
+    wizard hint on the console, which reads as "the env vars did
+    nothing".  Print one actionable line instead.  The check is limited
+    to a missing DB so normal restarts stay quiet.
+    """
+    if not os.environ.get("YDSZ_ADMIN_PASSWORD") and not os.environ.get(
+        "YDSZ_ADMIN_USERNAME"
+    ):
+        return
+    db_path = PathLayout.from_env().db
+    try:
+        initialized = db_path.is_file()
+    except OSError:
+        return
+    if initialized:
+        return
+    click.echo(
+        "note: YDSZ_ADMIN_PASSWORD/YDSZ_ADMIN_USERNAME are set, but `run` does not "
+        "create the admin account.\n"
+        "      For an unattended first boot run once: "
+        "ydsz-worker init --yes --admin-username <name> --admin-password <password>",
+        err=True,
+    )
+
+
 def _save_configfile_overrides(host: str | None, port: int | None) -> None:
     """Persist resolved host/port to config.json (read-merge-write, atomic).
 
@@ -175,6 +207,7 @@ def run(
     that override is persisted to ``config.json`` immediately before uvicorn
     starts.
     """
+    _warn_admin_env_without_init()
     cli_host, cli_port = host, port
     try:
         host, port = resolve_bind(host, port)

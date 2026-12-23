@@ -51,6 +51,11 @@ import {
   ConversationModeMenu,
   conversationModeIcon,
 } from "./ConversationModePicker";
+import { SessionModeMenu, sessionModeIcon } from "./SessionModeMenu";
+import {
+  acpSessionModeText,
+  type AcpSessionMode,
+} from "../../../api/modules/acp";
 import HitlPolicyPicker from "./HitlPolicyPicker";
 import SlashCommandMenu from "./SlashCommandMenu";
 import type { SlashMenuGroup } from "../../../utils/slashCategories";
@@ -158,6 +163,9 @@ interface ChatInputActionsRowProps {
     effort: string | null,
   ) => void;
   conversationMode?: "ask" | "plan" | "craft";
+  sessionModes?: AcpSessionMode[];
+  sessionMode?: string;
+  onSessionModeChange?: (modeId: string) => void;
   onConversationModeChange?: (mode: "ask" | "plan" | "craft") => void;
   hitlPolicy?: HitlSessionPolicy;
   onHitlPolicyChange?: (policy: HitlSessionPolicy) => void;
@@ -221,6 +229,9 @@ export default function ChatInputActionsRow({
   reasoningEffort = null,
   onReasoningChange,
   conversationMode = "craft",
+  sessionModes,
+  sessionMode = "",
+  onSessionModeChange,
   onConversationModeChange,
   hitlPolicy,
   onHitlPolicyChange,
@@ -247,7 +258,7 @@ export default function ChatInputActionsRow({
   onCancel,
   onSubmit,
 }: ChatInputActionsRowProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const remoteManaged = Boolean(agentId?.startsWith("bridge:"));
   const skillDisplayName = useSkillDisplayName();
@@ -377,7 +388,13 @@ export default function ChatInputActionsRow({
     [availableSkills, skillDisplayName],
   );
   const activeSkillSlugs = parseSkillSlugsInText(text, skillTokenRefs);
-  const showModePicker = Boolean(onConversationModeChange);
+  const showManagedModes =
+    (sessionModes?.length ?? 0) > 0 && Boolean(onSessionModeChange);
+  const showModePicker =
+    showManagedModes || Boolean(onConversationModeChange);
+  const activeSessionMode = sessionModes?.find(
+    (mode) => mode.id === sessionMode,
+  );
   const showOverflowMenu =
     showModePicker ||
     showModelPicker ||
@@ -727,7 +744,9 @@ export default function ChatInputActionsRow({
     </div>
   );
 
-  const ModeIcon = conversationModeIcon(conversationMode);
+  const ModeIcon = showManagedModes
+    ? sessionModeIcon(sessionMode)
+    : conversationModeIcon(conversationMode);
 
   const renderPlusMenu = () => (
     <div className={styles.mobileOverflowMenu}>
@@ -741,11 +760,15 @@ export default function ChatInputActionsRow({
         >
           <span className={styles.mobileOverflowItemMain}>
             <ModeIcon size={16} />
-            <span>{t("chat.conversationMode.picker")}</span>
+            <span>{showManagedModes ? t("chat.sessionModePicker", "Session mode") : t("chat.conversationMode.picker")}</span>
           </span>
           <span className={styles.mobileOverflowItemMeta}>
             <span className={styles.mobileOverflowItemMetaLabel}>
-              {t(`chat.conversationMode.${conversationMode}`)}
+              {showManagedModes
+                ? activeSessionMode
+                  ? acpSessionModeText(activeSessionMode, i18n.language, "name")
+                  : sessionMode
+                : t(`chat.conversationMode.${conversationMode}`)}
             </span>
             <ChevronRight size={16} />
           </span>
@@ -875,6 +898,19 @@ export default function ChatInputActionsRow({
   const renderCompactPickerContent = () => {
     switch (compactPicker) {
       case "mode":
+        if (showManagedModes) {
+          return (
+            <SessionModeMenu
+              modes={sessionModes ?? []}
+              modeId={sessionMode}
+              language={i18n.language}
+              onChange={(modeId) => {
+                onSessionModeChange?.(modeId);
+                closePlusMenu();
+              }}
+            />
+          );
+        }
         return (
           <ConversationModeMenu
             conversationMode={conversationMode}
