@@ -58,12 +58,9 @@ _STATE_NAMES = {
 }
 
 # sc qc START_TYPE codes: 0 boot, 1 system, 2 auto, 3 demand, 4 disabled.
-_BOOT_START = 0
-_SYSTEM_START = 1
 _AUTO_START = 2
 _DEMAND_START = 3
 _DISABLED = 4
-_ENABLED_START_TYPES = {_BOOT_START, _SYSTEM_START, _AUTO_START}
 
 # Field labels are English on most systems but localise on some (zh-CN
 # prints ``状态``); the numeric code is stable everywhere.
@@ -358,10 +355,13 @@ if sys.platform == "win32":
             )
             state.thread = thread
             thread.start()
-            if not state.ready.wait(_READY_TIMEOUT_SECONDS):
-                logger.error(
-                    "ydsz server did not become ready within %.0fs", _READY_TIMEOUT_SECONDS
-                )
+            if not state.ready.wait(_READY_TIMEOUT_SECONDS) or (
+                not thread.is_alive() and state.exit_code != 0
+            ):
+                logger.error("ydsz server failed to start; reporting stopped")
+                state.status.dwWin32ExitCode = state.exit_code or 1
+                _report(state, SERVICE_STOPPED)
+                return
             _report(state, SERVICE_RUNNING)
 
         def control_handler(control: int, _event_type: int, _data: object, _ctx: object) -> int:
@@ -420,7 +420,11 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--home", type=Path, default=None)
     args = parser.parse_args(argv)
     if args.command == "run":
-        return run_host(host=args.host, port=args.port, home=args.home)
+        try:
+            return run_host(host=args.host, port=args.port, home=args.home)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     return 2
 
 

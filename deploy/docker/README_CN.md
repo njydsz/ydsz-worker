@@ -37,12 +37,12 @@ Compose 将多 agent 服务的文件描述符限制设为 65535。服务启动�
 ```bash
 bash deploy/docker/docker_build.sh
 docker run -d \
-  --name ydsz \
+  --name ydsz-worker \
   --ulimit nofile=65535:65535 \
   -p 8088:8088 \
   -v ydsz-data:/data/.ydsz-worker \
   -e HOME=/data \
-  ydsz:latest
+  ydsz-worker:latest
 ```
 
 已发布标签：`ghcr.io/tencentcloud/ydsz-worker:<version>` 和 `:latest` 是精简版。`:<version>-full` 和 `:full` 才带桌面、OCR 和本地向量。本地构建默认是完整版，精简版要加 `--build-arg YDSZ_IMAGE_VARIANT=lite`。`docker-compose.cn.yml` 和 `docker-compose.cluster.yml` 拉取的 `:latest` 是精简版。知识库要用本地 ONNX 向量或本地 OCR，请使用 `:<version>-full`（见[知识库依赖](#知识库依赖)）。

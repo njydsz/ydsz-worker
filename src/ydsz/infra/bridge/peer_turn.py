@@ -10,6 +10,7 @@ USER_TURN_WS_KEYS = frozenset(
     {
         "text",
         "session_key",
+        "session_mode",
         "thread_id",
         "model",
         "default_model",

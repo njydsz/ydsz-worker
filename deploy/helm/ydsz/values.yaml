@@ -10,7 +10,7 @@
 replicaCount: 2
 
 image:
-  repository: ghcr.io/tencentcloud/ydsz
+  repository: ghcr.io/tencentcloud/ydsz-worker
   # Empty uses Chart.appVersion. Set a published release tag. The lite image
   # has no virtual desktop, local embeddings, or OCR; those need a "-full" tag.
   tag: ""

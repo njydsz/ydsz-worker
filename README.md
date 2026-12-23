@@ -19,6 +19,7 @@
 - [项目简介](#project-intro)
 - [技术栈与本地子包](#tech-stack)
 - [核心能力](#capabilities)
+- [界面预览](#ui-gallery)
 - [快速开始](#quick-start)
 - [Docker 与 Kubernetes 部署](#deployment)
 - [桌面客户端](#desktop-client)
@@ -145,7 +146,7 @@
   - `POST /api/knowledge-bases/{kb_id}/graph/build`
   - `GET /api/knowledge-bases/{kb_id}/graph/entity`
 - 开启图谱能力（`graph_enabled`）还需配置 `graph_provider_id` 和 `graph_model`；图存储支持 PostgreSQL 图后端。
-- 使用 PostgreSQL 向量/图谱能力时，`vector` 扩展属于**实例运维初始化职责**（可参考 `docker/postgres/init-vector.sql` 执行 `CREATE EXTENSION IF NOT EXISTS vector`），应用迁移不会自动在业务库上创建该扩展。
+- 使用 PostgreSQL 向量/图谱能力时，`vector` 扩展属于**实例运维初始化职责**（可参考 `deploy/docker/postgres/init-vector.sql` 执行 `CREATE EXTENSION IF NOT EXISTS vector`），应用迁移不会自动在业务库上创建该扩展。
 
 ### 7. 连接器、MCP 与技能生态
 
@@ -213,6 +214,65 @@ ACP 协议传输为 **stdio JSON-RPC**（平台不提供 HTTP ACP 协议服务�
 - **远程备份**：代码实际实现（`_IMPLEMENTED_REMOTE_KINDS`）的目标为 **WebDAV、腾讯云 COS、AWS S3** 三类。启用 `remote_enabled` 时必须配置有效的整数 `remote_backend_id` 指向已配置的存储后端。`dropbox` 虽出现在注册表工厂中，但未列入已实现集合（调用会报 `not implemented yet`），**请勿将 Dropbox 视为可用远程备份目标**。
 - **用量分析**：`/token-usage` 页面提供总览、趋势、日历热力图、用量台账、会话与工具延迟、上下文健康度等统计。
 - **外部可观测**：支持 Langfuse 追踪（管理员在仪表盘设置中开关，或设置 SDK 级开关 `LANGFUSE_TRACING_ENABLED=false` 关闭）和腾讯云 CLS 日志追踪（`ydsz-worker cls` 命令组）。
+
+<a id="ui-gallery"></a>
+
+## 界面预览
+
+以下截图取自本地真实运行的实例（非设计稿拼图），展示了真实的专家与专家团队、技能包、内置连接器目录、模型配置与知识库向量模型设置：
+
+<table>
+  <tr>
+    <td width="50%">
+      <b>对话工作台</b>（<code>/chat</code>）<br/>
+      真实会话中的深度思考折叠、Markdown 排版、Token 用量统计与专家/团队快捷切换。<br/><br/>
+      <img src="docs/assets/screenshots/chat.png" alt="对话工作台界面" width="100%" />
+    </td>
+    <td width="50%">
+      <b>专家团管理</b>（<code>/experts</code>）<br/>
+      专家卡片视图、运行状态开关、专属头像与描述，支持从内置模板一键新建。<br/><br/>
+      <img src="docs/assets/screenshots/experts.png" alt="专家团管理界面" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <b>专家团队（Beta）</b>（<code>/experts</code> → 我的团队）<br/>
+      主持人 + 多成员专家团队卡片，展示团队内成员头像组合与一键对话入口。<br/><br/>
+      <img src="docs/assets/screenshots/teams.png" alt="专家团队列表界面" width="100%" />
+    </td>
+    <td width="50%">
+      <b>团队会话与成员指令路由</b><br/>
+      进入团队会话后，按成员专家提供的快速开始指令（如 @PRD撰写专家）一键发起协同任务。<br/><br/>
+      <img src="docs/assets/screenshots/team-chat.png" alt="团队会话快捷指令界面" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <b>技能包管理</b>（<code>/skill-packages</code>）<br/>
+      左侧管理多个技能包及其技能数量，右侧按包浏览具体技能卡片，支持导入导出与包市场。<br/><br/>
+      <img src="docs/assets/screenshots/skill-packages.png" alt="技能包管理界面" width="100%" />
+    </td>
+    <td width="50%">
+      <b>内置连接器目录</b>（<code>/connectors</code>）<br/>
+      53 种内置连接器以分类图标卡片呈现，覆盖办公协作、资讯阅读、邮箱、出行与专业工具。<br/><br/>
+      <img src="docs/assets/screenshots/connectors.png" alt="内置连接器目录界面" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <b>模型配置</b>（<code>/admin/models</code>）<br/>
+      可用模型池展示推理/多模态/上下文长度标签，下方按预置提供商快速添加云端或本地模型。<br/><br/>
+      <img src="docs/assets/screenshots/models.png" alt="模型配置界面" width="100%" />
+    </td>
+    <td width="50%">
+      <b>知识库与向量模型设置</b>（<code>/knowledge-bases</code>）<br/>
+      抽屉式配置本地 ONNX 或在线 Embedding 向量模型、运行时依赖自动安装提示与图片/扫描件 OCR。<br/><br/>
+      <img src="docs/assets/screenshots/knowledge-base-settings.png" alt="知识库向量模型设置界面" width="100%" />
+    </td>
+  </tr>
+</table>
+
+> 说明：知识库页面在未满足向量模型运行依赖（如未安装本地 ONNX 运行时组件）时显示启用引导页；上图打开的是右上角“知识库设置”抽屉，展示已下载本地模型与 OCR 的真实配置状态。
 
 <a id="quick-start"></a>
 
@@ -342,15 +402,17 @@ ydsz-worker update --yes        # 通过 PyPI 下载并安装新版本（--allow
 
 ## Docker 与 Kubernetes 部署
 
-仓库内并存两套 Docker 资产，**容器内数据目录和镜像命名不同，切勿混用挂载路径**：
-
-### 1. 主 `docker/` 目录（本项目标准部署，推荐）
+容器资产统一收敛在 **`deploy/docker/`**（旧 `docker/` 目录已移除）；数据卷固定为 **`/data/.ydsz-worker`**，镜像统一为 **`ydsz-worker`**（`ydsz-worker:latest`），宿主机默认挂载 `${YDSZ_DATA:-~/.ydsz-worker}`。
 
 | Compose 文件 | 用途 | 镜像 |
 |--------------|------|------|
-| `deploy/docker/docker-compose.yml` | 从本地源码构建并启动 | 本地构建 `ydsz-worker:latest` |
-| `deploy/docker/docker-compose.cn.yml` | 不本地构建，直接拉取镜像 | `ghcr.io/njydsz/ydsz-worker:latest` |
-| `deploy/docker/docker-compose.postgres.yml` | 仅启动 PostgreSQL（供外部或联调使用） | 见该 compose 文件定义 |
+| `deploy/docker/docker-compose.yml` | 从本地源码构建并启动（含 `shm_size: 1gb`，完整镜像虚拟桌面需要） | 本地构建 `ydsz-worker:latest` |
+| `deploy/docker/docker-compose.cn.yml` | 不本地构建，直接拉取国内镜像 | `ghcr.nju.edu.cn/tencentcloud/ydsz-worker:latest` |
+| `deploy/docker/docker-compose.mobile.yml` | 远程真机（Android/Redroid）独立编排 | 本地构建 `ydsz-worker:latest` |
+| `deploy/docker/docker-compose.postgres.yml` | 仅启动 PostgreSQL（供外部或联调使用） | `pgvector/pgvector:pg16` |
+| `deploy/docker/docker-compose.cluster.yml` | 实验性：一库两副本 + 独立数据目录 | `ghcr.io/tencentcloud/ydsz-worker:latest` |
+
+镜像区分 `full`（虚拟桌面、本地向量、OCR）与 `lite`（仅运行所需 + browser extra）两种变体，详见 [deploy/docker/README.md](deploy/docker/README.md)。
 
 ```bash
 # 方式 A：本地源码构建启动
@@ -364,7 +426,7 @@ YDSZ_PORT=9090 YDSZ_DEFAULT_PASSWORD='<强密码>' \
   docker compose -f deploy/docker/docker-compose.cn.yml up -d
 
 # 手动 docker run（注意卷路径是 /data/.ydsz-worker）
-bash docker/docker_build.sh
+bash deploy/docker/docker_build.sh
 docker run -d --name ydsz-worker -p 8088:8088 \
   -e HOME=/data -e YDSZ_BIND_HOST=0.0.0.0 -e YDSZ_PORT=8088 \
   -e YDSZ_DEFAULT_PASSWORD='<强密码>' \
@@ -372,23 +434,15 @@ docker run -d --name ydsz-worker -p 8088:8088 \
   ydsz-worker:latest
 ```
 
-关键路径与规则（以 `deploy/docker/docker-compose.yml` 和 `docker/docker-entrypoint.sh` 实测内容为准）：
+关键路径与规则（以 `deploy/docker/docker-compose.yml` 和 `deploy/docker/docker-entrypoint.sh` 实测内容为准）：
 
 - 容器内 `HOME=/data`，运行时数据目录为 **`/data/.ydsz-worker`**；Compose 默认挂载 `${YDSZ_DATA:-~/.ydsz-worker}` 到该目录（Compose 对字面 `~` 的展开依环境而异，生产建议显式设置 `YDSZ_DATA=/绝对路径`）。
 - **首次管理员引导**：
   - 设置了合法的 `YDSZ_DEFAULT_PASSWORD`（至少 8 位、含字母和数字、非弱密码）且数据库尚未初始化时，entrypoint 调用 `ydsz-worker init` 创建管理员（用户名默认取 `YDSZ_ADMIN_USERNAME=admin`），凭据写入 `/data/.ydsz-worker/credential.txt`，请登录后立即修改密码。
   - 未设置或密码未通过策略时，不自动创建管理员，转为启动 Web 设置向导，向导解锁口令写入 `/data/.ydsz-worker/ydsz-login.txt`。
-- **环境变量插值陷阱**：`docker/.env` 或根目录 `.env` 中的键只用于 Compose 文件变量插值；只有列在 `environment:` 下的变量才会传入容器（当前文件已传入 `YDSZ_*` 数据库项、`OPENAI_API_KEY`、`DASHSCOPE_API_KEY`、`LANGFUSE_*` 等）。自定义额外变量请加到 compose 的 `environment:` 或写入挂载数据目录中的 `env` 文件。变量完整模板见 [.env.example](.env.example)。
+- **环境变量插值陷阱**：`deploy/docker/.env` 或根目录 `.env` 中的键只用于 Compose 文件变量插值；只有列在 `environment:` 下的变量才会传入容器（当前文件已传入 `YDSZ_*` 数据库项、`OPENAI_API_KEY`、`DASHSCOPE_API_KEY`、`LANGFUSE_*` 等）。自定义额外变量请加到 compose 的 `environment:` 或写入挂载数据目录中的 `env` 文件。变量完整模板见 [.env.example](.env.example)。
 
-### 2. `deploy/docker/` 目录（上游发行版布局）
-
-`deploy/deploy/docker/docker-compose.yml` 面向 `ydsz:latest` 镜像，默认 `shm_size: "1gb"` 以满足完整镜像内 Xvnc 虚拟桌面需求：
-
-- 容器内数据目录为 **`/data/.ydsz`**（不是 `/data/.ydsz-worker`）；宿主机默认挂载 `${YDSZ_DATA:-${HOME:-/root}/.ydsz}`，因此向导口令和凭据路径变为 `/data/.ydsz/ydsz-login.txt` 与 `/data/.ydsz/credential.txt`。
-- 提供 `docker-compose.cn.yml`、仅数据库的 compose 文件以及**实验性**的 `docker-compose.cluster.yml`；镜像区分 `lite`（无虚拟桌面、本地向量与 OCR）与 `full` 变体。
-- 使用前请阅读 [deploy/docker/README.md](deploy/docker/README.md) 并核对具体 compose 文件中的 `image`、`volumes` 与 `environment`。
-
-### 3. Helm / Kubernetes（`deploy/helm/ydsz`）
+### Helm / Kubernetes（`deploy/helm/ydsz`）
 
 Chart 名为 `ydsz`（`Chart.yaml` 版本 `0.1.0`，`appVersion` 为 `0.3.261223`）。当前默认行为：
 
@@ -621,7 +675,18 @@ ydsz-worker chats repl                      # 进入命令行交互对话
 
 `src/ydsz/launch.py` 是唯一同时导入 `infra/server.py` 与 `api/app.py` 的组合根：启动 `YdszServer`，调用 `build_app(server)` 构建 FastAPI 应用，再由 uvicorn 提供服务（支持 TLS 双监听、ACME HTTP 伴随服务、`workers` 与 `reload`）。详细设计见 [docs/architecture.md](docs/architecture.md)。
 
-```
+![Ydsz Worker 系统总体架构](docs/assets/architecture-overview.png)
+
+### 统一消息链路
+
+Web 控制台、IM 渠道、Cron 定时任务与 ACP 委派共用同一套会话路由与 Agent 执行内核，不依赖外部消息队列：
+
+![Ydsz Worker 统一消息链路与运行时数据流](docs/assets/message-flow.png)
+
+<details>
+<summary>展开查看纯文本进程与消息链路简图</summary>
+
+```text
 ydsz-worker run
   └── launch.py（组合根）
         ├── YdszServer.start()                         # 领域服务装配与生命周期
@@ -643,6 +708,8 @@ ydsz-worker run
     -> HarnessAgent / LangGraph（模型推理、工具调用、MCP、HITL 审批）
     -> 历史版本投影（infra/history/projection.py）与 SSE/WS/IM 回复流
 ```
+
+</details>
 
 **架构要点**：
 

@@ -37,12 +37,12 @@ Compose sets the open-file limit to 65535 for multi-agent workloads. Server star
 ```bash
 bash deploy/docker/docker_build.sh
 docker run -d \
-  --name ydsz \
+  --name ydsz-worker \
   --ulimit nofile=65535:65535 \
   -p 8088:8088 \
   -v ydsz-data:/data/.ydsz-worker \
   -e HOME=/data \
-  ydsz:latest
+  ydsz-worker:latest
 ```
 
 Published tags: `ghcr.io/tencentcloud/ydsz-worker:<version>` and `:latest` are the lite image. `:<version>-full` and `:full` add desktop, OCR, and local embedding. A local build is full unless you pass `--build-arg YDSZ_IMAGE_VARIANT=lite`. `docker-compose.cn.yml` and `docker-compose.cluster.yml` pull `:latest`, the lite image. To use local ONNX embeddings or local OCR in the knowledge base, use `:<version>-full` (see [Knowledge-base dependencies](#knowledge-base-dependencies)).

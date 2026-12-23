@@ -8,13 +8,16 @@
 
 ### 新增
 - **聊天会话模式**：会话模式菜单（`SessionModeMenu`）与 ACP 会话模式路由，支持在会话内切换模式并同步到 ACP 宿主。
-- **Windows 服务**：`ydsz-worker service install|uninstall|status` 与 `infra/setup/win_service.py`，`launch` 增加服务停机 Hook，支持作为 Windows 服务常驻运行。
+- **Windows 服务**：`ydsz-worker service start|stop|restart|status` 支持 Windows SCM（`sc.exe` 驱动 + `infra/setup/win_service.py` 服务宿主，不依赖 pywin32），`launch.run_foreground` 新增 `shutdown_event` 停机信号。
 - **电脑操控守卫**：活动检测、总开关与共享资产防护（测试补齐）。
 - **`infra/utils/secret_fields.py`**：密钥字段识别与脱敏工具；PostgreSQL 知识图谱与沙箱后端加固。
 - **记忆可视化回顾**：记忆页 visual review 配色与标题样式；Webauthn 设置页样式刷新。
 - **产品商业介绍**：`云顶数字工作台产品商业介绍/`（叙事、设计规范与 42 页 deck）。
 
 ### 变更
+- 容器资产收敛：移除旧 `docker/` 目录，统一到 `deploy/docker/`；数据卷固定 `/data/.ydsz-worker`、宿主机 `~/.ydsz-worker`，镜像与容器名统一 `ydsz-worker`（Compose / Helm / README / `.env.example` / tests 同步）。
+- CLI 文档修正：`README` 中无效的 `ydsz-worker channel install` 替换为 `channel config` / `channel bind qq|wecom|weixin` / `channel feishu-setup`。
+- 首次启动引导：`ydsz-worker run` 不再被误解为可用 `YDSZ_ADMIN_PASSWORD` 自动建号；未初始化且设置了 `YDSZ_ADMIN_*` 时打印 `init --yes` 提示，`docs/configuration.md` / `user-guide.md` 同步口径。
 - 文档同步：PRD 升版 v0.5.261223；`README` 徽章 / `release-version-matrix.md` / Helm `appVersion` / 官网 Changelog 随代码刷新。
 
 ## [0.4.261223] - 2026-12-23
