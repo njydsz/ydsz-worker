@@ -22,6 +22,35 @@ interface VersionEntry {
 
 const VERSIONS: VersionEntry[] = [
   {
+    version: '0.4.261223',
+    codename: '电脑操控与部署',
+    date: '2026-12-23',
+    summary: '电脑操控与宿主控制面、Tailscale 组网、远程备份、桌面端流 API、deploy/ Docker + Helm 部署包、office-documents 技能。',
+    groups: [
+      {
+        labelKey: 'cl.new',
+        icon: '✨',
+        color: 'yuanbao',
+        items: [
+          { text: '电脑操控（Computer Use）：agent 工具链、状态/安装/权限/目标端点与内置技能 open-computer-use' },
+          { text: 'Tailscale 组网：守护进程、OAuth 登录、租约与内置插件（管理员 opt-in）' },
+          { text: '远程备份：S3 / WebDAV provider、自动远程备份与恢复守卫' },
+          { text: '桌面端流 API 与 deploy/ 部署包（Docker Compose 全套 + Helm chart ydsz）' },
+          { text: '内置技能 office-documents；连接器新增 open-computer-use（目录 53 种）' },
+        ],
+      },
+      {
+        labelKey: 'cl.change',
+        icon: '🔄',
+        color: 'blue',
+        items: [
+          { text: '移动端：移除 infra/mobile 宿主探针包，保留移动 API（能力默认关闭）' },
+          { text: '备份子系统刷新（auto/manifest/pg_dump/snapshot/system_archive/workspace_archive）' },
+        ],
+      },
+    ],
+  },
+  {
     version: '0.3.261223',
     codename: '安全与协同',
     date: '2026-12-23',

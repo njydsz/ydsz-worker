@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://www.python.org/downloads/"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" /></a>
-  <a href="#"><img alt="版本 0.3.261223" src="https://img.shields.io/badge/version-0.3.261223-7b61ff?style=flat-square" /></a>
+  <a href="#"><img alt="版本 0.4.261223" src="https://img.shields.io/badge/version-0.4.261223-7b61ff?style=flat-square" /></a>
   <a href="https://pypi.org/project/ydsz-worker/"><img src="https://img.shields.io/pypi/v/ydsz-worker" alt="PyPI" /></a>
   <a href="https://github.com/astral-sh/ruff"><img alt="Code Style: Ruff" src="https://img.shields.io/badge/code%20style-ruff-000000?logo=ruff&logoColor=white" /></a>
 </p>
@@ -147,6 +147,7 @@
 - [x] **PC 端客户端** — Windows / macOS / Linux 原生桌面应用。
 - [x] **IM 通道集成** — 飞书、钉钉、企业微信、QQ、微信、Telegram、Discord、Slack、WhatsApp 全平台覆盖。
 - [x] **账号安全与工作区版本控制** — MFA/Passkey/设备凭证、用户组授权、只读分享链接、Git 工作区与逐轮检查点、主题包、插件 App、用量分析与腾讯云 CLS 可观测（v0.3.261223）。
+- [x] **电脑操控、Tailscale 与远程备份** — 内置技能的电脑操控工具链、Tailscale 组网、自动远程备份（S3/WebDAV）、桌面端流 API 与 `deploy/` Docker/Helm 部署包（v0.4.261223）。
 
 **进行中**
 - [ ] **AgentTeams** *（Beta）* — 协调者自主调度多位专家协同完成复杂多步骤任务。

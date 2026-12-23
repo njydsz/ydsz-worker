@@ -180,4 +180,4 @@ Worker 前端已有「Ydsz Design System v3」双层令牌体系，本次按 Rec
 
 - 2026-12-21：依据 Receipt `design-spec` 建立本文档；默认品牌由元宝绿 `#008055` 切换为暖红 `#E2472E`（palette `ember`）。
 - 2026-12-21（收尾对齐）：新增 `yuanbao→ember` 一次性迁移；中性色令牌与 59 处硬编码切到 Receipt gray ramp；导航侧栏改为 Receipt 深色 rail（明/暗一致）；Logo / favicon / 托盘与桌面图标改暖红；同步修复测试基建（DOMMatrix 桩、LazyMarkdown 等待、过期断言）后全量 267 文件 / 1417 用例通过。
-- 2026-12-23：图标体系刷新——新增 `icon-vars.css` 粉彩背景变量，频道/供应商/技能/存储 SVG 与 favicon / PWA / apple-touch-icon / Logo 更新；吉祥物与桌面图标素材刷新。前端测试基线更新为 296 个测试文件。
+- 2026-12-23：图标体系刷新——新增 `icon-vars.css` 粉彩背景变量，频道/供应商/技能/存储 SVG 与 favicon / PWA / apple-touch-icon / Logo 更新；吉祥物与桌面图标素材刷新。前端测试基线更新为 298 个测试文件。

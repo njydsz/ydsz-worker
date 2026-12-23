@@ -37,6 +37,7 @@ class _Base:
     default_open: bool = False
     shared: bool = False
     icon_name: str = ""
+    icon_url: str = ""
     embedding_model: str = "model"
     embedding_dim: int = 0
     doc_count: int = 0
@@ -68,6 +69,11 @@ async def test_enabling_without_model_maps_prerequisite_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ydsz.api.routers import knowledge_bases
+
+    async def ready(**_kwargs: object) -> str:
+        return "ready"
+
+    monkeypatch.setattr(knowledge_bases, "ensure_local_embedding_deps_async", ready)
 
     server = SimpleNamespace(services=_services())
 
@@ -201,6 +207,7 @@ async def test_create_base_uses_selected_model_when_usable(
         "default_open": False,
         "shared": False,
         "icon_name": "",
+        "icon_url": "",
         "max_documents": 100,
     }
 
@@ -250,6 +257,30 @@ def test_base_payload_includes_owner_display_fields() -> None:
     assert payload["owner_user_id"] == 7
     assert payload["owner_username"] == "Test"
     assert payload["owner_display_name"] == "Test"
+    assert payload["config"] == {}
+    assert payload["effective_config"]["index"]["pdf_parse_mode"] == "auto_per_page"
+
+
+def test_create_and_update_base_body_validate_config() -> None:
+    from pydantic import ValidationError
+
+    from ydsz.api.routers import knowledge_bases
+
+    valid = knowledge_bases.UpdateBaseBody(
+        config={
+            "preset": "strict_qa",
+            "index": {"pdf_parse_mode": "force_ocr", "chunk_size": 1000, "chunk_overlap": 100},
+            "query": {"score_threshold": 0.4, "rerank_enabled": True},
+        }
+    )
+    assert valid.config is not None
+    assert valid.config["preset"] == "strict_qa"
+
+    with pytest.raises(ValidationError):
+        knowledge_bases.UpdateBaseBody(config={"query": {"score_threshold": 2.0}})
+
+    with pytest.raises(ValidationError):
+        knowledge_bases.CreateBaseBody(name="Bad", config={"unknown_section": {}})
 
 
 @pytest.mark.asyncio
@@ -364,6 +395,8 @@ async def test_embedding_options_excludes_onnx_local_provider() -> None:
         SimpleNamespace(
             id=1,
             name="ONNX (Local)",
+            enabled=True,
+            base_url="http://localhost",
             api_key="onnx",
             get_models=lambda: [
                 {
@@ -376,6 +409,8 @@ async def test_embedding_options_excludes_onnx_local_provider() -> None:
         SimpleNamespace(
             id=2,
             name="OpenAI",
+            enabled=True,
+            base_url="https://example.test/v1",
             api_key="sk-test",
             get_models=lambda: [
                 {"id": "text-embedding-3-small", "name": "embed", "embedding": True},
@@ -428,9 +463,176 @@ async def test_ocr_options_only_lists_image_capable_models() -> None:
         {
             "provider_id": "2",
             "provider_name": "OpenAI",
+            "provider_display_name": None,
             "models": [{"id": "vision-1", "name": "Vision"}],
         }
     ]
+
+
+def _rerank_provider(**overrides: object) -> SimpleNamespace:
+    values: dict[str, object] = {
+        "id": 4,
+        "name": "siliconflow",
+        "enabled": True,
+        "api_key": "sk-test",
+        "base_url": "https://example.test/v1",
+        "get_models": lambda: [
+            {"id": "BAAI/bge-reranker-v2-m3", "name": "BGE Reranker"},
+            {"id": "BAAI/bge-m3", "name": "BGE M3"},
+            {"id": "BAAI/bge-large-zh-v1.5", "embedding": True},
+            {"id": "Pro/BAAI/bge-m3", "enabled": False},
+            {"id": "Pro/BAAI/bge-reranker-v2-m3", "enabled": False},
+        ],
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+@pytest.mark.asyncio
+async def test_knowledge_options_reuse_enabled_models_from_mixed_providers() -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    providers = [
+        _rerank_provider(),
+        _rerank_provider(id=5, name="disabled", enabled=False),
+        _rerank_provider(id=6, name="chat-only", get_models=lambda: [{"id": "chat-1"}]),
+        _rerank_provider(id=7, name="missing-url", base_url=""),
+        _rerank_provider(id=8, name="missing-key", api_key=None),
+    ]
+    server = SimpleNamespace(
+        services=SimpleNamespace(provider_repo=SimpleNamespace(list_all=lambda: providers))
+    )
+
+    embeddings = await knowledge_bases.embedding_options(server=server, _admin=object())
+    assert embeddings["remote"] == [
+        {
+            "provider_id": "4",
+            "provider_name": "siliconflow",
+            "provider_display_name": None,
+            "models": [
+                {"id": "BAAI/bge-m3", "name": "BGE M3"},
+                {"id": "BAAI/bge-large-zh-v1.5", "name": "BAAI/bge-large-zh-v1.5"},
+            ],
+        }
+    ]
+    options = await knowledge_bases.rerank_options(server=server, _admin=object())
+
+    assert options == {
+        "providers": [
+            {
+                "provider_id": "4",
+                "provider_name": "siliconflow",
+                "provider_display_name": None,
+                "models": [{"id": "BAAI/bge-reranker-v2-m3", "name": "BGE Reranker"}],
+            }
+        ]
+    }
+
+
+def _feature_server(monkeypatch: pytest.MonkeyPatch, provider: SimpleNamespace) -> SimpleNamespace:
+    """A server whose settings are a dict, with the embedding side of the feature stubbed."""
+    from ydsz.api.routers import knowledge_bases
+
+    values: dict[str, str] = {}
+    services = SimpleNamespace(
+        settings_repo=SimpleNamespace(get=values.get, set=values.__setitem__),
+        provider_repo=SimpleNamespace(
+            list_all=lambda: [provider],
+            get=lambda pid: provider if pid == provider.id else None,
+        ),
+    )
+    monkeypatch.setattr(knowledge_bases, "set_feature_enabled", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        knowledge_bases,
+        "get_capability",
+        lambda *_a, **_k: {
+            "feature_enabled": False,
+            "selected_model": "",
+            "backend": "onnx",
+            "provider_id": "",
+        },
+    )
+    monkeypatch.setattr(
+        knowledge_bases,
+        "get_ocr_capability",
+        lambda *_a, **_k: {"enabled": False, "backend": "onnx", "model": "", "provider_id": ""},
+    )
+    return SimpleNamespace(services=services, values=values)
+
+
+@pytest.mark.asyncio
+async def test_put_feature_saves_rerank_and_reports_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    server = _feature_server(monkeypatch, _rerank_provider())
+
+    capability = await knowledge_bases.put_feature(
+        knowledge_bases.FeatureBody(
+            enabled=False,
+            rerank_enabled=True,
+            rerank_provider_id="4",
+            rerank_model="BAAI/bge-reranker-v2-m3",
+        ),
+        request=_request(),
+        server=server,
+        _admin=object(),
+    )
+
+    assert capability["rerank"] == {
+        "enabled": True,
+        "provider_id": "4",
+        "model": "BAAI/bge-reranker-v2-m3",
+        "ready": True,
+        "usable": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_put_feature_refuses_a_model_that_is_not_a_reranker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    server = _feature_server(monkeypatch, _rerank_provider())
+
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.put_feature(
+            knowledge_bases.FeatureBody(
+                enabled=False,
+                rerank_enabled=True,
+                rerank_provider_id="4",
+                rerank_model="BAAI/bge-m3",
+            ),
+            request=_request(),
+            server=server,
+            _admin=object(),
+        )
+
+    assert raised.value.code == ErrorCode.KNOWLEDGE_RERANK_NOT_READY
+    assert server.values == {}
+
+
+@pytest.mark.asyncio
+async def test_put_feature_leaves_rerank_alone_when_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    server = _feature_server(monkeypatch, _rerank_provider())
+    server.values.update(
+        knowledge_rerank_enabled="true",
+        knowledge_rerank_provider_id="4",
+        knowledge_rerank_model="BAAI/bge-reranker-v2-m3",
+    )
+
+    capability = await knowledge_bases.put_feature(
+        knowledge_bases.FeatureBody(enabled=False),
+        request=_request(),
+        server=server,
+        _admin=object(),
+    )
+
+    assert capability["rerank"]["usable"] is True
 
 
 @pytest.mark.asyncio
@@ -596,6 +798,119 @@ async def test_rename_document_returns_row_payload(
 
 
 @pytest.mark.asyncio
+async def test_move_document_passes_the_target_and_returns_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    calls: list[dict[str, object]] = []
+    moved = _Document(id="doc-1", path="archive/act.md", filename="act.md")
+
+    class _FakeService:
+        def move_document(self, kb_id: str, doc_id: str, **kwargs: object) -> _Document:
+            calls.append({"kb_id": kb_id, "doc_id": doc_id, **kwargs})
+            return moved
+
+    monkeypatch.setattr(knowledge_bases, "_knowledge_service", lambda _server: _FakeService())
+
+    result = await knowledge_bases.move_document(
+        kb_id="kb-1",
+        doc_id="doc-1",
+        body=knowledge_bases.MoveDocumentBody(target_folder="archive"),
+        request=_request(),
+        server=SimpleNamespace(services=_services()),
+        user=SimpleNamespace(id=7, is_admin=False),
+    )
+
+    assert calls == [
+        {
+            "kb_id": "kb-1",
+            "doc_id": "doc-1",
+            "actor_user_id": 7,
+            "target_folder": "archive",
+            "is_admin": False,
+            "target_kb_id": None,
+        }
+    ]
+    assert result["document_id"] == "doc-1"
+    assert result["path"] == "archive/act.md"
+    assert knowledge_bases.MoveDocumentBody().target_folder == ""
+
+
+@pytest.mark.asyncio
+async def test_move_document_to_another_base_queues_its_pending_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    calls: list[dict[str, object]] = []
+    moved = _Document(id="doc-1", path="act.md", filename="act.md", kb_id="kb-2")
+    queued: list[object] = []
+
+    class _FakeService:
+        def move_document(self, kb_id: str, doc_id: str, **kwargs: object) -> _Document:
+            calls.append(kwargs)
+            return moved
+
+        def pending_file_ids(self, document: _Document) -> list[str]:
+            return ["doc-1", "doc-2"] if document is moved else []
+
+    monkeypatch.setattr(knowledge_bases, "_knowledge_service", lambda _server: _FakeService())
+    monkeypatch.setattr(
+        knowledge_bases,
+        "enqueue_index_document",
+        lambda _services, kb_id, doc_id: queued.append((kb_id, doc_id)),
+    )
+
+    result = await knowledge_bases.move_document(
+        kb_id="kb-1",
+        doc_id="doc-1",
+        body=knowledge_bases.MoveDocumentBody(target_folder="", target_kb_id="kb-2"),
+        request=_request(),
+        server=SimpleNamespace(services=_services()),
+        user=SimpleNamespace(id=7, is_admin=False),
+    )
+
+    assert calls[0]["target_kb_id"] == "kb-2"
+    assert queued == [("kb-2", "doc-1"), ("kb-2", "doc-2")]
+    assert result["kb_id"] == "kb-2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (YdszError(ErrorCode.KNOWLEDGE_MOVE_BUSY, "x"), ErrorCode.KNOWLEDGE_MOVE_BUSY),
+        (LookupError("knowledge folder not found"), ErrorCode.KNOWLEDGE_NOT_FOUND),
+        (PermissionError("write access required"), ErrorCode.KNOWLEDGE_FORBIDDEN),
+        (YdszError(ErrorCode.KNOWLEDGE_MOVE_INVALID, "x"), ErrorCode.KNOWLEDGE_MOVE_INVALID),
+        (YdszError(ErrorCode.KNOWLEDGE_MOVE_NAME_TAKEN, "x"), ErrorCode.KNOWLEDGE_MOVE_NAME_TAKEN),
+    ],
+)
+async def test_move_document_maps_errors(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, code: ErrorCode
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(knowledge_bases, "_knowledge_service", fail)
+
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.move_document(
+            kb_id="kb-1",
+            doc_id="doc-1",
+            body=knowledge_bases.MoveDocumentBody(target_folder="archive"),
+            request=_request(),
+            server=SimpleNamespace(services=_services()),
+            user=SimpleNamespace(id=1, is_admin=False),
+        )
+
+    assert raised.value.code == code
+
+
+@pytest.mark.asyncio
 async def test_rename_document_maps_not_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -665,6 +980,110 @@ async def test_rename_document_maps_invalid_name(
         )
 
     assert raised.value.code == ErrorCode.KNOWLEDGE_NAME_INVALID
+
+
+@pytest.mark.parametrize(
+    ("message", "code", "zh", "en"),
+    [
+        (
+            "invalid knowledge document path",
+            ErrorCode.KNOWLEDGE_PATH_INVALID,
+            "路径无效。",
+            "Invalid path.",
+        ),
+        (
+            "invalid knowledge folder path",
+            ErrorCode.KNOWLEDGE_PATH_INVALID,
+            "路径无效。",
+            "Invalid path.",
+        ),
+        (
+            "invalid knowledge document filename",
+            ErrorCode.KNOWLEDGE_NAME_INVALID,
+            "名称无效。",
+            "Invalid name.",
+        ),
+    ],
+)
+def test_map_knowledge_error_invalid_path_is_client_error(
+    message: str, code: ErrorCode, zh: str, en: str
+) -> None:
+    from ydsz.api.routers.knowledge_bases import _map_knowledge_error
+
+    # #909: these reject caller input, so they must not fall through to 500 INTERNAL_ERROR.
+    err = _map_knowledge_error(ValueError(message), locale="zh")
+    assert err.code == code
+    assert err.status == 400
+    assert err.message == zh
+    assert err.details == {}
+    assert _map_knowledge_error(ValueError(message), locale="en").message == en
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [".", "/", "..", "a/../b"])
+async def test_create_folder_maps_invalid_path(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    from ydsz.api.routers import knowledge_bases
+    from ydsz.infra.db.repos.knowledge import KnowledgeRepo
+
+    # The repo validates the path before touching the database.
+    repo = KnowledgeRepo(SimpleNamespace())
+
+    class _Svc:
+        def create_folder(self, kb_id: str, *, path: str, **_: object) -> object:
+            return repo.ensure_folder(kb_id, path)
+
+    monkeypatch.setattr(knowledge_bases, "_knowledge_service", lambda _server: _Svc())
+
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.create_folder(
+            kb_id="kb-1",
+            body=knowledge_bases.CreateFolderBody(path=path),
+            request=_request(),
+            server=SimpleNamespace(services=_services()),
+            user=SimpleNamespace(id=1, is_admin=False),
+        )
+
+    assert raised.value.code == ErrorCode.KNOWLEDGE_PATH_INVALID
+    assert raised.value.status == 400
+
+
+@pytest.mark.asyncio
+async def test_get_text_document_reads_off_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from ydsz.api.routers import knowledge_bases
+
+    loop_thread = threading.get_ident()
+    calls: list[tuple[int, str, str, int, bool]] = []
+
+    class _Svc:
+        def read_text_document(
+            self, kb_id: str, doc_id: str, *, actor_user_id: int, is_admin: bool = False
+        ) -> dict[str, str]:
+            calls.append((threading.get_ident(), kb_id, doc_id, actor_user_id, is_admin))
+            if doc_id == "bad":
+                raise LookupError("knowledge document not found")
+            return {"content": "hello"}
+
+    monkeypatch.setattr(knowledge_bases, "_knowledge_service", lambda _server: _Svc())
+    user = SimpleNamespace(id=7, is_admin=False)
+    server = SimpleNamespace(services=_services())
+
+    result = await knowledge_bases.get_text_document(
+        kb_id="kb-1", doc_id="doc-1", request=_request(), server=server, user=user
+    )
+
+    # #1650: the full read + UTF-8 decode must not run on the event-loop thread.
+    assert result == {"content": "hello"}
+    assert calls[0][1:] == ("kb-1", "doc-1", 7, False)
+    assert calls[0][0] != loop_thread
+
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.get_text_document(
+            kb_id="kb-1", doc_id="bad", request=_request(), server=server, user=user
+        )
+    assert raised.value.code == ErrorCode.KNOWLEDGE_NOT_FOUND
+    assert calls[1][0] != loop_thread
 
 
 @pytest.mark.asyncio
@@ -759,3 +1178,693 @@ class TestRestartRequiredMapping:
         err = _map_knowledge_error(RuntimeError("embedding provider is not ready"), locale="zh")
 
         assert err.code is ErrorCode.KNOWLEDGE_PREREQUISITES_FAILED
+
+
+def _chat_provider() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=3,
+        name="Acme",
+        enabled=True,
+        api_key="sk-test",
+        base_url="https://example.test/v1",
+        get_models=lambda: [
+            {"id": "chat-1", "name": "Chat One"},
+            {"id": "embed-1", "name": "Embed", "embedding": True},
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_graph_options_lists_chat_models_per_provider() -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    disabled = _chat_provider()
+    disabled.enabled = False
+    server = SimpleNamespace(
+        services=SimpleNamespace(
+            provider_repo=SimpleNamespace(list_all=lambda: [_chat_provider(), disabled])
+        )
+    )
+
+    options = await knowledge_bases.graph_options(server=server, _admin=object())
+
+    assert options == {
+        "remote": [
+            {
+                "provider_id": "3",
+                "provider_name": "Acme",
+                "provider_display_name": None,
+                "models": [{"id": "chat-1", "name": "Chat One"}],
+            }
+        ]
+    }
+
+
+def test_capability_payload_reports_graph_settings() -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    settings = {
+        "knowledge_graph_enabled": "true",
+        "knowledge_graph_provider_id": "3",
+        "knowledge_graph_model": "chat-1",
+    }
+    provider = _chat_provider()
+    server = SimpleNamespace(
+        services=SimpleNamespace(
+            settings_repo=SimpleNamespace(get=settings.get),
+            provider_repo=SimpleNamespace(get=lambda _id: provider),
+            config=None,
+        )
+    )
+
+    assert knowledge_bases._capability_payload(server)["graph"] == {
+        "enabled": True,
+        "provider_id": "3",
+        "model": "chat-1",
+        "ready": True,
+        "usable": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_enabling_graph_without_a_chat_model_is_rejected_before_anything_is_saved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    saved: dict[str, str] = {}
+    provider = _chat_provider()
+    server = SimpleNamespace(
+        services=SimpleNamespace(
+            settings_repo=SimpleNamespace(get=saved.get, set=saved.__setitem__),
+            provider_repo=SimpleNamespace(get=lambda _id: provider, list_all=lambda: [provider]),
+        )
+    )
+    monkeypatch.setattr(
+        knowledge_bases,
+        "set_feature_enabled",
+        lambda *_a, **_k: pytest.fail("feature must not be saved"),
+    )
+
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.put_feature(
+            knowledge_bases.FeatureBody(
+                enabled=False, graph_enabled=True, graph_provider_id="3", graph_model="embed-1"
+            ),
+            request=_request(),
+            server=server,
+            _admin=object(),
+        )
+
+    assert raised.value.code == ErrorCode.KNOWLEDGE_GRAPH_NOT_READY
+    assert raised.value.status == 409
+    assert saved == {}
+
+
+@pytest.mark.asyncio
+async def test_put_feature_saves_graph_settings() -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    saved: dict[str, str] = {}
+    provider = _chat_provider()
+    server = SimpleNamespace(
+        services=SimpleNamespace(
+            settings_repo=SimpleNamespace(get=saved.get, set=saved.__setitem__),
+            provider_repo=SimpleNamespace(get=lambda _id: provider, list_all=lambda: [provider]),
+            config=None,
+        )
+    )
+
+    capability = await knowledge_bases.put_feature(
+        knowledge_bases.FeatureBody(
+            enabled=False, graph_enabled=True, graph_provider_id="3", graph_model="chat-1"
+        ),
+        request=_request(),
+        server=server,
+        _admin=object(),
+    )
+
+    assert capability["graph"]["usable"] is True
+    assert saved["knowledge_graph_model"] == "chat-1"
+
+
+def _graph_server(saved: dict[str, str]) -> SimpleNamespace:
+    provider = _chat_provider()
+
+    def get_provider(provider_id: int) -> SimpleNamespace | None:
+        return provider if provider_id == provider.id else None
+
+    return SimpleNamespace(
+        services=SimpleNamespace(
+            settings_repo=SimpleNamespace(get=saved.get, set=saved.__setitem__),
+            provider_repo=SimpleNamespace(get=get_provider, list_all=lambda: [provider]),
+            config=None,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_put_feature_keeps_an_unchanged_missing_graph_provider() -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    saved = {
+        "knowledge_graph_enabled": "true",
+        "knowledge_graph_provider_id": "99",
+        "knowledge_graph_model": "Qwen/Qwen3.5-35B-A3B",
+    }
+    server = _graph_server(saved)
+
+    capability = await knowledge_bases.put_feature(
+        knowledge_bases.FeatureBody(
+            enabled=False,
+            graph_enabled=True,
+            graph_provider_id="99",
+            graph_model="Qwen/Qwen3.5-35B-A3B",
+        ),
+        request=_request(),
+        server=server,
+        _admin=object(),
+    )
+
+    assert capability["graph"]["stale_reason"] == "provider_not_found"
+    assert saved["knowledge_graph_provider_id"] == "99"
+    assert saved["knowledge_bases_enabled"] == "false"
+
+
+@pytest.mark.asyncio
+async def test_put_feature_still_rejects_a_changed_missing_graph_provider() -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    saved = {
+        "knowledge_graph_enabled": "true",
+        "knowledge_graph_provider_id": "99",
+        "knowledge_graph_model": "Qwen/Qwen3.5-35B-A3B",
+    }
+    before = dict(saved)
+    server = _graph_server(saved)
+
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.put_feature(
+            knowledge_bases.FeatureBody(
+                enabled=False,
+                graph_enabled=True,
+                graph_provider_id="99",
+                graph_model="other-model",
+            ),
+            request=_request(),
+            server=server,
+            _admin=object(),
+        )
+
+    assert raised.value.code == ErrorCode.KNOWLEDGE_GRAPH_NOT_READY
+    assert raised.value.details["provider_id"] == "99"
+    assert "99" in str(raised.value.details["reason"])
+    assert saved == before
+
+
+@pytest.mark.asyncio
+async def test_put_feature_can_turn_graph_off_after_its_provider_was_deleted() -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    saved = {
+        "knowledge_graph_enabled": "true",
+        "knowledge_graph_provider_id": "99",
+        "knowledge_graph_model": "Qwen/Qwen3.5-35B-A3B",
+    }
+    server = _graph_server(saved)
+
+    await knowledge_bases.put_feature(
+        knowledge_bases.FeatureBody(
+            enabled=False,
+            graph_enabled=False,
+            graph_provider_id="99",
+            graph_model="Qwen/Qwen3.5-35B-A3B",
+        ),
+        request=_request(),
+        server=server,
+        _admin=object(),
+    )
+
+    assert saved["knowledge_graph_enabled"] == "false"
+
+
+@pytest.mark.asyncio
+async def test_get_graph_passes_limit_and_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    seen: dict[str, object] = {}
+
+    def get_graph(kb_id: str, **kwargs: object) -> dict[str, object]:
+        seen.update(kb_id=kb_id, **kwargs)
+        return {"stats": {}, "nodes": [], "edges": []}
+
+    monkeypatch.setattr(
+        knowledge_bases, "_knowledge_service", lambda _server: SimpleNamespace(get_graph=get_graph)
+    )
+
+    response = await knowledge_bases.get_graph(
+        "kb-1",
+        request=_request(),
+        limit=20,
+        q="apollo",
+        server=SimpleNamespace(services=_services()),
+        user=SimpleNamespace(id=5, is_admin=False),
+    )
+
+    assert response == {"stats": {}, "nodes": [], "edges": []}
+    assert seen == {
+        "kb_id": "kb-1",
+        "actor_user_id": 5,
+        "is_admin": False,
+        "limit": 20,
+        "search": "apollo",
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_graph_entity_maps_missing_entity_to_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    def missing(*_args: object, **_kwargs: object) -> None:
+        raise LookupError("knowledge graph entity not found")
+
+    monkeypatch.setattr(
+        knowledge_bases,
+        "_knowledge_service",
+        lambda _server: SimpleNamespace(get_graph_entity=missing),
+    )
+
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.get_graph_entity(
+            "kb-1",
+            request=_request(),
+            name="nobody",
+            server=SimpleNamespace(services=_services()),
+            user=SimpleNamespace(id=5, is_admin=False),
+        )
+
+    assert raised.value.code == ErrorCode.KNOWLEDGE_NOT_FOUND
+
+
+@pytest.mark.asyncio
+async def test_build_graph_enqueues_indexed_documents(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    calls: list[tuple[object, str, list[str]]] = []
+    server = SimpleNamespace(services=_services())
+    monkeypatch.setattr(
+        knowledge_bases,
+        "_knowledge_service",
+        lambda _server: SimpleNamespace(graph_build_targets=lambda *_a, **_k: ["doc-1", "doc-2"]),
+    )
+    monkeypatch.setattr(knowledge_bases, "_require_usable", lambda *_a, **_k: None)
+
+    def enqueue(services: object, kb_id: str, doc_ids: list[str]) -> int:
+        calls.append((services, kb_id, doc_ids))
+        return len(doc_ids)
+
+    monkeypatch.setattr(knowledge_bases, "enqueue_base_graph", enqueue)
+
+    response = await knowledge_bases.build_graph(
+        "kb-1", request=_request(), server=server, user=SimpleNamespace(id=1, is_admin=False)
+    )
+
+    assert response == {"enqueued": 2}
+    assert calls == [(server.services, "kb-1", ["doc-1", "doc-2"])]
+
+
+@pytest.mark.asyncio
+async def test_build_graph_without_an_extraction_model_maps_not_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    def not_ready(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("knowledge graph extraction is not ready")
+
+    monkeypatch.setattr(
+        knowledge_bases,
+        "_knowledge_service",
+        lambda _server: SimpleNamespace(graph_build_targets=not_ready),
+    )
+    monkeypatch.setattr(knowledge_bases, "_require_usable", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        knowledge_bases, "enqueue_base_graph", lambda *_a: pytest.fail("must not be queued")
+    )
+
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.build_graph(
+            "kb-1",
+            request=_request(),
+            server=SimpleNamespace(services=_services()),
+            user=SimpleNamespace(id=1, is_admin=False),
+        )
+
+    assert raised.value.code == ErrorCode.KNOWLEDGE_GRAPH_NOT_READY
+
+
+@pytest.mark.asyncio
+async def test_delete_graph_requires_write_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("knowledge base write access is required")
+
+    monkeypatch.setattr(
+        knowledge_bases,
+        "_knowledge_service",
+        lambda _server: SimpleNamespace(clear_graph=forbidden),
+    )
+
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.delete_graph(
+            "kb-1",
+            request=_request(),
+            server=SimpleNamespace(services=_services()),
+            user=SimpleNamespace(id=2, is_admin=False),
+        )
+
+    assert raised.value.code == ErrorCode.KNOWLEDGE_FORBIDDEN
+
+
+def _web_page() -> object:
+    from ydsz.infra.knowledge.web import WebPage
+
+    return WebPage(
+        url="https://example.com/guide",
+        filename="Guide.md",
+        content_type="text/markdown",
+        content=b"hi",
+    )
+
+
+@pytest.mark.asyncio
+async def test_add_web_page_fetches_stores_and_indexes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    fetched: list[str] = []
+    stored: list[dict[str, object]] = []
+    calls: list[tuple[str, str]] = []
+
+    async def fetch(url: str, *, max_bytes: int) -> object:
+        fetched.append(url)
+        return _web_page()
+
+    def create(kb_id: str, **kwargs: object) -> _Document:
+        stored.append(kwargs)
+        return _Document(filename="Guide.md", path="web/Guide.md")
+
+    service = SimpleNamespace(
+        get_writable_base=lambda *_a, **_k: _Base(), create_web_document=create
+    )
+    monkeypatch.setattr(knowledge_bases, "_knowledge_service", lambda _server: service)
+    monkeypatch.setattr(knowledge_bases, "assert_knowledge_usable", lambda *_a, **_k: None)
+    monkeypatch.setattr(knowledge_bases, "fetch_web_page", fetch)
+    monkeypatch.setattr(
+        knowledge_bases,
+        "enqueue_index_document",
+        lambda _services, kb_id, doc_id: calls.append((kb_id, doc_id)),
+    )
+
+    response = await knowledge_bases.add_web_page(
+        "kb-1",
+        knowledge_bases.AddWebPageBody(url="example.com/guide#top", path="web"),
+        request=_request(),
+        server=SimpleNamespace(services=_services()),
+        user=SimpleNamespace(id=1, is_admin=False),
+    )
+
+    assert fetched == ["https://example.com/guide"]
+    assert stored[0]["folder"] == "web"
+    assert response["path"] == "web/Guide.md"
+    assert calls == [("kb-1", "doc-1")]
+
+
+@pytest.mark.asyncio
+async def test_add_web_page_maps_unsafe_and_failed_fetches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+    from ydsz.infra.knowledge.web import WebFetchError
+
+    service = SimpleNamespace(get_writable_base=lambda *_a, **_k: _Base())
+    monkeypatch.setattr(knowledge_bases, "_knowledge_service", lambda _server: service)
+    monkeypatch.setattr(knowledge_bases, "assert_knowledge_usable", lambda *_a, **_k: None)
+
+    async def unsafe(_url: str, **_k: object) -> None:
+        raise ValueError("invalid knowledge web url: private or reserved IP addresses")
+
+    async def broken(_url: str, **_k: object) -> None:
+        raise WebFetchError("web page returned HTTP 404")
+
+    for fetch, code in (
+        (unsafe, ErrorCode.KNOWLEDGE_WEB_URL_INVALID),
+        (broken, ErrorCode.KNOWLEDGE_WEB_FETCH_FAILED),
+    ):
+        monkeypatch.setattr(knowledge_bases, "fetch_web_page", fetch)
+        with pytest.raises(YdszError) as raised:
+            await knowledge_bases.add_web_page(
+                "kb-1",
+                knowledge_bases.AddWebPageBody(url="https://10.0.0.1/"),
+                request=_request(),
+                server=SimpleNamespace(services=_services()),
+                user=SimpleNamespace(id=1, is_admin=False),
+            )
+        assert raised.value.code == code
+
+
+@pytest.mark.asyncio
+async def test_refetch_web_page_uses_the_stored_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ydsz.api.routers import knowledge_bases
+
+    fetched: list[str] = []
+
+    async def fetch(url: str, *, max_bytes: int) -> object:
+        fetched.append(url)
+        return _web_page()
+
+    async def refresh(*args: object, **kwargs: object) -> tuple[_Document, bool]:
+        return _Document(status="ready"), False
+
+    service = SimpleNamespace(
+        web_document=lambda *_a, **_k: SimpleNamespace(
+            status="ready", source_url="https://example.com/guide"
+        ),
+        refresh_web_document=refresh,
+    )
+    monkeypatch.setattr(knowledge_bases, "_knowledge_service", lambda _server: service)
+    monkeypatch.setattr(knowledge_bases, "assert_knowledge_usable", lambda *_a, **_k: None)
+    monkeypatch.setattr(knowledge_bases, "fetch_web_page", fetch)
+    monkeypatch.setattr(
+        knowledge_bases,
+        "enqueue_index_document",
+        lambda *_: pytest.fail("unexpected reindex"),
+    )
+
+    response = await knowledge_bases.refetch_web_page(
+        "kb-1",
+        "doc-1",
+        request=_request(),
+        server=SimpleNamespace(services=_services()),
+        user=SimpleNamespace(id=1, is_admin=False),
+    )
+
+    assert fetched == ["https://example.com/guide"]
+    assert response["status"] == "ready" and response["changed"] is False
+
+
+@pytest.mark.asyncio
+async def test_web_preview_rechecks_body_and_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ydsz.api.routers import knowledge_bases
+    from ydsz.infra.knowledge.web import WebPage
+
+    calls: list[str] = []
+
+    async def fetch(url: str, **kwargs: object) -> WebPage:
+        calls.append(url)
+        return WebPage(url=url, filename="Intro.md", content=str(len(calls)).encode())
+
+    service = SimpleNamespace(get_writable_base=lambda *_a, **_k: _Base())
+    monkeypatch.setattr(knowledge_bases, "_knowledge_service", lambda _server: service)
+    monkeypatch.setattr(knowledge_bases, "assert_knowledge_usable", lambda *_a, **_k: None)
+    monkeypatch.setattr(knowledge_bases, "fetch_web_page", fetch)
+    server = SimpleNamespace(services=_services())
+    user = SimpleNamespace(id=1, is_admin=False)
+    body = knowledge_bases.WebPageRequest(url="example.com")
+    preview = await knowledge_bases.preview_web_page("kb-1", body, _request(), server, user)
+    assert preview["excerpt"] == "1"
+    with pytest.raises(YdszError) as raised:
+        await knowledge_bases.add_web_page(
+            "kb-1",
+            knowledge_bases.AddWebPageBody(url=body.url, preview_hash=preview["preview_hash"]),
+            _request(),
+            server,
+            user,
+        )
+    assert raised.value.code == ErrorCode.KNOWLEDGE_WEB_CONFLICT
+
+    def denied(*args: object, **kwargs: object) -> None:
+        raise PermissionError
+
+    service.get_writable_base = denied
+    with pytest.raises(YdszError) as denied_request:
+        await knowledge_bases.preview_web_page("kb-1", body, _request(), server, user)
+    assert denied_request.value.code == ErrorCode.KNOWLEDGE_FORBIDDEN
+    assert calls == ["https://example.com"] * 2
+
+
+def test_hit_test_body_rejects_blank_query_and_bad_override() -> None:
+    from pydantic import ValidationError
+
+    from ydsz.api.routers import knowledge_bases
+
+    with pytest.raises(ValidationError):
+        knowledge_bases.HitTestBody(query="   ")
+    with pytest.raises(ValidationError):
+        knowledge_bases.HitTestBody(query="", config_override=None)
+    with pytest.raises(ValidationError):
+        knowledge_bases.HitTestBody(query="plans", config_override={"not_a_query_key": 1})
+    with pytest.raises(ValidationError):
+        knowledge_bases.HitTestBody(query="plans", config_override={"retrieval_k": 0})
+    with pytest.raises(ValidationError):
+        knowledge_bases.HitTestBody(query="plans", config_override={"score_threshold": 1.5})
+
+    accepted = knowledge_bases.HitTestBody(
+        query="  plans  ",
+        config_override={"retrieval_k": 3, "score_threshold": 0.25},
+    )
+    assert accepted.query == "  plans  "
+    assert accepted.config_override == {"retrieval_k": 3, "score_threshold": 0.25}
+
+
+@pytest.mark.asyncio
+async def test_hit_test_maps_unreadable_and_missing_bases(tmp_path, monkeypatch) -> None:
+    from ydsz.api.routers import knowledge_bases
+    from ydsz.infra.db.migrate import run_migrations
+    from ydsz.infra.db.pool import SqlitePool
+    from ydsz.infra.db.repos.knowledge import KnowledgeRepo
+    from ydsz.infra.db.repos.settings import SettingsRepo
+    from ydsz.infra.db.repos.users import UserRepo
+
+    monkeypatch.setenv("YDSZ_HOME", str(tmp_path / "home"))
+    pool = SqlitePool(tmp_path / "ydsz.db")
+    run_migrations(pool)
+    services = SimpleNamespace(
+        knowledge_repo=KnowledgeRepo(pool),
+        settings_repo=SettingsRepo(pool),
+        user_repo=UserRepo(pool),
+    )
+    owner = services.user_repo.create(username="owner", password_hash="h", role="user")
+    reader = services.user_repo.create(username="reader", password_hash="h", role="user")
+    kb = services.knowledge_repo.create_base(owner_user_id=owner, name="Private")
+    server = SimpleNamespace(services=services)
+    body = knowledge_bases.HitTestBody(query="plans")
+
+    with pytest.raises(YdszError) as forbidden:
+        await knowledge_bases.hit_test(
+            kb.id,
+            body,
+            _request(),
+            server,
+            SimpleNamespace(id=reader, is_admin=False),
+        )
+    assert forbidden.value.code == ErrorCode.KNOWLEDGE_FORBIDDEN
+
+    with pytest.raises(YdszError) as missing:
+        await knowledge_bases.hit_test(
+            "missing-kb",
+            body,
+            _request(),
+            server,
+            SimpleNamespace(id=owner, is_admin=False),
+        )
+    assert missing.value.code == ErrorCode.KNOWLEDGE_NOT_FOUND
+
+
+@pytest.mark.asyncio
+async def test_hit_test_returns_diagnostics_without_persisting_override(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ydsz.api.routers import knowledge_bases
+    from ydsz.infra.db.migrate import run_migrations
+    from ydsz.infra.db.pool import SqlitePool
+    from ydsz.infra.db.repos.knowledge import KnowledgeRepo
+    from ydsz.infra.db.repos.settings import SettingsRepo
+    from ydsz.infra.db.repos.users import UserRepo
+    from ydsz.infra.knowledge import retrieve as retrieve_module
+    from ydsz.infra.knowledge.index import KnowledgeIndex
+    from ydsz.infra.knowledge.params import dump_kb_config, resolve_kb_config
+
+    monkeypatch.setenv("YDSZ_HOME", str(tmp_path / "home"))
+    pool = SqlitePool(tmp_path / "ydsz.db")
+    run_migrations(pool)
+    services = SimpleNamespace(
+        knowledge_repo=KnowledgeRepo(pool),
+        settings_repo=SettingsRepo(pool),
+        user_repo=UserRepo(pool),
+    )
+    owner = services.user_repo.create(username="owner", password_hash="h", role="user")
+    stored = dump_kb_config({"query": {"score_threshold": 0.1, "retrieval_k": 4}})
+    kb = services.knowledge_repo.create_base(owner_user_id=owner, name="Docs", config_json=stored)
+    doc = services.knowledge_repo.create_document(
+        kb_id=kb.id,
+        filename="notes.md",
+        content_type="text/markdown",
+        byte_size=8,
+        status="ready",
+    )
+    KnowledgeIndex(kb.id).replace_doc_chunks(
+        doc.id,
+        ["visible passage", "borderline passage"],
+        [[1.0, 0.0], [0.5, 0.86602540378]],
+    )
+    monkeypatch.setattr(retrieve_module, "assert_knowledge_usable", lambda *_a: None)
+    monkeypatch.setattr(retrieve_module, "embed_knowledge_texts", lambda _s, _t: [[1.0, 0.0]])
+    before = services.knowledge_repo.get_base(kb.id)
+
+    def settings_rows() -> list[tuple[str, str]]:
+        with pool.connect() as conn:
+            return [
+                (str(row["key"]), str(row["value"]))
+                for row in conn.execute("SELECT key, value FROM settings ORDER BY key")
+            ]
+
+    settings_before = settings_rows()
+    server = SimpleNamespace(services=services)
+    override = {"score_threshold": 0.95}
+
+    response = await knowledge_bases.hit_test(
+        kb.id,
+        knowledge_bases.HitTestBody(query="  visible passage  ", config_override=override),
+        _request(),
+        server,
+        SimpleNamespace(id=owner, is_admin=False),
+    )
+
+    assert services.knowledge_repo.get_base(kb.id) == before
+    assert settings_rows() == settings_before
+    assert response["kb_id"] == kb.id
+    assert response["query"] == "visible passage"
+    expected = resolve_kb_config(
+        services.settings_repo.get, stored, overrides={"query": override}
+    ).to_dict()["query"]
+    expected["rerank_enabled"] = False
+    expected["graph_enabled"] = False
+    expected["rerank_candidate_k"] = None
+    assert response["effective_config"] == expected
+    assert set(response["timings_ms"]) == {
+        "embed_ms",
+        "search_ms",
+        "graph_ms",
+        "rerank_ms",
+        "total_ms",
+    }
+    assert all(isinstance(value, int) and value >= 0 for value in response["timings_ms"].values())
+    assert response["facts"] == []
+    assert response["formatted_context_chars"] > len("visible passage")
+    by_text = {hit["text"]: hit for hit in response["hits"]}
+    assert by_text["visible passage"]["status"] == "kept"
+    assert by_text["borderline passage"]["status"] == "filtered_score"
+    assert by_text["visible passage"]["keyword_score"] is None

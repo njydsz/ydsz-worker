@@ -3,16 +3,16 @@
 | 项目 | 内容 |
 | --- | --- |
 | 产品名称 | Ydsz Worker（云顶数字工作台） |
-| 版本 | v0.3.261223（`X.Y.YYMMDD`：发布批次 3，构建日期 2026-12-23） |
-| 上一版本 | v0.2.261222（2026-12-22，12 类 IM 通道与原生审批卡片） |
-| 文档状态 | 与平台 v0.3.261223 代码同步 |
+| 版本 | v0.4.261223（`X.Y.YYMMDD`：发布批次 4，构建日期 2026-12-23） |
+| 上一版本 | v0.3.261223（2026-12-23，账号安全与工作区版本控制） |
+| 文档状态 | 与平台 v0.4.261223 代码同步 |
 | 更新日期 | 2026-12-23 |
 | 许可 | MIT |
 | 适用读者 | 产品、研发、测试、运维及贡献者 |
 
 > 本 PRD 描述当前代码库实际交付的产品能力，作为需求基线；功能细节以 `README.md`、`docs/` 下各专题文档和 `CHANGELOG.md` 为准。版本号采用 `X.Y.YYMMDD`（发布批次 + 构建日期），与镜像 tag、Git tag 保持一致。
 >
-> 本 PRD 基线建立于 v0.2.261222（首次覆盖自 v0.1.261020 起已交付的全部能力）；v0.3.261223 增补账号安全（MFA / Passkey / 设备凭证）、用户组资源授权、会话共享、工作区版本控制与回合检查点、主题包与插件 App、Token 用量分析、记忆共享、ACP Host 与受管代理、腾讯云 CLS 可观测、连接器扩容等能力。编号需求（DEP/AUTH/AGT/…）为验收与追踪单元。
+> 本 PRD 基线建立于 v0.2.261222（首次覆盖自 v0.1.261020 起已交付的全部能力）；v0.3.261223 增补账号安全（MFA / Passkey / 设备凭证）、用户组资源授权、会话共享、工作区版本控制与回合检查点、主题包与插件 App、Token 用量分析、记忆共享、ACP Host 与受管代理、腾讯云 CLS 可观测、连接器扩容等能力；v0.4.261223 增补电脑操控、Tailscale 组网、远程备份、桌面端流 API、`deploy/` 部署包与 office-documents 技能，并调整移动端形态。编号需求（DEP/AUTH/AGT/…）为验收与追踪单元。
 
 ---
 
@@ -22,6 +22,7 @@
 |------|----------|
 | v0.2.261222 | 首版 PRD。基于代码逐域梳理：产品概述、架构、18 个功能域编号需求、非功能需求、数据模型、验收基线。 |
 | v0.3.261223 | 同步 dev 分支 12-23 全部交付：新增 MFA/WebAuthn、设备凭证、用户组授权、会话共享、工作区 Git 与检查点、主题包/插件 App、用量分析、记忆共享、ACP Host/受管代理、CLS、5 个连接器；关闭 RSV-01/RSV-03；更新 schema、错误码、连接器、CLI、测试基线等数字。 |
+| v0.4.261223 | 同步同日后续提交：新增电脑操控（Computer Use）与 `infra/control/`、Tailscale 完整运行时、远程备份、桌面端路由、`deploy/`（Docker Compose + Helm ydsz）、office-documents 技能与 open-computer-use 连接器；关闭 RSV「Tailscale / 电脑操控」；移动端宿主探针移除。 |
 
 ---
 
@@ -50,7 +51,7 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 
 ### 1.4 关键特性速览
 
-多用户多 Agent 专家团 ｜ MBTI 人格 ｜ AgentTeams（Beta）｜ 12 类 IM 通道与原生审批卡片 ｜ 定时任务 ｜ RAG 知识库（图谱在建）｜ OAuth+MCP 连接器（52 种）｜ 插件/技能/主题包/市场 ｜ 分层记忆与记忆共享 ｜ ACP 双向 / Host / 受管代理 ｜ MFA·Passkey·设备凭证 ｜ 用户组资源授权 ｜ 会话共享链接 ｜ 工作区 Git 与回合检查点 ｜ 浏览器/终端/远程桌面/远程安卓 ｜ 可插拔工作区后端 ｜ Token 用量分析 ｜ CLI/HTTP API ｜ 桌面客户端与 PWA ｜ 跨实例 Bridge。
+多用户多 Agent 专家团 ｜ MBTI 人格 ｜ AgentTeams（Beta）｜ 12 类 IM 通道与原生审批卡片 ｜ 定时任务 ｜ RAG 知识库（图谱在建）｜ OAuth+MCP 连接器（53 种）｜ 插件/技能/主题包/市场 ｜ 分层记忆与记忆共享 ｜ ACP 双向 / Host / 受管代理 ｜ MFA·Passkey·设备凭证 ｜ 用户组资源授权 ｜ 会话共享链接 ｜ 工作区 Git 与回合检查点 ｜ 浏览器/终端/远程桌面/远程安卓/电脑操控 ｜ Tailscale 组网 ｜ 远程备份 ｜ 可插拔工作区后端 ｜ Token 用量分析 ｜ CLI/HTTP API ｜ 桌面客户端与 PWA ｜ 跨实例 Bridge。
 
 ### 1.5 技术与运行形态
 
@@ -115,9 +116,10 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 | DEP-02 | 初始化向导：建库、JWT 密钥、首个管理员；支持向导密码、数据库连通性预检 | P0 | `POST /api/setup/{test-database,database,initial-admin,finish}`、`cli/commands/init.py` |
 | DEP-03 | 运行：`ydsz-worker run` 前台启动，支持 host/port/SSL；可注册系统服务 | P0 | `cli/commands/run.py`、`launch.py` |
 | DEP-04 | 升级：`ydsz-worker update` 检查/下载/替换 wheel，保留数据目录；自动迁移 | P1 | `api/routers/update.py`、`infra/setup/update*` |
-| DEP-05 | 备份恢复：手动/自动备份（含配置、工作区、技能包、插件、知识库、会话），恢复前校验版本与驱动 | P0 | `cli/commands/backup.py`、`/api/admin/backup/*` |
+| DEP-05 | 备份恢复：手动/自动备份（含配置、工作区、技能包、插件、知识库、会话），恢复前校验版本与驱动；自动远程备份到对象存储/WebDAV（`config.backup.remote_*`） | P0 | `cli/commands/backup.py`、`/api/admin/backup/*`、`infra/backup/remote/` |
 | DEP-06 | 跨平台：Windows/macOS/Linux；CI 双平台门禁；POSIX-only 行为显式守卫 | P0 | `.github/workflows/ci-backend.yml`、AGENTS.md §7 |
-| DEP-07 | 容器部署：Compose（普通/国内镜像/Postgres/移动）与 Dockerfile | P1 | `docker/` |
+| DEP-07 | 容器与编排部署：Compose（默认/国内镜像/Postgres/移动/集群）、Dockerfile、Helm chart（`ydsz`）；统一收敛到 `deploy/` | P1 | `deploy/docker/`、`deploy/helm/ydsz/` |
+| DEP-08 | 远程备份：S3 / WebDAV provider、镜像索引与守卫（保留份数、空间/大小限制）、恢复前校验 | P1 | `infra/backup/remote/{providers,engine,guards,index,resolve}` |
 
 ### 3.2 用户、认证与权限（AUTH）
 
@@ -201,7 +203,7 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 
 | 编号 | 需求 | 优先级 | 验证参考 |
 |------|------|--------|----------|
-| CON-01 | 内置目录：52 种 kind（含 12-23 新增 gitea / cnb / eastmoney-mxds / ragflow / wps-knowledgebase），OAuth/MCP/自定义 Header/浏览器登录流；目录与详情 i18n | P1 | `connectors/catalog.json`、`/api/connectors/catalog` |
+| CON-01 | 内置目录：53 种 kind（含 gitea / cnb / eastmoney-mxds / ragflow / wps-knowledgebase / open-computer-use），OAuth/MCP/自定义 Header/浏览器登录流；目录与详情 i18n | P1 | `connectors/catalog.json`、`/api/connectors/catalog` |
 | CON-02 | OAuth 应用：授权 URL/换码/回调轮询；凭证加密存储 | P1 | `/api/connectors/oauth/*`、`connector_oauth_states` |
 | CON-03 | MCP 网关：stdio/streamable_http 子进程与远程；工具清单刷新 | P1 | `infra/connectors/gateway/`、`/api/connectors/custom-mcp*` |
 | CON-04 | 实例管理：CRUD、测试、刷新；与专家绑定（工具注入） | P0 | `/api/connector-instances*`、`agent_mcp/` |
@@ -247,6 +249,7 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 | CTRL-03 | 远程桌面：看屏/键鼠（desktop-stream WS）；会话数限制与采集失败提示 | P1 | `/api/desktop/*`、`DESKTOP_*` |
 | CTRL-04 | 远程安卓：设备发现、ADB shell（WS）、agent 控制；能力开关（mobile backend：physical/redroid/emulator/none） | P2 | `/api/mobile/*`、`capabilities.mobile` |
 | CTRL-05 | 文件系统工具：根/目录探测、mkdir/rename、bwrap/Docker 可用性确保 | P1 | `/api/filesystem/*` |
+| CTRL-06 | 电脑操控：agent 级开关与状态/安装/权限/目标端点；宿主会话与 ocu 启动；内置技能 | P1 | `/api/computer-use/*`、`/api/agents/{id}/computer-use`、`infra/control/`、内置技能 `open-computer-use` |
 
 ### 3.13 设置、安全与运维（OPS）
 
@@ -310,8 +313,9 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 | 编号 | 需求 | 优先级 | 验证参考 |
 |------|------|--------|----------|
 | CLT-01 | 桌面客户端：Wails v3 壳 + 便携运行时（只升不降、升级前自动备份）、托盘/设置窗/拖入/防休眠 | P1 | `desktop/`、`.github/workflows/ydsz-desktop.yml` |
-| CLT-02 | 移动端：响应式 + PWA；远程手机能力（Redroid/模拟器/真机） | P2 | `docker-compose.mobile.yml`、`capabilities.mobile` |
+| CLT-02 | 移动端：响应式 + PWA；远程手机 API（设备发现/agent 控制）；宿主探针实现已移除，能力由 `capabilities.mobile.enabled` 控制（默认关闭） | P2 | `/api/mobile/*`、`capabilities.mobile` |
 | CLT-03 | 官网：首页/文档/更新日志/贡献/市场五页，GitHub Pages 部署 | P2 | `website/`、`.github/workflows/deploy.yml` |
+| CLT-04 | Tailscale 组网：管理员 opt-in，租约与守护进程托管（迁移 031） | P1 | `/api/tailscale/*`、`infra/tailscale/`、内置插件 |
 
 ### 3.19 规划中 / 预留能力（RSV）
 
@@ -319,11 +323,10 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 
 | 编号 | 说明 |
 |--------|------|
-| RSV-01 | Tailscale 组网：`tailscale_runtime` 租约表已建（031）；完整运行时（守护进程 / 内置插件 / 路由）仍在外置工作区，未随 v0.3.261223 交付 |
-| RSV-02 | 知识图谱闭环：抽取 / 图存储 infra 与前端画布已就绪，但 HTTP 端点（`/knowledge-bases/{id}/graph*`、`graph-options`、`rerank-options`）尚未接线，画布调用会 404 |
-| RSV-03 | 原生移动端 App：仅 PWA / 远程手机，无独立 App |
-| RSV-04 | 电脑操控（computer_use）：宿主侧 API 与 infra 均未落地 |
-| RSV-05 | 上游待移植长尾：知识库父子段索引等增强（见 [octop-upstream-port-plan.md](octop-upstream-port-plan.md)）；MFA/Passkey、会话分享、Tailscale 插件已完成并关闭 |
+| RSV-01 | 知识图谱闭环：抽取 / 图存储 infra 与前端画布已就绪，但 HTTP 端点（`/knowledge-bases/{id}/graph*`、`graph-options`、`rerank-options`）尚未接线，画布调用会 404 |
+| RSV-02 | 远程手机宿主实现：`/api/mobile/*` 保留，但 `infra/mobile` 宿主探针包已移除；需新后端接入后 `capabilities.mobile.enabled` 才有实际能力（默认关闭） |
+| RSV-03 | 原生移动端 App：仅 PWA / 响应式，无独立 App |
+| RSV-04 | 上游待移植长尾：知识库父子段索引等增强（见 [octop-upstream-port-plan.md](octop-upstream-port-plan.md)）；MFA/Passkey、会话分享、Tailscale、电脑操控已完成并关闭 |
 
 ---
 
@@ -340,7 +343,7 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 | 性能 | LLM 等待型负载 asyncio 扇出；`(agent,thread)` 串行锁；阻塞 I/O 走 `run_in_executor` |
 | 可观测 | 进程内指标、审计日志、用量统计与分析、Prometheus 端点、Langfuse / 腾讯云 CLS、健康检查 |
 | 升级迁移 | `_schema_version` 水位 + 幂等 helper；未发布变更折叠进当前迁移号；`update` 保留数据目录 |
-| 质量基线 | `make all`（format/lint/typecheck/test，后端 588 个 pytest 文件）；前端 `tsc -b` + vitest（296 个测试文件）；i18n 键对齐测试 |
+| 质量基线 | `make all`（format/lint/typecheck/test，后端 607 个 pytest 文件）；前端 `tsc -b` + vitest（298 个测试文件）；i18n 键对齐测试 |
 
 ---
 
@@ -367,16 +370,16 @@ Ydsz Worker 是开源、自托管的企业级 AI 助手平台：单进程同时�
 
 ## 6. 版本与路线图
 
-- **当前版本**：v0.3.261223；**上一版本**：v0.2.261222。
-- **已完成**：资源共享池、专家共享、PC 客户端、12 类 IM 通道、原生审批卡片、Slack/WhatsApp、共享资产防护、供应商删除保护、MFA/Passkey/设备凭证、用户组授权、会话共享、工作区 Git 与检查点、主题包/插件 App、Token 用量分析、记忆共享、ACP Host/受管代理、腾讯云 CLS、连接器 52 种。
-- **进行中**：知识图谱闭环（HTTP 端点待补齐）、AgentTeams（Beta）、移动端。
-- **规划中**：自进化能力、企业知识大脑、Plugin Marketplace、对话式控制面、云边端一体、Tailscale（租约表已建）、电脑操控。
+- **当前版本**：v0.4.261223；**上一版本**：v0.3.261223。
+- **已完成**：资源共享池、专家共享、PC 客户端、12 类 IM 通道、原生审批卡片、Slack/WhatsApp、共享资产防护、供应商删除保护、MFA/Passkey/设备凭证、用户组授权、会话共享、工作区 Git 与检查点、主题包/插件 App、Token 用量分析、记忆共享、ACP Host/受管代理、腾讯云 CLS、连接器 53 种、电脑操控、Tailscale、远程备份、`deploy/` 部署包。
+- **进行中**：知识图谱闭环（HTTP 端点待补齐）、AgentTeams（Beta）。
+- **规划中**：自进化能力、企业知识大脑、Plugin Marketplace、对话式控制面、云边端一体、原生移动端 App。
 
 ---
 
 ## 7. 验收与质量基线
 
-- 发布前：后端 `make all` 绿（588 个 pytest 文件）；前端 `cd dashboard && npx tsc -b`；UI 改动跑 vitest（296 个测试文件）；i18n 改动跑 `uv run pytest tests/unit/i18n -q`。
+- 发布前：后端 `make all` 绿（607 个 pytest 文件）；前端 `cd dashboard && npx tsc -b`；UI 改动跑 vitest（298 个测试文件）；i18n 改动跑 `uv run pytest tests/unit/i18n -q`。
 - API 变更同步 [api.md](api.md) 并在 `/api/docs` 抽查可读性。
 - 文档与代码交叉一致：版本号、schema 水位、通道/连接器/命令清单、测试基线以仓库现状为准。
 

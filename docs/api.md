@@ -528,6 +528,25 @@ this gate at production: it creates test namespaces and a temporary failure trig
 See [ACP integration](./acp.md) for the runner object schema and the
 Zed setup example.
 
+## Computer use, desktop, mobile & Tailscale
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET`/`POST` | `/agents/{id}/computer-use` | owner | agent 电脑操控开关 / 状态 |
+| `GET` | `/computer-use/status` | user | 宿主 computer-use 后端状态 |
+| `POST` | `/computer-use/install` | user | 安装 / 准备 computer-use 运行环境 |
+| `POST` | `/computer-use/target` | user | 选择目标桌面 / 设备 |
+| `POST` | `/computer-use/permissions/request` / `/open` | user | 权限申请 / 打开系统设置 |
+| `GET` | `/desktop/status` | user | 桌面会话状态 |
+| `POST` | `/desktop/install` / `/uninstall` | user | 安装 / 卸载桌面组件 |
+| `GET`/`POST` | `/desktop/geometry` | user | 显示几何配置 |
+| `WS` | `/desktop-stream/ws` | user | 桌面画面流 + 键鼠输入 |
+| `GET` | `/mobile/status` / `/mobile/devices/{device}/info` | user (`mobile`) | 远程手机状态 / 设备信息（需 `capabilities.mobile.enabled`） |
+| `GET`/`PUT` | `/mobile/agent-control` | user (`mobile`) | 专家-设备绑定 |
+| `POST` | `/mobile/install` | user (`mobile`) | 安装移动能力 |
+| `GET` | `/tailscale/status` | admin | Tailscale 实例状态 |
+| `POST` | `/tailscale/connect` / `/disconnect` | admin | 连接 / 断开 Tailscale |
+
 ## Storage backends
 
 | Method | Path | Auth | Notes |

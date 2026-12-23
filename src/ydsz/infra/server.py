@@ -334,6 +334,7 @@ class YdszServer:
         self._ldap_bind_throttle: LdapBindThrottle | None = None
         self._ldap_bind_throttle_services: SharedServices | None = None
         self.cluster_active_theme: str | None = None
+        self._theme_sync_task: asyncio.Task[None] | None = None
 
     # Backward compat: expose user_manager directly
     @property
@@ -689,6 +690,37 @@ class YdszServer:
                 await bridge_mgr.resume_auto_connections()
 
         asyncio.create_task(_resume_bridges(), name="bridge-auto-resume")
+        self._start_theme_sync_loop()
+
+    def _start_theme_sync_loop(self) -> None:
+        from ydsz.infra.theme_sync import (  # noqa: PLC0415
+            SYNC_INTERVAL_SECONDS,
+            is_cluster_theme_sync_enabled,
+            sync_themes_from_db,
+        )
+
+        if not is_cluster_theme_sync_enabled(self) or self.services is None:
+            return
+        services = self.services
+
+        async def _loop() -> None:
+            while self.services is not None:
+                with suppress(Exception):
+                    synced = await asyncio.to_thread(
+                        sync_themes_from_db,
+                        self.services.repos.control_file_repo,
+                        self.services.settings_repo,
+                        self.paths.themes_dir,
+                        self.paths.config,
+                    )
+                    if synced is not None:
+                        self.cluster_active_theme = synced
+                await asyncio.sleep(SYNC_INTERVAL_SECONDS)
+
+        prev = self._theme_sync_task
+        if prev is not None and not prev.done():
+            prev.cancel()
+        self._theme_sync_task = asyncio.create_task(_loop(), name="cluster-theme-sync")
 
     async def refresh_plugin_channels(self) -> None:
         """Reconcile only changed kinds and report registration failures to callers."""
@@ -808,6 +840,11 @@ class YdszServer:
             if self.tailscale_manager is not None:
                 with suppress(Exception):
                     await self.tailscale_manager.shutdown()
+
+            theme_task = self._theme_sync_task
+            if theme_task is not None and not theme_task.done():
+                theme_task.cancel()
+            self._theme_sync_task = None
 
             # Drain or cancel any lingering background tasks (fire-and-forget).
             await self._shutdown_all_tasks()

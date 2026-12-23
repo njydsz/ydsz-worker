@@ -205,14 +205,9 @@ def _mcp_session(request: Request, body: dict[str, Any]) -> str | None:
 
 
 def _knowledge_services(server: Any) -> Any:
-    from types import SimpleNamespace
+    from ydsz.infra.knowledge.tools import KnowledgeToolServices  # noqa: PLC0415
 
-    services = server.services
-    return SimpleNamespace(
-        knowledge_repo=services.repos.knowledge_repo,
-        settings_repo=services.settings_repo,
-        provider_repo=services.repos.provider_repo,
-    )
+    return KnowledgeToolServices(server.app_runtime.agent_registry)
 
 
 @router.post("/internal/mcp/knowledge")

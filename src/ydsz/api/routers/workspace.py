@@ -175,6 +175,14 @@ _FROM_WORKSPACE_DESC = (
 )
 
 
+def _schedule_workspace_archive(server: Any, agent_id: str) -> None:
+    app_runtime = getattr(server, "app_runtime", None)
+    registry = getattr(app_runtime, "agent_registry", None)
+    schedule_archive = getattr(registry, "schedule_workspace_archive", None)
+    if callable(schedule_archive):
+        schedule_archive(agent_id)
+
+
 router = APIRouter()
 
 
@@ -265,6 +273,7 @@ async def write_file(
         await ws.aupload_bytes(_workspace_io_path(path, from_workspace=from_workspace), data)
     except Exception as exc:
         raise YdszError(ErrorCode.NOT_FOUND, f"cannot write {path!r}: {exc}") from exc
+    _schedule_workspace_archive(server, agent_id)
     return {"path": path, "size": len(data)}
 
 
@@ -300,6 +309,7 @@ async def mkdir_workspace_dir(
     except Exception as exc:
         raise _map_workspace_fs_error(exc, operation="mkdir", path=path) from exc
     api_path = path if path.startswith("/") else f"/{path}"
+    _schedule_workspace_archive(server, agent_id)
     return {"path": api_path, "is_dir": True}
 
 
@@ -329,6 +339,7 @@ async def delete_workspace_file(
         await ws.adelete(rel)
     except Exception as exc:
         raise _map_workspace_fs_error(exc, operation="delete", path=path) from exc
+    _schedule_workspace_archive(server, agent_id)
     return Response(status_code=204)
 
 
@@ -360,6 +371,7 @@ async def move_workspace_file(
     except Exception as exc:
         raise _map_workspace_fs_error(exc, operation="move", path=path) from exc
     dest_api = body.destination if body.destination.startswith("/") else f"/{body.destination}"
+    _schedule_workspace_archive(server, agent_id)
     return {"path": dest_api}
 
 
@@ -386,6 +398,7 @@ async def upload_file(
         )
     except Exception as exc:
         raise YdszError(ErrorCode.NOT_FOUND, f"cannot upload to {target!r}: {exc}") from exc
+    _schedule_workspace_archive(server, agent_id)
     return {"path": target, "size": len(data)}
 
 
@@ -492,6 +505,7 @@ async def write_doc(
         await ws.aupload_bytes(rel, data)
     except Exception as exc:
         raise _map_workspace_fs_error(exc, operation="write", path=path) from exc
+    _schedule_workspace_archive(server, agent_id)
     return {"path": path, "size": len(data)}
 
 
@@ -650,4 +664,5 @@ async def import_workspace_archive(
         mode=mode,
         local_workspace_dir=local_ws,
     )
+    _schedule_workspace_archive(server, agent_id)
     return {"ok": True, **result}

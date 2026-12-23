@@ -108,6 +108,14 @@ on each start. Schema (`YdszConfig` in `ydsz/config.py`):
   "require_setup_password": true,
   "max_upload_mb": 100,
   "theme": "default",
+  "backup": {
+    "auto_enabled": false,
+    "schedule": "cron:0 4 * * *",
+    "retention_count": 7,
+    "include_config": true,
+    "remote_enabled": false,
+    "remote_backend_id": null
+  },
   "database": {
     "driver": "sqlite",
     "sqlite_path": "ydsz.db",
@@ -165,6 +173,10 @@ Notes:
   Plugins → Themes). The id must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`;
   `YDSZ_THEME` overrides the file value. With PostgreSQL, the active theme is
   reconciled across replicas approximately every 15 seconds.
+- `backup.remote_enabled` + `backup.remote_backend_id` turn on automatic remote
+  backup to an object-storage / WebDAV backend created under Admin → Storage
+  (`infra/backup/remote/`); `retention_count` bounds retained copies and the
+  guards reject runs that exceed provider quotas.
 
 ## Environment overrides
 
@@ -195,6 +207,10 @@ Each variable, when set, takes precedence over the matching key in
 | `YDSZ_ENABLE_API_DOCS` | bool | `false` | Expose Scalar API docs at `/api/docs` |
 | `YDSZ_REQUIRE_SETUP_PASSWORD` | bool | `true` | Require wizard password during initial setup |
 | `YDSZ_THEME` | string | `default` | Active frontend theme id (overrides `config.json`) |
+| `YDSZ_BACKUP_AUTO_ENABLED` | bool | `false` | Enable scheduled system backups |
+| `YDSZ_BACKUP_SCHEDULE` | string | `cron:0 4 * * *` | Backup schedule expression |
+| `YDSZ_BACKUP_RETENTION_COUNT` | int | `7` | Retained backup copies |
+| `YDSZ_BACKUP_INCLUDE_CONFIG` | bool | `true` | Include `config.json` in backups |
 | `YDSZ_MAX_UPLOAD_MB` | int | `100` | Max upload size in MiB for chat attachments, IM inbound, and knowledge documents (1–1024) |
 | `YDSZ_DATABASE_URL` | string | empty | Full DSN — overrides the `YDSZ_DATABASE_*` fields below |
 | `YDSZ_DATABASE_DRIVER` | `sqlite` \| `postgresql` | `sqlite` | Storage backend |

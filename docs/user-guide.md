@@ -41,6 +41,8 @@
   - [5.11 用户组与资源授权](#511-用户组与资源授权)
   - [5.12 会话共享与工作区版本控制](#512-会话共享与工作区版本控制)
   - [5.13 用量分析与可观测](#513-用量分析与可观测)
+  - [5.14 电脑操控（Computer Use）](#514-电脑操控computer-use)
+  - [5.15 Tailscale、远程备份与部署](#515-tailscale远程备份与部署)
 - [六、常用命令速查](#六常用命令速查)
 - [七、常见问题](#七常见问题)
 - [八、插图清单](#八插图清单)
@@ -421,6 +423,18 @@ Ydsz Worker 支持两个方向的 ACP 集成：
 
 - **控制台 → TokenUsage**：总览、分裂趋势、52 周日历、请求台账、会话级工具延迟、上下文健康分。
 - **设置 → 高级 → 可观测**：配置 Langfuse 或腾讯云 CLS（应用发现、API Key、连通测试）；CLI 可用 `ydsz-worker cls show|test|config|create-api-key`。
+
+### 5.14 电脑操控（Computer Use）
+
+- **专家 → 工具**中开启 Computer Use；首次使用按引导安装宿主运行环境。
+- 通过 `/api/computer-use/target` 选择目标桌面，权限申请会经系统设置确认。
+- 需要桌面画面 / 键鼠时走 `/desktop-stream/ws`（远程桌面）。
+
+### 5.15 Tailscale、远程备份与部署
+
+- **Tailscale**：管理员在插件中启用并连接（`/api/tailscale/connect`），用于跨网络访问实例。
+- **远程备份**：**设置 → 备份恢复** 选择对象存储 / WebDAV 后端并开启自动备份；`config.backup.remote_*` 控制开关与保留份数。
+- **部署**：`deploy/` 提供 Dockerfile、Compose（默认 / 国内镜像 / Postgres / 移动 / 集群）与 Helm chart `ydsz`。
 
 ---
 

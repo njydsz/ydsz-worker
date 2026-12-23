@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import random
 import shutil
 import threading
@@ -17,6 +18,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from ydsz_harness import HarnessAgent, HarnessAgentConfig, HarnessAgentManager
+from ydsz_harness.backends import (
+    destroy_persistent_sandbox,
+    e2b_compat_spec_lifecycle,
+    e2b_compat_spec_scope,
+    spec_has_ephemeral_sandbox,
+    spec_has_remote_sandbox,
+)
 from ydsz_harness.registry import AgentEntry
 from ydsz_harness.security.models import SecurityPolicy
 
@@ -100,6 +108,7 @@ from ydsz.infra.agents.spec import (
     _sanitize_bound_mcp_tools,
     validate_custom_agent_id,
 )
+from ydsz.infra.backend.adapter import cube_spec_scope
 from ydsz.infra.backend.docker_spec import (
     enrich_docker_backend_spec,
     inject_docker_global_environment,
@@ -333,6 +342,9 @@ class AgentManager:
         # one thread interleave LangGraph checkpoint writes.
         self._thread_execution_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._active_invocations: dict[str, int] = {}
+        # Background workspace archives of CubeSandbox turns (one task per agent).
+        self._archive_tasks: dict[str, asyncio.Task[None]] = {}
+        self._archive_dirty: set[str] = set()
         self._invocation_waiters: dict[str, int] = {}
         self._history_backfills: dict[str, asyncio.Event] = {}
         # Agents whose SQLite file should be rebuilt once they are idle.
@@ -992,6 +1004,7 @@ class AgentManager:
         affected_teams: list[str] = []
         thread_ids = self._repos.thread_repo.list_ids_for_agent(agent_id)
         workspace_dir = self.resolve_workspace_dir(agent_id, persist_if_missing=False)
+        cfg = agent_config_from_row(row)
         async with self._lock:
             if not is_team_agent(row):
                 try:
@@ -1000,9 +1013,26 @@ class AgentManager:
                     logger.exception("failed to drop deleted expert %s from team rosters", agent_id)
             await asyncio.to_thread(self._quiesce_ydsz_memory, agent_id)
             await self._harness_manager.aremove_agent(agent_id)  # type: ignore[union-attr]
+            try:
+                # ``named`` refs must be expanded before the sandbox is detected.
+                backend_spec = self._backend_spec_for_row(row, cfg=cfg)
+            except (YdszError, ValueError):
+                logger.warning("cannot resolve backend of %s; skip CubeSandbox cleanup", agent_id)
+                backend_spec = None
+            if (
+                self._agent_cube_spec(backend_spec) is not None
+                or self._agent_persistent_e2b_compat_spec(backend_spec) is not None
+            ):
+                prepared = self._prepare_e2b_compat_backend(
+                    self._prepare_cube_backend(backend_spec, row), row
+                )
+                await asyncio.to_thread(
+                    destroy_persistent_sandbox,
+                    prepared,
+                    scopes=("agent",),
+                )
         self._bootstrap_known.pop(agent_id, None)
         self._plugin_tool_labels.pop(agent_id, None)
-        cfg = agent_config_from_row(row)
         await asyncio.to_thread(
             delete_agent_memory_and_checkpoints,
             agent_id=agent_id,
@@ -1769,6 +1799,65 @@ class AgentManager:
             self._active_invocations.pop(agent_id, None)
             if agent_id in self._reclaim_pending:
                 self._ensure_reclaim_task()
+            self._schedule_workspace_archive(agent_id)
+
+    def schedule_workspace_archive(self, agent_id: str) -> None:
+        """Archive a CubeSandbox workspace in the background, coalescing overlaps.
+
+        Runs after a turn or workspace file mutation, so it never delays the
+        reply or upload response. If an archive is already in flight for this
+        agent, marks it dirty so one follow-up pass runs after the current pass
+        finishes. Backends without ``archive_workspace`` (local, docker,
+        filesystem) are skipped silently.
+        """
+        if self._workspace_archiver(agent_id) is None:
+            return
+        dirty = getattr(self, "_archive_dirty", None)
+        if dirty is None:
+            dirty = set()
+            self._archive_dirty = dirty
+        if agent_id in self._archive_tasks:
+            dirty.add(agent_id)
+            return
+
+        async def _run() -> None:
+            try:
+                while True:
+                    dirty.discard(agent_id)
+                    current = self._workspace_archiver(agent_id)
+                    if current is None:
+                        return
+                    try:
+                        await asyncio.to_thread(current)
+                    except Exception:  # noqa: BLE001 - never fail a turn over a mirror
+                        logger.warning("workspace archive failed for %s", agent_id, exc_info=True)
+                        return
+                    if agent_id not in dirty:
+                        return
+            finally:
+                self._archive_tasks.pop(agent_id, None)
+
+        self._archive_tasks[agent_id] = asyncio.get_running_loop().create_task(_run())
+
+    def _schedule_workspace_archive(self, agent_id: str) -> None:
+        self.schedule_workspace_archive(agent_id)
+
+    def _workspace_archiver(self, agent_id: str) -> Callable[[], int] | None:
+        """Return the backend's archive callable, if this agent runs in a sandbox."""
+        if self._harness_manager is None:
+            return None
+        try:
+            agent = self._harness_manager.get_agent(agent_id).agent
+        except Exception:  # noqa: BLE001 - agent may be reloading or gone
+            return None
+        backend = getattr(agent, "backend", None)
+        if not getattr(backend, "archives_workspace", False):
+            default = getattr(backend, "default", None)
+            if not getattr(default, "archives_workspace", False):
+                return None
+            backend = default
+        archive = getattr(backend, "archive_workspace", None)
+        return archive if callable(archive) else None
 
     @asynccontextmanager
     async def _track_invocation(self, agent_id: str) -> AsyncIterator[None]:
@@ -3590,11 +3679,12 @@ class AgentManager:
         return omit_docker_volumes(neutralized)
 
     def resolved_backend_spec(self, agent_id: str) -> Any:
-        """Backend spec for *agent_id* with Ydsz Worker docker enrichments applied."""
+        """Backend spec for *agent_id* with Ydsz Worker docker/sandbox enrichments applied."""
         row = self._repos.agent_repo.get(agent_id)
         if row is None:
             return None
-        return self._prepare_docker_backend(self._backend_spec_for_row(row), row)
+        spec = self._prepare_docker_backend(self._backend_spec_for_row(row), row)
+        return self._prepare_e2b_compat_backend(self._prepare_cube_backend(spec, row), row)
 
     def _owner_username(self, row: AgentRow) -> str | None:
         if row.user_id is None:
@@ -3621,6 +3711,162 @@ class AgentManager:
         )
         return inject_docker_global_environment(enriched, env_file_path(self._paths.root))
 
+    @staticmethod
+    def _spec_is_cubesandbox(spec: Any) -> bool:
+        return spec == "cubesandbox" or (
+            isinstance(spec, dict) and spec.get("type") == "cubesandbox"
+        )
+
+    @staticmethod
+    def _spec_is_e2b_compat(spec: Any) -> bool:
+        if spec == "e2b_compat":
+            return True
+        if not isinstance(spec, dict):
+            return False
+        if str(spec.get("type") or "").lower() == "e2b_compat":
+            return True
+        if spec.get("type") == "composite":
+            routes = spec.get("routes")
+            children = routes.values() if isinstance(routes, dict) else ()
+            return any(
+                AgentManager._spec_is_e2b_compat(child)
+                for child in (spec.get("default"), *children)
+            )
+        return False
+
+    def _prepare_e2b_compat_backend(self, backend: Any, row: AgentRow) -> Any:
+        """Strip untrusted connection fields and bind persistent e2b_compat ownership."""
+        if isinstance(backend, dict) and backend.get("type") == "composite":
+            return {
+                **backend,
+                "default": self._prepare_e2b_compat_backend(backend.get("default"), row),
+                "routes": {
+                    prefix: self._prepare_e2b_compat_backend(route, row)
+                    for prefix, route in (backend.get("routes") or {}).items()
+                },
+            }
+        if not self._spec_is_e2b_compat(backend):
+            return backend
+        spec = backend if isinstance(backend, dict) else {"type": "e2b_compat"}
+        allowed = {
+            "template",
+            "timeout",
+            "command_timeout",
+            "workspace_dir",
+            "auto_pause",
+            "ydsz_backend",
+        }
+        lifecycle = e2b_compat_spec_lifecycle(spec)
+        prepared: dict[str, Any] = {
+            "type": "e2b_compat",
+            "lifecycle": lifecycle,
+            **{key: value for key, value in spec.items() if key in allowed},
+        }
+        if lifecycle != "persistent":
+            return prepared
+        if row.user_id is None:
+            raise ValueError("Persistent e2b_compat sandbox requires an agent with an owner")
+        prepared.update(
+            {
+                "ydsz_scope": e2b_compat_spec_scope(spec),
+                "ydsz_user": str(row.user_id),
+                "ydsz_agent": row.agent_id,
+            }
+        )
+        return prepared
+
+    @classmethod
+    def _agent_persistent_e2b_compat_spec(cls, backend: Any) -> dict[str, Any] | None:
+        """Find an agent-owned persistent e2b_compat sandbox, including inside composite."""
+        if not isinstance(backend, dict):
+            return None
+        if (
+            str(backend.get("type") or "").lower() == "e2b_compat"
+            and e2b_compat_spec_lifecycle(backend) == "persistent"
+            and e2b_compat_spec_scope(backend) == "agent"
+        ):
+            return backend
+        if backend.get("type") == "composite":
+            routes = backend.get("routes")
+            children = routes.values() if isinstance(routes, dict) else ()
+            for spec in (backend.get("default"), *children):
+                found = cls._agent_persistent_e2b_compat_spec(spec)
+                if found is not None:
+                    return found
+        return None
+
+    def _prepare_cube_backend(self, backend: Any, row: AgentRow) -> Any:
+        """Bind CubeSandbox ownership to the persisted agent and trusted host settings."""
+        if isinstance(backend, dict) and backend.get("type") == "composite":
+            return {
+                **backend,
+                "default": self._prepare_cube_backend(backend.get("default"), row),
+                "routes": {
+                    prefix: self._prepare_cube_backend(route, row)
+                    for prefix, route in (backend.get("routes") or {}).items()
+                },
+            }
+        if not self._spec_is_cubesandbox(backend):
+            return backend
+        if row.user_id is None:
+            raise ValueError("CubeSandbox requires an agent with an owner")
+        spec = backend if isinstance(backend, dict) else {}
+        allowed = {"template", "timeout", "command_timeout"}
+        scope = cube_spec_scope(spec)
+        prepared = {
+            "type": "cubesandbox",
+            **{key: value for key, value in spec.items() if key in allowed},
+            "ydsz_scope": scope,
+            "ydsz_user": str(row.user_id),
+            "ydsz_agent": row.agent_id,
+        }
+        prepared.update(self._cube_workspace_backup())
+        return prepared
+
+    @staticmethod
+    def _cube_workspace_backup() -> dict[str, Any]:
+        """Host-level object-storage mirror for CubeSandbox workspaces.
+
+        Read from the environment rather than agent config: an agent must not be
+        able to point its own workspace backup at an arbitrary bucket. Absent
+        config means no mirror, and a sandbox that is rebuilt starts empty.
+        """
+        raw = os.environ.get("YDSZ_CUBE_WORKSPACE_BACKUP", "").strip()
+        if not raw:
+            return {}
+        try:
+            spec = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("YDSZ_CUBE_WORKSPACE_BACKUP must be a JSON backend spec") from exc
+        if not isinstance(spec, dict) or "type" not in spec:
+            raise ValueError("YDSZ_CUBE_WORKSPACE_BACKUP must be a JSON object with a 'type' key")
+        options: dict[str, Any] = {"workspace_backup": spec}
+        path = os.environ.get("YDSZ_CUBE_WORKSPACE_BACKUP_PATH", "").strip()
+        if path:
+            options["workspace_backup_path"] = path
+        prefix = os.environ.get("YDSZ_CUBE_WORKSPACE_BACKUP_PREFIX", "").strip()
+        if prefix:
+            options["workspace_backup_prefix"] = prefix
+        return options
+
+    @classmethod
+    def _agent_cube_spec(cls, backend: Any) -> dict[str, Any] | None:
+        """Find an agent-owned sandbox, including inside a composite backend."""
+        if backend == "cubesandbox":
+            return {"type": "cubesandbox"}
+        if not isinstance(backend, dict):
+            return None
+        if backend.get("type") == "cubesandbox" and cube_spec_scope(backend) == "agent":
+            return backend
+        if backend.get("type") == "composite":
+            routes = backend.get("routes")
+            children = routes.values() if isinstance(routes, dict) else ()
+            for spec in (backend.get("default"), *children):
+                cube = cls._agent_cube_spec(spec)
+                if cube is not None:
+                    return cube
+        return None
+
     def _backend_workspace_for_row(
         self,
         row: AgentRow,
@@ -3630,21 +3876,24 @@ class AgentManager:
         allow_ephemeral_remote: bool = False,
     ) -> Any:
         """Resolve :class:`BackendWorkspace` for *row* without a running harness agent."""
-        from ydsz_harness.backends import resolve_backend  # noqa: PLC0415
         from ydsz_harness.backends.workspace import BackendWorkspace  # noqa: PLC0415
 
         from ydsz.infra.agents.workspace.dir import system_files_path_from_config  # noqa: PLC0415
         from ydsz.infra.backend.opensandbox_deps import ensure_opensandbox_deps  # noqa: PLC0415
+        from ydsz.infra.backend.resolve_backend import resolve_octop_backend  # noqa: PLC0415
 
         if cfg is None:
             cfg = self._agent_config_dict(row)
         if workspace_dir is None:
             workspace_dir = self.resolve_workspace_dir(row.agent_id)
-        backend = self._prepare_docker_backend(
+        raw_backend = self._prepare_docker_backend(
             self._backend_spec_for_row(row, cfg=cfg, workspace_dir=workspace_dir),
             row,
         )
-        if self._spec_is_opensandbox(backend) and not allow_ephemeral_remote:
+        backend = self._prepare_e2b_compat_backend(
+            self._prepare_cube_backend(raw_backend, row), row
+        )
+        if spec_has_ephemeral_sandbox(backend) and not allow_ephemeral_remote:
             # Stopped-agent / seed fallback: do not create a throwaway remote sandbox.
             backend = {
                 "type": "filesystem",
@@ -3656,7 +3905,7 @@ class AgentManager:
         from ydsz.infra.backend.compat import adapt_backend_protocol  # noqa: PLC0415
 
         return BackendWorkspace(
-            adapt_backend_protocol(resolve_backend(backend, workspace_dir=workspace_dir)),
+            adapt_backend_protocol(resolve_octop_backend(backend, workspace_dir=workspace_dir)),
             workspace_dir,
             system_files_path=system_files_path_from_config(cfg),
         )
@@ -3978,12 +4227,17 @@ class AgentManager:
                 cfg = persisted
 
         # -- backend spec + workspace wrapper ----------------------------------
-        backend = self._backend_spec_for_row(row, cfg=cfg, workspace_dir=workspace_dir)
+        raw_backend = self._prepare_docker_backend(
+            self._backend_spec_for_row(row, cfg=cfg, workspace_dir=workspace_dir), row
+        )
+        backend = self._prepare_e2b_compat_backend(
+            self._prepare_cube_backend(raw_backend, row), row
+        )
         ws = self._backend_workspace_for_row(
             row,
             cfg=cfg,
             workspace_dir=workspace_dir,
-            allow_ephemeral_remote=self._spec_is_opensandbox(backend),
+            allow_ephemeral_remote=spec_has_ephemeral_sandbox(backend),
         )
 
         from ydsz.infra.agents.teams import is_team_agent  # noqa: PLC0415
@@ -3997,19 +4251,14 @@ class AgentManager:
 
             cron_tools = build_cronjob_tools(self._cron_manager)
 
-        from types import SimpleNamespace  # noqa: PLC0415
-
-        from ydsz.infra.knowledge.tools import build_knowledge_tools  # noqa: PLC0415
+        from ydsz.infra.knowledge.tools import (  # noqa: PLC0415
+            KnowledgeToolServices,
+            build_knowledge_tools,
+        )
 
         knowledge_tools: list[Any] = []
         if not team_host:
-            knowledge_tools = build_knowledge_tools(
-                SimpleNamespace(
-                    knowledge_repo=self._repos.knowledge_repo,
-                    settings_repo=self._repos.settings_repo,
-                    provider_repo=self._repos.provider_repo,
-                )
-            )
+            knowledge_tools = build_knowledge_tools(KnowledgeToolServices(self))
 
         mobile_tools: list[Any] = []
         if not team_host and self._config.capabilities.mobile.enabled:
@@ -4271,7 +4520,7 @@ class AgentManager:
         harness_backend: Any = (
             ws.backend
             if (
-                self._spec_is_opensandbox(backend)
+                spec_has_remote_sandbox(backend)
                 or is_adapted_backend(ws.backend)
                 or is_remote_backend_spec(backend)
             )

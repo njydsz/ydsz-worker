@@ -4,6 +4,22 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)；版本号采用 `X.Y.YYMMDD`（发布批次 + 构建日期），与镜像 tag / Git tag 保持一致。
 
+## [0.4.261223] - 2026-12-23
+
+### 新增
+- **电脑操控（Computer Use）**：`/api/computer-use/{status,install,target,permissions/*}` 与 `GET/POST /api/agents/{id}/computer-use`；新增 `infra/control/`（computer use session、ocu 启动、browser/desktop/mobile 宿主控制）；内置技能 `open-computer-use`；控制台 ComputerUseCard 与 DesktopTargetModal。
+- **Tailscale 组网**：`infra/tailscale/`（二进制下载、守护进程、OAuth 登录、租约）、`/api/tailscale/{status,connect,disconnect}` 与内置插件（管理员 opt-in）。
+- **远程备份**：`infra/backup/remote/`（S3 / WebDAV provider、engine/guards/registry/resolve）、自动远程备份（`config.backup.remote_*`）、备份恢复页 RemoteBackupSection。
+- **桌面端能力**：`/api/desktop/{install,uninstall,status,geometry}` 与 WebSocket `/desktop-stream/ws`。
+- **部署目录 `deploy/`**：Dockerfile、Compose（默认 / 国内镜像 / Postgres / 移动 / 集群）与 Helm chart（更名 `ydsz`，pgvector + 多副本 + Ingress）。
+- **内置技能 office-documents**（含 `scripts/render.py`）；**连接器**新增 `open-computer-use`（内置目录 52 → 53）。
+- **存储管理 UI**：Admin Storage 卡片 / 抽屉与后端 kind 扩展。
+
+### 变更
+- 移动端：移除 `src/ydsz/infra/mobile` 宿主探针包，保留 `/api/mobile/*` API；能力由 `capabilities.mobile.enabled` 控制（默认关闭）。
+- 备份子系统刷新（auto / manifest / pg_dump / snapshot / store / system_archive / workspace_archive）并补齐测试。
+- 文档同步：PRD 升版 v0.4.261223；`api.md` / `configuration.md` / `user-guide.md` / 版本矩阵随代码刷新。
+
 ## [0.3.261223] - 2026-12-23
 
 ### 新增

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
+
+import pytest
 
 from ydsz.infra.knowledge import embed
 
@@ -112,7 +115,8 @@ def test_remote_embedding_batches_large_input(monkeypatch) -> None:
         def __init__(self, batch: list[str]) -> None:
             # One embedding per input, tagged with the input's global position.
             self._data = [
-                {"index": i, "embedding": [float(t.split("-")[1])]} for i, t in enumerate(batch)
+                {"index": index, "embedding": [float(t.split("-")[1])]}
+                for index, t in enumerate(batch)
             ]
 
         def raise_for_status(self):
@@ -147,7 +151,7 @@ def test_remote_embedding_batches_large_input(monkeypatch) -> None:
     assert result == [[float(i)] for i in range(45)]
 
 
-def test_remote_embedding_reorders_by_index_and_rejects_missing_index(monkeypatch) -> None:
+def test_remote_embedding_restores_order_from_response_indexes(monkeypatch) -> None:
     provider = SimpleNamespace(base_url="https://example.test/v1/", api_key="secret")
     services = SimpleNamespace(
         settings_repo=SimpleNamespace(
@@ -163,16 +167,16 @@ def test_remote_embedding_reorders_by_index_and_rejects_missing_index(monkeypatc
     )
 
     class Response:
-        def __init__(self, payload):
-            self.payload = payload
-
         def raise_for_status(self):
             return None
 
         def json(self):
-            return self.payload
-
-    payloads = []
+            return {
+                "data": [
+                    {"index": 1, "embedding": [20.0]},
+                    {"index": 0, "embedding": [10.0]},
+                ]
+            }
 
     class Client:
         def __enter__(self):
@@ -181,23 +185,69 @@ def test_remote_embedding_reorders_by_index_and_rejects_missing_index(monkeypatc
         def __exit__(self, *_args):
             return None
 
-        def post(self, *_args, **_kwargs):
-            return Response(payloads.pop(0))
+        def post(self, url, *, headers, json):
+            return Response()
 
     monkeypatch.setattr(embed.httpx, "Client", lambda **_kwargs: Client())
-    payloads.append(
-        {
-            "data": [
-                {"index": 1, "embedding": [2.0]},
-                {"index": 0, "embedding": [1.0]},
-            ]
-        }
-    )
-    assert embed.embed_knowledge_texts(services, ["a", "b"]) == [[1.0], [2.0]]
-    payloads.append({"data": [{"embedding": [1.0]}]})
-    try:
-        embed.embed_knowledge_texts(services, ["a"])
-    except RuntimeError as exc:
-        assert "invalid index" in str(exc)
-    else:
-        raise AssertionError("missing index must be rejected")
+
+    assert embed.embed_knowledge_texts(services, ["first", "second"]) == [[10.0], [20.0]]
+
+
+def test_remote_embedding_rejects_duplicate_response_indexes() -> None:
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "data": [
+                    {"index": 0, "embedding": [10.0]},
+                    {"index": 0, "embedding": [20.0]},
+                ]
+            }
+
+    class Client:
+        def post(self, url, *, headers, json):
+            return Response()
+
+    with pytest.raises(RuntimeError, match="duplicate index"):
+        embed._embed_remote_batched(
+            Client(), "https://example.test/v1", {}, "embed-1", ["first", "second"]
+        )
+
+
+class _VectorClient:
+    """Answer each batch with the next vectors from ``vectors``, in input order."""
+
+    def __init__(self, vectors: list[list[float]]) -> None:
+        self._vectors = list(vectors)
+
+    def post(self, url, *, headers, json):
+        data = [
+            {"index": index, "embedding": self._vectors.pop(0)}
+            for index in range(len(json["input"]))
+        ]
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": data})
+
+
+@pytest.mark.parametrize(
+    ("vectors", "message"),
+    [
+        ([[1.0, 0.0], [1.0, 0.0, 0.0]], "inconsistent dimensions"),
+        ([[1.0, 0.0]] * 20 + [[1.0, 0.0, 0.0]], "inconsistent dimensions"),
+        ([[], []], "inconsistent dimensions"),
+        ([[1.0, 0.0], []], "inconsistent dimensions"),
+        ([[1.0, math.nan]], "non-finite values"),
+        ([[1.0, 0.0], [math.inf, 0.0]], "non-finite values"),
+        ([[1.0, 0.0]] * 20 + [[-math.inf, 0.0]], "non-finite values"),
+    ],
+)
+def test_remote_embedding_rejects_malformed_vectors(
+    vectors: list[list[float]], message: str
+) -> None:
+    texts = [f"chunk-{i}" for i in range(len(vectors))]
+
+    with pytest.raises(RuntimeError, match=message):
+        embed._embed_remote_batched(
+            _VectorClient(vectors), "https://example.test/v1", {}, "embed-1", texts
+        )

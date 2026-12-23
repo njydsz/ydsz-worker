@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://www.python.org/downloads/"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" /></a>
-  <a href="#"><img alt="Version 0.3.261223" src="https://img.shields.io/badge/version-0.3.261223-7b61ff?style=flat-square" /></a>
+  <a href="#"><img alt="Version 0.4.261223" src="https://img.shields.io/badge/version-0.4.261223-7b61ff?style=flat-square" /></a>
   <a href="https://pypi.org/project/ydsz-worker/"><img src="https://img.shields.io/pypi/v/ydsz-worker" alt="PyPI" /></a>
   <a href="https://github.com/astral-sh/ruff"><img alt="Code Style: Ruff" src="https://img.shields.io/badge/code%20style-ruff-000000?logo=ruff&logoColor=white" /></a>
 </p>
@@ -147,6 +147,7 @@ Here are our mid-to-long term plans:
 - [x] **PC client** — native desktop apps for Windows / macOS / Linux alongside the web dashboard and IM channels.
 - [x] **IM channel integration** — Feishu, DingTalk, WeCom, QQ, WeChat, Telegram, Discord, Slack, WhatsApp — full platform coverage.
 - [x] **Account security & workspace versioning** — MFA/Passkey/device credentials, user-group authorization, read-only share links, Git-backed workspaces with per-turn checkpoints, theme packages, plugin apps, usage analytics, and Tencent Cloud CLS observability (v0.3.261223).
+- [x] **Computer use, Tailscale & remote backup** — computer-use agent tooling with a built-in skill, Tailscale networking, automatic remote backup to S3/WebDAV, desktop streaming APIs, and the `deploy/` Docker/Helm bundle (v0.4.261223).
 
 **In progress**
 - [ ] **AgentTeams** *(Beta)* — let one coordinator autonomously schedule and orchestrate multiple experts to tackle multi-step tasks.
